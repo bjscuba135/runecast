@@ -160,6 +160,10 @@ class RuneCastReaderLastShardSensor(SensorEntity):
             self._attr_extra_state_attributes = {
                 "type": info.get("type"),
                 "media": info.get("media"),
+                "group": info.get("group"),
+                "allowed": info.get("allowed", True),
+                "dry_run": bool(info.get("dry_run", False)),
+                "would_do": info.get("would_do"),
                 "target_player": info.get("target_player"),
                 "volume": info.get("volume"),
                 "sleep_minutes": info.get("sleep_minutes"),

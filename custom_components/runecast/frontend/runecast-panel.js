@@ -1,8 +1,7 @@
 /**
  * RuneCast custom Home Assistant sidebar panel.
- * Tile overview -> Device Now Playing stage + Forge / Settings tabs.
- * Obsidian & amber-gold arcane-tech console using the official
- * RuneCast angular Raido R-in-crystal brand mark.
+ * Tile overview -> Device Now Playing stage + Forge / Settings sub-pages
+ * with per-group toggles and Testing Mode (dry-run) verification.
  */
 
 // Official RuneCast vector paths (from docs/assets/rune_mark_transparent.svg)
@@ -175,6 +174,9 @@ class RuneCastPanel extends HTMLElement {
     this._view = "overview"; // "overview" | "device" | "hub"
     this._selectedDeviceId = null;
     this._deviceTab = "now_playing"; // "now_playing" | "forge" | "settings"
+    this._settingsSubTab = "general"; // "general" | "audio" | "video" | "controls"
+    this._settingsDraft = null;
+    this._settingsDirty = false;
     this._activePlayerSlot = "auto"; // "auto" | "audio" | "video"
     this._confirmRemoveId = null;
     this._lastLiveSig = "";
@@ -189,15 +191,26 @@ class RuneCastPanel extends HTMLElement {
       return;
     }
     if (!this._data) return;
-    const isLiveView =
-      this._view === "overview" ||
-      (this._view === "device" && this._deviceTab === "now_playing");
-    if (!isLiveView) return;
 
     const sig = this._computeLiveSignature();
-    if (sig !== this._lastLiveSig) {
-      this._lastLiveSig = sig;
+    if (sig === this._lastLiveSig) return;
+    this._lastLiveSig = sig;
+
+    if (
+      this._view === "overview" ||
+      (this._view === "device" && this._deviceTab === "now_playing")
+    ) {
       this._renderBody();
+      return;
+    }
+
+    // On Forge tab, update ONLY the live dry-run readout without clobbering form inputs
+    if (this._view === "device" && this._deviceTab === "forge") {
+      const dev = this._findDevice(this._selectedDeviceId);
+      const readoutEl = this.shadowRoot?.querySelector("[data-test-readout]");
+      if (dev && readoutEl) {
+        readoutEl.innerHTML = this._buildTestReadoutInner(dev, this._liveShardForDevice(dev));
+      }
     }
   }
 
@@ -221,6 +234,26 @@ class RuneCastPanel extends HTMLElement {
     return this._allDevices().find((d) => d.device_id === deviceId) || null;
   }
 
+  _initDraftForDevice(dev) {
+    this._settingsDraft = {
+      target_player: dev.target_player || "",
+      video_player: dev.video_player || "",
+      pre_video_action: dev.pre_video_action || "",
+      pre_audio_action: dev.pre_audio_action || "",
+      plex_films_library: dev.plex_films_library || "",
+      plex_tv_library: dev.plex_tv_library || "",
+      audio_enabled: dev.audio_enabled !== false,
+      video_enabled: dev.video_enabled !== false,
+      controls_enabled: dev.controls_enabled !== false,
+      scenes_enabled: dev.scenes_enabled !== false,
+      testing_mode: Boolean(dev.testing_mode),
+      led_light: dev.led_light || "",
+      default_volume: Number(dev.default_volume || 0),
+      runebound_mode: Boolean(dev.runebound_mode),
+    };
+    this._settingsDirty = false;
+  }
+
   _stateObj(entityId) {
     if (!entityId || !this._hass?.states) return null;
     return this._hass.states[entityId] || null;
@@ -241,15 +274,23 @@ class RuneCastPanel extends HTMLElement {
     const ndefSt = this._stateObj(dev.card_ndef_entity);
     const lastSt = this._stateObj(dev.last_shard_entity);
 
-    const ndefVal = ndefSt?.state && !["unknown", "unavailable", ""].includes(ndefSt.state)
-      ? ndefSt.state
-      : "";
-    const lastVal = lastSt?.state && !["unknown", "unavailable", ""].includes(lastSt.state)
-      ? lastSt.state
-      : dev.last_shard || "";
+    const ndefVal =
+      ndefSt?.state && !["unknown", "unavailable", ""].includes(ndefSt.state)
+        ? ndefSt.state
+        : "";
+    const lastVal =
+      lastSt?.state && !["unknown", "unavailable", ""].includes(lastSt.state)
+        ? lastSt.state
+        : dev.last_shard || "";
     const lastType = lastSt?.attributes?.type || dev.last_shard_type || null;
+    const dryRun = Boolean(
+      lastSt?.attributes?.dry_run ?? dev.last_dry_run ?? false
+    );
+    const allowed = lastSt?.attributes?.allowed !== false;
+    const wouldDo =
+      lastSt?.attributes?.would_do || dev.last_would_do || "";
 
-    const raw = cardPresent ? (ndefVal || lastVal) : lastVal;
+    const raw = cardPresent ? ndefVal || lastVal : lastVal;
     const info = inferShardInfo(raw, cardPresent && ndefVal ? null : lastType);
     const meta = info.type ? CATEGORY_META[info.type] : null;
     return {
@@ -260,6 +301,9 @@ class RuneCastPanel extends HTMLElement {
       raw: info.raw,
       meta,
       color: meta ? meta.color : "#F59E0B",
+      dryRun,
+      allowed,
+      wouldDo,
     };
   }
 
@@ -270,8 +314,10 @@ class RuneCastPanel extends HTMLElement {
     const videoSt = this._stateObj(videoId);
 
     const pick = (slot) => {
-      if (slot === "video" && videoId) return { slot: "video", entityId: videoId, stateObj: videoSt };
-      if (slot === "audio" && audioId) return { slot: "audio", entityId: audioId, stateObj: audioSt };
+      if (slot === "video" && videoId)
+        return { slot: "video", entityId: videoId, stateObj: videoSt };
+      if (slot === "audio" && audioId)
+        return { slot: "audio", entityId: audioId, stateObj: audioSt };
       return null;
     };
 
@@ -280,16 +326,30 @@ class RuneCastPanel extends HTMLElement {
       if (explicit) return explicit;
     }
 
-    if (videoSt?.state === "playing") return { slot: "video", entityId: videoId, stateObj: videoSt };
-    if (audioSt?.state === "playing") return { slot: "audio", entityId: audioId, stateObj: audioSt };
-    if (videoSt?.state === "paused") return { slot: "video", entityId: videoId, stateObj: videoSt };
-    if (audioSt?.state === "paused") return { slot: "audio", entityId: audioId, stateObj: audioSt };
+    if (videoSt?.state === "playing")
+      return { slot: "video", entityId: videoId, stateObj: videoSt };
+    if (audioSt?.state === "playing")
+      return { slot: "audio", entityId: audioId, stateObj: audioSt };
+    if (videoSt?.state === "paused")
+      return { slot: "video", entityId: videoId, stateObj: videoSt };
+    if (audioSt?.state === "paused")
+      return { slot: "audio", entityId: audioId, stateObj: audioSt };
     if (shardInfo.type && VIDEO_SHARD_TYPES.has(shardInfo.type) && videoId) {
       return { slot: "video", entityId: videoId, stateObj: videoSt };
     }
     if (audioId) return { slot: "audio", entityId: audioId, stateObj: audioSt };
     if (videoId) return { slot: "video", entityId: videoId, stateObj: videoSt };
     return { slot: "audio", entityId: "", stateObj: null };
+  }
+
+  _enabledGroupSummary(dev) {
+    if (dev.testing_mode) return "Testing Mode · Dry Run";
+    const labels = [];
+    if (dev.audio_enabled !== false) labels.push("Audio");
+    if (dev.video_enabled !== false) labels.push("Video");
+    if (dev.controls_enabled !== false) labels.push("Controls");
+    if (dev.scenes_enabled !== false) labels.push("Scenes");
+    return labels.length ? labels.join(" · ") : "All shard groups paused";
   }
 
   _computeLiveSignature() {
@@ -312,7 +372,7 @@ class RuneCastPanel extends HTMLElement {
         }
         const a = st.attributes || {};
         parts.push(
-          `${id}:${st.state}|${a.media_title || ""}|${a.media_artist || ""}|${a.media_series_title || ""}|${a.app_name || ""}|${a.volume_level ?? ""}|${a.entity_picture || ""}`
+          `${id}:${st.state}|${a.media_title || ""}|${a.media_artist || ""}|${a.media_series_title || ""}|${a.app_name || ""}|${a.volume_level ?? ""}|${a.entity_picture || ""}|${a.dry_run ? 1 : 0}|${a.would_do || ""}`
         );
       }
     }
@@ -339,9 +399,15 @@ class RuneCastPanel extends HTMLElement {
     this._renderBody();
     try {
       this._data = await this._hass.callWS({ type: "runecast/overview" });
-      if (this._view === "device" && !this._findDevice(this._selectedDeviceId)) {
-        this._view = "overview";
-        this._selectedDeviceId = null;
+      if (this._view === "device") {
+        const cur = this._findDevice(this._selectedDeviceId);
+        if (!cur) {
+          this._view = "overview";
+          this._selectedDeviceId = null;
+          this._settingsDraft = null;
+        } else if (!this._settingsDirty) {
+          this._initDraftForDevice(cur);
+        }
       }
       this._lastLiveSig = this._computeLiveSignature();
     } catch (err) {
@@ -360,7 +426,6 @@ class RuneCastPanel extends HTMLElement {
           min-height: 100vh;
           --rc-bg: #0b0e14;
           --rc-surface: #131822;
-          --rc-surface-2: #19202e;
           --rc-inset: #0d121b;
           --rc-border: rgba(245, 158, 11, 0.16);
           --rc-border-subtle: rgba(255, 255, 255, 0.08);
@@ -368,7 +433,6 @@ class RuneCastPanel extends HTMLElement {
           --rc-muted: #94a3b8;
           --rc-amber: #f59e0b;
           --rc-amber-hi: #fbbf24;
-          --rc-copper: #fb923c;
           --rc-cyan: #38bdf8;
           --rc-emerald: #10b981;
           background:
@@ -401,12 +465,7 @@ class RuneCastPanel extends HTMLElement {
           gap: 14px;
           flex-wrap: wrap;
         }
-        .brand {
-          display: flex;
-          align-items: center;
-          gap: 13px;
-          cursor: pointer;
-        }
+        .brand { display: flex; align-items: center; gap: 13px; cursor: pointer; }
         .medallion {
           width: 44px;
           height: 44px;
@@ -430,12 +489,7 @@ class RuneCastPanel extends HTMLElement {
           -webkit-text-fill-color: transparent;
           background-clip: text;
         }
-        .brand-sub {
-          margin: 1px 0 0;
-          font-size: 11px;
-          color: var(--rc-muted);
-          letter-spacing: 0.03em;
-        }
+        .brand-sub { margin: 1px 0 0; font-size: 11px; color: var(--rc-muted); letter-spacing: 0.03em; }
         .version-pill {
           font-size: 11px;
           font-weight: 700;
@@ -445,12 +499,7 @@ class RuneCastPanel extends HTMLElement {
           color: var(--rc-amber-hi);
           border: 1px solid rgba(245, 158, 11, 0.35);
         }
-        .actions {
-          display: flex;
-          align-items: center;
-          gap: 9px;
-          flex-wrap: wrap;
-        }
+        .actions { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
         .btn {
           display: inline-flex;
           align-items: center;
@@ -465,13 +514,11 @@ class RuneCastPanel extends HTMLElement {
           font-weight: 600;
           cursor: pointer;
           text-decoration: none;
-          transition: border-color 0.15s ease, background 0.15s ease, transform 0.1s ease, box-shadow 0.15s ease;
+          transition: border-color 0.15s ease, background 0.15s ease, transform 0.1s ease;
         }
-        .btn:hover {
-          background: rgba(245, 158, 11, 0.1);
-          border-color: rgba(245, 158, 11, 0.42);
-        }
+        .btn:hover { background: rgba(245, 158, 11, 0.1); border-color: rgba(245, 158, 11, 0.42); }
         .btn:active { transform: scale(0.98); }
+        .btn-sm { padding: 6px 11px; font-size: 12px; }
         .btn-primary {
           background: linear-gradient(135deg, #fbbf24 0%, #f59e0b 55%, #d97706 100%);
           border-color: #fbbf24;
@@ -479,50 +526,15 @@ class RuneCastPanel extends HTMLElement {
           font-weight: 700;
           box-shadow: 0 4px 16px rgba(245, 158, 11, 0.25);
         }
-        .btn-primary:hover {
-          background: linear-gradient(135deg, #fde68a 0%, #fbbf24 55%, #f59e0b 100%);
-          box-shadow: 0 6px 22px rgba(245, 158, 11, 0.38);
-        }
-        .btn-danger {
-          background: rgba(239, 68, 68, 0.14);
-          border-color: rgba(239, 68, 68, 0.42);
-          color: #fca5a5;
-        }
-        .btn-danger:hover {
-          background: rgba(239, 68, 68, 0.24);
-          border-color: #ef4444;
-          color: #fee2e2;
-        }
-        .btn-danger-solid {
-          background: linear-gradient(135deg, #ef4444, #dc2626);
-          border-color: #f87171;
-          color: #fff;
-          font-weight: 700;
-        }
-        .btn-danger-solid:hover {
-          background: linear-gradient(135deg, #f87171, #ef4444);
-        }
-        .btn-row {
-          display: flex;
-          align-items: center;
-          gap: 10px;
-          flex-wrap: wrap;
-        }
+        .btn-primary:hover { background: linear-gradient(135deg, #fde68a 0%, #fbbf24 55%, #f59e0b 100%); }
+        .btn-danger { background: rgba(239,68,68,0.14); border-color: rgba(239,68,68,0.42); color: #fca5a5; }
+        .btn-danger:hover { background: rgba(239,68,68,0.24); border-color: #ef4444; color: #fee2e2; }
+        .btn-danger-solid { background: linear-gradient(135deg, #ef4444, #dc2626); border-color: #f87171; color: #fff; font-weight: 700; }
+        .btn-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
         .btn-row .btn-grow { flex: 1 1 140px; }
         .menu-btn { display: none; padding: 7px 10px; }
-        .content {
-          max-width: 1180px;
-          margin: 0 auto;
-          padding: 24px 24px 64px;
-          display: flex;
-          flex-direction: column;
-          gap: 28px;
-        }
-        .stats-strip {
-          display: grid;
-          grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
-          gap: 14px;
-        }
+        .content { max-width: 1180px; margin: 0 auto; padding: 24px 24px 64px; display: flex; flex-direction: column; gap: 28px; }
+        .stats-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 14px; }
         .stat-card {
           background: linear-gradient(160deg, rgba(25, 32, 46, 0.92), rgba(16, 21, 30, 0.92));
           border: 1px solid var(--rc-border-subtle);
@@ -534,64 +546,15 @@ class RuneCastPanel extends HTMLElement {
           justify-content: space-between;
           gap: 10px;
         }
-        .stat-label {
-          font-size: 10px;
-          font-weight: 700;
-          text-transform: uppercase;
-          letter-spacing: 0.08em;
-          color: var(--rc-muted);
-        }
-        .stat-val {
-          margin-top: 4px;
-          font-size: 24px;
-          font-weight: 800;
-          line-height: 1;
-        }
-        .stat-icon {
-          width: 36px;
-          height: 36px;
-          border-radius: 10px;
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          background: rgba(255,255,255,0.04);
-          color: var(--accent, var(--rc-amber));
-        }
-        .section-header {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          gap: 12px;
-          margin-bottom: 13px;
-          padding-bottom: 8px;
-          border-bottom: 1px solid var(--rc-border-subtle);
-        }
-        .section-title {
-          display: flex;
-          align-items: center;
-          gap: 9px;
-          margin: 0;
-          font-size: 14px;
-          font-weight: 800;
-          letter-spacing: 0.08em;
-          text-transform: uppercase;
-        }
+        .stat-label { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: var(--rc-muted); }
+        .stat-val { margin-top: 4px; font-size: 24px; font-weight: 800; line-height: 1; }
+        .stat-icon { width: 36px; height: 36px; border-radius: 10px; display: flex; align-items: center; justify-content: center; background: rgba(255,255,255,0.04); color: var(--accent, var(--rc-amber)); }
+        .section-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 13px; padding-bottom: 8px; border-bottom: 1px solid var(--rc-border-subtle); }
+        .section-title { display: flex; align-items: center; gap: 9px; margin: 0; font-size: 14px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; }
         .section-icon { color: var(--accent, var(--rc-amber)); display: inline-flex; }
-        .count-badge {
-          font-size: 11px;
-          font-weight: 800;
-          padding: 2px 9px;
-          border-radius: 999px;
-          background: rgba(245, 158, 11, 0.14);
-          color: var(--accent, var(--rc-amber-hi));
-          border: 1px solid rgba(255,255,255,0.08);
-        }
-        /* Overview glanceable tiles */
-        .tile-grid {
-          display: grid;
-          grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
-          gap: 16px;
-        }
+        .count-badge { font-size: 11px; font-weight: 800; padding: 2px 9px; border-radius: 999px; background: rgba(245, 158, 11, 0.14); color: var(--accent, var(--rc-amber-hi)); border: 1px solid rgba(255,255,255,0.08); }
+        /* Tiles */
+        .tile-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); gap: 16px; }
         .device-tile {
           position: relative;
           background: linear-gradient(168deg, rgba(23, 30, 44, 0.96), rgba(13, 17, 26, 0.96));
@@ -607,666 +570,151 @@ class RuneCastPanel extends HTMLElement {
           overflow: hidden;
           outline: none;
         }
-        .device-tile::before {
-          content: "";
-          position: absolute;
-          top: 0;
-          left: 0;
-          right: 0;
-          height: 2px;
-          background: linear-gradient(90deg, transparent, var(--accent, var(--rc-amber)), transparent);
-          opacity: 0.78;
-        }
-        .device-tile:hover,
-        .device-tile:focus-visible {
-          transform: translateY(-2px);
-          border-color: rgba(245, 158, 11, 0.48);
-          box-shadow: 0 14px 34px rgba(0, 0, 0, 0.36), 0 0 0 1px rgba(245, 158, 11, 0.2);
-        }
-        .device-tile.is-playing {
-          border-color: rgba(16, 185, 129, 0.45);
-          box-shadow: 0 12px 30px rgba(0, 0, 0, 0.32), 0 0 24px rgba(16, 185, 129, 0.12);
-        }
-        .tile-top {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          gap: 10px;
-        }
-        .card-id {
-          display: flex;
-          align-items: center;
-          gap: 12px;
-          min-width: 0;
-        }
-        .card-title {
-          margin: 0;
-          font-size: 16px;
-          font-weight: 700;
-          letter-spacing: -0.01em;
-          word-break: break-word;
-        }
-        .card-sub {
-          margin: 2px 0 0;
-          font-size: 12px;
-          color: var(--rc-muted);
-        }
-        .chip {
-          display: inline-flex;
-          align-items: center;
-          gap: 6px;
-          font-size: 11px;
-          font-weight: 700;
-          padding: 4px 10px;
-          border-radius: 999px;
-          white-space: nowrap;
-        }
-        .chip-playing {
-          background: rgba(16, 185, 129, 0.16);
-          color: #34d399;
-          border: 1px solid rgba(16, 185, 129, 0.4);
-        }
-        .chip-paused {
-          background: rgba(245, 158, 11, 0.16);
-          color: #fbbf24;
-          border: 1px solid rgba(245, 158, 11, 0.4);
-        }
-        .chip-shard {
-          background: rgba(56, 189, 248, 0.14);
-          color: #7dd3fc;
-          border: 1px solid rgba(56, 189, 248, 0.35);
-        }
-        .chip-ready {
-          background: rgba(148, 163, 184, 0.1);
-          color: #cbd5e1;
-          border: 1px solid rgba(148, 163, 184, 0.2);
-        }
-        .eq-bars {
-          display: inline-flex;
-          align-items: flex-end;
-          gap: 2px;
-          height: 11px;
-        }
-        .eq-bars i {
-          display: block;
-          width: 2.5px;
-          border-radius: 2px;
-          background: currentColor;
-          animation: eqBounce 0.9s ease-in-out infinite;
-        }
+        .device-tile::before { content: ""; position: absolute; top: 0; left: 0; right: 0; height: 2px; background: linear-gradient(90deg, transparent, var(--accent, var(--rc-amber)), transparent); opacity: 0.78; }
+        .device-tile:hover, .device-tile:focus-visible { transform: translateY(-2px); border-color: rgba(245,158,11,0.48); box-shadow: 0 14px 34px rgba(0,0,0,0.36); }
+        .device-tile.is-playing { border-color: rgba(16, 185, 129, 0.45); }
+        .device-tile.is-testing { border-color: rgba(245, 158, 11, 0.45); }
+        .tile-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+        .card-id { display: flex; align-items: center; gap: 12px; min-width: 0; }
+        .card-title { margin: 0; font-size: 16px; font-weight: 700; word-break: break-word; }
+        .card-sub { margin: 2px 0 0; font-size: 12px; color: var(--rc-muted); }
+        .chip-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+        .chip { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 700; padding: 4px 10px; border-radius: 999px; white-space: nowrap; }
+        .chip-playing { background: rgba(16,185,129,0.16); color: #34d399; border: 1px solid rgba(16,185,129,0.4); }
+        .chip-paused { background: rgba(245,158,11,0.16); color: #fbbf24; border: 1px solid rgba(245,158,11,0.4); }
+        .chip-shard { background: rgba(56,189,248,0.14); color: #7dd3fc; border: 1px solid rgba(56,189,248,0.35); }
+        .chip-test { background: rgba(245,158,11,0.18); color: #fcd34d; border: 1px solid rgba(245,158,11,0.5); letter-spacing: 0.04em; }
+        .chip-dirty { background: rgba(251,146,60,0.16); color: #fdba74; border: 1px solid rgba(251,146,60,0.42); }
+        .chip-ready { background: rgba(148,163,184,0.1); color: #cbd5e1; border: 1px solid rgba(148,163,184,0.2); }
+        .eq-bars { display: inline-flex; align-items: flex-end; gap: 2px; height: 11px; }
+        .eq-bars i { display: block; width: 2.5px; border-radius: 2px; background: currentColor; animation: eqBounce 0.9s ease-in-out infinite; }
         .eq-bars i:nth-child(1) { height: 5px; animation-delay: 0s; }
         .eq-bars i:nth-child(2) { height: 10px; animation-delay: 0.2s; }
         .eq-bars i:nth-child(3) { height: 7px; animation-delay: 0.4s; }
-        @keyframes eqBounce {
-          0%, 100% { transform: scaleY(0.45); }
-          50% { transform: scaleY(1); }
-        }
-        .tile-shard-row {
-          display: flex;
-          align-items: center;
-          gap: 9px;
-          padding: 9px 12px;
-          border-radius: 11px;
-          background: var(--rc-inset);
-          border: 1px solid rgba(255,255,255,0.06);
-          border-left: 3px solid var(--shard-color, rgba(148,163,184,0.35));
-          font-size: 12px;
-          min-width: 0;
-        }
-        .tile-shard-icon {
-          display: inline-flex;
-          color: var(--shard-color, var(--rc-muted));
-          flex-shrink: 0;
-        }
-        .tile-shard-text {
-          min-width: 0;
-          overflow: hidden;
-          text-overflow: ellipsis;
-          white-space: nowrap;
-        }
-        .tile-shard-label {
-          font-size: 10px;
-          font-weight: 800;
-          text-transform: uppercase;
-          letter-spacing: 0.06em;
-          color: var(--shard-color, var(--rc-muted));
-          margin-right: 6px;
-        }
-        .tile-np-row {
-          display: flex;
-          align-items: center;
-          gap: 11px;
-          padding: 10px 12px;
-          border-radius: 12px;
-          background: rgba(255, 255, 255, 0.025);
-          border: 1px solid rgba(255,255,255,0.06);
-        }
-        .tile-thumb {
-          width: 44px;
-          height: 44px;
-          border-radius: 9px;
-          object-fit: cover;
-          flex-shrink: 0;
-          background: #0d121c;
-          border: 1px solid rgba(255,255,255,0.08);
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          color: var(--rc-muted);
-        }
-        .tile-np-meta {
-          min-width: 0;
-          flex: 1;
-        }
-        .tile-np-title {
-          font-size: 13px;
-          font-weight: 700;
-          overflow: hidden;
-          text-overflow: ellipsis;
-          white-space: nowrap;
-        }
-        .tile-np-sub {
-          margin-top: 2px;
-          font-size: 11px;
-          color: var(--rc-muted);
-          overflow: hidden;
-          text-overflow: ellipsis;
-          white-space: nowrap;
-        }
-        .tile-foot {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          font-size: 11px;
-          color: var(--rc-muted);
-          padding-top: 2px;
-        }
-        .tile-open {
-          color: var(--rc-amber-hi);
-          font-weight: 700;
-        }
-        .led-ring.is-idle .center-led {
-          animation: runePulse 3.2s ease-in-out infinite;
-        }
-        @keyframes runePulse {
-          0%, 100% { opacity: 0.4; }
-          50% { opacity: 1; }
-        }
-        .role-badge {
-          border-radius: 12px;
-          background: #0d121c;
-          border: 1.5px solid rgba(255, 255, 255, 0.12);
-          color: var(--badge-color, var(--rc-amber));
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          flex-shrink: 0;
-        }
-        .role-badge.is-active {
-          border-color: var(--badge-color, var(--rc-amber));
-          box-shadow: 0 0 14px rgba(245, 158, 11, 0.25);
-        }
-        /* Detail View */
-        .detail-bar {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          gap: 14px;
-          flex-wrap: wrap;
-        }
-        .detail-head {
-          display: flex;
-          align-items: center;
-          gap: 14px;
-          min-width: 0;
-        }
-        .detail-head h2 {
-          margin: 0;
-          font-size: 22px;
-          font-weight: 800;
-        }
-        .detail-head p {
-          margin: 2px 0 0;
-          font-size: 12px;
-          color: var(--rc-muted);
-        }
-        .tab-bar {
-          display: inline-flex;
-          gap: 6px;
-          padding: 5px;
-          border-radius: 13px;
-          background: rgba(13, 18, 27, 0.9);
-          border: 1px solid var(--rc-border-subtle);
-          width: fit-content;
-          max-width: 100%;
-          flex-wrap: wrap;
-        }
-        .tab-btn {
-          border: none;
-          background: transparent;
-          color: var(--rc-muted);
-          padding: 8px 16px;
-          border-radius: 9px;
-          font-size: 13px;
-          font-weight: 700;
-          cursor: pointer;
-          transition: background 0.15s ease, color 0.15s ease;
-        }
+        @keyframes eqBounce { 0%, 100% { transform: scaleY(0.45); } 50% { transform: scaleY(1); } }
+        .tile-shard-row { display: flex; align-items: center; gap: 9px; padding: 9px 12px; border-radius: 11px; background: var(--rc-inset); border: 1px solid rgba(255,255,255,0.06); border-left: 3px solid var(--shard-color, rgba(148,163,184,0.35)); font-size: 12px; min-width: 0; }
+        .tile-shard-icon { display: inline-flex; color: var(--shard-color, var(--rc-muted)); flex-shrink: 0; }
+        .tile-shard-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .tile-shard-label { font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em; color: var(--shard-color, var(--rc-muted)); margin-right: 6px; }
+        .tile-np-row { display: flex; align-items: center; gap: 11px; padding: 10px 12px; border-radius: 12px; background: rgba(255,255,255,0.025); border: 1px solid rgba(255,255,255,0.06); }
+        .tile-thumb { width: 44px; height: 44px; border-radius: 9px; object-fit: cover; flex-shrink: 0; background: #0d121c; border: 1px solid rgba(255,255,255,0.08); display: flex; align-items: center; justify-content: center; color: var(--rc-muted); }
+        .tile-np-meta { min-width: 0; flex: 1; }
+        .tile-np-title { font-size: 13px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .tile-np-sub { margin-top: 2px; font-size: 11px; color: var(--rc-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .tile-foot { display: flex; align-items: center; justify-content: space-between; font-size: 11px; color: var(--rc-muted); padding-top: 2px; gap: 8px; }
+        .tile-open { color: var(--rc-amber-hi); font-weight: 700; white-space: nowrap; }
+        .led-ring.is-idle .center-led { animation: runePulse 3.2s ease-in-out infinite; }
+        @keyframes runePulse { 0%, 100% { opacity: 0.4; } 50% { opacity: 1; } }
+        .role-badge { border-radius: 12px; background: #0d121c; border: 1.5px solid rgba(255,255,255,0.12); color: var(--badge-color, var(--rc-amber)); display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+        .role-badge.is-active { border-color: var(--badge-color, var(--rc-amber)); box-shadow: 0 0 14px rgba(245,158,11,0.25); }
+        /* Detail & Tabs */
+        .detail-bar { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
+        .detail-head { display: flex; align-items: center; gap: 14px; min-width: 0; }
+        .detail-head h2 { margin: 0; font-size: 22px; font-weight: 800; }
+        .detail-head p { margin: 2px 0 0; font-size: 12px; color: var(--rc-muted); }
+        .tab-bar { display: inline-flex; gap: 6px; padding: 5px; border-radius: 13px; background: rgba(13,18,27,0.9); border: 1px solid var(--rc-border-subtle); width: fit-content; max-width: 100%; flex-wrap: wrap; }
+        .tab-btn { display: inline-flex; align-items: center; gap: 7px; border: none; background: transparent; color: var(--rc-muted); padding: 8px 15px; border-radius: 9px; font-size: 13px; font-weight: 700; cursor: pointer; transition: background 0.15s ease, color 0.15s ease; }
         .tab-btn:hover { color: var(--rc-text); background: rgba(255,255,255,0.05); }
-        .tab-btn.active {
-          background: linear-gradient(135deg, rgba(245,158,11,0.22), rgba(251,146,60,0.14));
-          color: var(--rc-amber-hi);
-          box-shadow: inset 0 0 0 1px rgba(245,158,11,0.38);
-        }
-        .card {
-          position: relative;
-          background: linear-gradient(170deg, rgba(22, 28, 40, 0.96), rgba(14, 18, 27, 0.96));
-          border: 1px solid var(--rc-border-subtle);
-          border-radius: 18px;
-          padding: 24px;
-          display: flex;
-          flex-direction: column;
-          gap: 18px;
-          box-shadow: 0 12px 30px rgba(0, 0, 0, 0.3);
-        }
-        /* Now Playing Hero Stage */
-        .np-stage {
-          display: grid;
-          grid-template-columns: 190px 1fr;
-          gap: 26px;
-          align-items: center;
-        }
-        @media (max-width: 680px) {
-          .np-stage { grid-template-columns: 1fr; justify-items: center; text-align: center; }
-          .np-controls, .slot-pills { justify-content: center; }
-        }
-        .np-art {
-          width: 190px;
-          height: 190px;
-          border-radius: 18px;
-          overflow: hidden;
-          border: 1.5px solid var(--art-color, rgba(245,158,11,0.35));
-          box-shadow: 0 16px 38px rgba(0,0,0,0.45), 0 0 36px var(--art-glow, rgba(245,158,11,0.16));
-          background:
-            radial-gradient(circle at 50% 35%, var(--art-glow, rgba(245,158,11,0.28)), transparent 68%),
-            linear-gradient(155deg, #1a2232, #0d121c);
-          display: flex;
-          flex-direction: column;
-          align-items: center;
-          justify-content: center;
-          gap: 10px;
-          color: var(--art-color, var(--rc-amber));
-        }
-        .np-art img {
-          width: 100%;
-          height: 100%;
-          object-fit: cover;
-          display: block;
-        }
-        .np-art-icon svg { width: 54px; height: 54px; }
-        .np-art-label {
-          font-size: 11px;
-          font-weight: 800;
-          letter-spacing: 0.08em;
-          text-transform: uppercase;
-        }
-        .np-info {
-          display: flex;
-          flex-direction: column;
-          gap: 12px;
-          min-width: 0;
-          width: 100%;
-        }
-        .slot-pills {
+        .tab-btn.active { background: linear-gradient(135deg, rgba(245,158,11,0.22), rgba(251,146,60,0.14)); color: var(--rc-amber-hi); box-shadow: inset 0 0 0 1px rgba(245,158,11,0.38); }
+        .subtab-bar { display: flex; gap: 6px; flex-wrap: wrap; padding-bottom: 14px; border-bottom: 1px solid rgba(255,255,255,0.08); }
+        .subtab-btn { display: inline-flex; align-items: center; gap: 7px; border: 1px solid rgba(255,255,255,0.08); background: var(--rc-inset); color: var(--rc-muted); padding: 7px 14px; border-radius: 999px; font-size: 12px; font-weight: 700; cursor: pointer; }
+        .subtab-btn:hover { color: var(--rc-text); border-color: rgba(255,255,255,0.18); }
+        .subtab-btn.active { color: var(--rc-amber-hi); border-color: rgba(245,158,11,0.48); background: rgba(245,158,11,0.12); }
+        .status-dot { width: 7px; height: 7px; border-radius: 50%; background: #475569; flex-shrink: 0; }
+        .status-dot.on { background: #10b981; box-shadow: 0 0 8px rgba(16,185,129,0.7); }
+        .card { position: relative; background: linear-gradient(170deg, rgba(22,28,40,0.96), rgba(14,18,27,0.96)); border: 1px solid var(--rc-border-subtle); border-radius: 18px; padding: 24px; display: flex; flex-direction: column; gap: 18px; box-shadow: 0 12px 30px rgba(0,0,0,0.3); }
+        /* Test mode banner */
+        .test-banner {
           display: flex;
           align-items: center;
-          gap: 8px;
-          flex-wrap: wrap;
-        }
-        .slot-pill {
-          border: 1px solid rgba(255,255,255,0.1);
-          background: var(--rc-inset);
-          color: var(--rc-muted);
-          padding: 5px 12px;
-          border-radius: 999px;
-          font-size: 12px;
-          font-weight: 600;
-          cursor: pointer;
-        }
-        .slot-pill.active {
-          border-color: var(--rc-amber);
-          color: var(--rc-amber-hi);
-          background: rgba(245,158,11,0.12);
-        }
-        .np-title {
-          margin: 0;
-          font-size: 26px;
-          font-weight: 800;
-          line-height: 1.18;
-          word-break: break-word;
-        }
-        .np-sub {
-          margin: 0;
-          font-size: 14px;
-          color: var(--rc-muted);
-        }
-        .np-controls {
-          display: flex;
-          align-items: center;
-          gap: 10px;
-          margin-top: 4px;
-        }
-        .tr-btn {
-          width: 44px;
-          height: 44px;
-          border-radius: 50%;
-          border: 1px solid rgba(255,255,255,0.12);
-          background: rgba(255,255,255,0.05);
-          color: var(--rc-text);
-          display: inline-flex;
-          align-items: center;
-          justify-content: center;
-          cursor: pointer;
-          transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
-        }
-        .tr-btn:hover { background: rgba(245,158,11,0.14); border-color: rgba(245,158,11,0.5); }
-        .tr-btn:active { transform: scale(0.94); }
-        .tr-btn.tr-main {
-          width: 56px;
-          height: 56px;
-          background: linear-gradient(135deg, #fbbf24, #f59e0b);
-          border-color: #fde68a;
-          color: #0b0e14;
-          box-shadow: 0 6px 22px rgba(245,158,11,0.34);
-        }
-        .tr-btn.tr-main:hover {
-          background: linear-gradient(135deg, #fde68a, #fbbf24);
-        }
-        .np-vol {
-          display: flex;
-          align-items: center;
-          gap: 12px;
-          max-width: 340px;
-        }
-        /* Forge & Settings layouts */
-        .forge-grid {
-          display: grid;
-          grid-template-columns: 1fr 1.2fr;
-          gap: 22px;
-          align-items: start;
-        }
-        @media (max-width: 800px) { .forge-grid { grid-template-columns: 1fr; } }
-        .settings-section {
-          padding-top: 14px;
-          border-top: 1px solid rgba(255,255,255,0.07);
-          display: flex;
-          flex-direction: column;
-          gap: 12px;
-        }
-        .settings-section:first-child { padding-top: 0; border-top: none; }
-        .settings-heading {
-          margin: 0;
-          font-size: 12px;
-          font-weight: 800;
-          letter-spacing: 0.08em;
-          text-transform: uppercase;
-          color: var(--rc-amber-hi);
-        }
-        .form-grid {
-          display: grid;
-          grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+          justify-content: space-between;
           gap: 14px;
+          flex-wrap: wrap;
+          padding: 13px 16px;
+          border-radius: 13px;
+          background: linear-gradient(135deg, rgba(245,158,11,0.14), rgba(56,189,248,0.08));
+          border: 1px solid rgba(245,158,11,0.42);
         }
-        .field {
+        .test-banner-body { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1; }
+        .test-banner-title { font-size: 11px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; color: #fcd34d; }
+        .test-banner-msg { font-size: 13px; color: var(--rc-text); word-break: break-word; }
+        .test-readout-box {
+          padding: 12px 14px;
+          border-radius: 12px;
+          background: var(--rc-inset);
+          border: 1px solid rgba(245,158,11,0.3);
+          font-size: 12px;
           display: flex;
           flex-direction: column;
           gap: 5px;
         }
-        .field label {
-          font-size: 11px;
-          font-weight: 700;
-          text-transform: uppercase;
-          letter-spacing: 0.05em;
-          color: var(--rc-muted);
-        }
-        .field select,
-        .field input[type="text"],
-        .field input[type="number"] {
-          width: 100%;
-          box-sizing: border-box;
-          padding: 9px 11px;
-          border-radius: 9px;
-          border: 1px solid rgba(255, 255, 255, 0.12);
-          background: var(--rc-inset);
-          color: var(--rc-text);
-          font-size: 13px;
-          outline: none;
-        }
-        .field select:focus,
-        .field input[type="text"]:focus,
-        .field input[type="number"]:focus {
-          border-color: var(--rc-amber);
-          box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.18);
-        }
+        .test-readout-box.blocked { border-color: rgba(239,68,68,0.45); color: #fca5a5; }
+        /* Now Playing Hero */
+        .np-stage { display: grid; grid-template-columns: 190px 1fr; gap: 26px; align-items: center; }
+        @media (max-width: 680px) { .np-stage { grid-template-columns: 1fr; justify-items: center; text-align: center; } .np-controls, .slot-pills { justify-content: center; } }
+        .np-art { width: 190px; height: 190px; border-radius: 18px; overflow: hidden; border: 1.5px solid var(--art-color, rgba(245,158,11,0.35)); box-shadow: 0 16px 38px rgba(0,0,0,0.45), 0 0 36px var(--art-glow, rgba(245,158,11,0.16)); background: radial-gradient(circle at 50% 35%, var(--art-glow, rgba(245,158,11,0.28)), transparent 68%), linear-gradient(155deg, #1a2232, #0d121c); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; color: var(--art-color, var(--rc-amber)); }
+        .np-art img { width: 100%; height: 100%; object-fit: cover; display: block; }
+        .np-art-icon svg { width: 54px; height: 54px; }
+        .np-art-label { font-size: 11px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; }
+        .np-info { display: flex; flex-direction: column; gap: 12px; min-width: 0; width: 100%; }
+        .slot-pills { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+        .slot-pill { border: 1px solid rgba(255,255,255,0.1); background: var(--rc-inset); color: var(--rc-muted); padding: 5px 12px; border-radius: 999px; font-size: 12px; font-weight: 600; cursor: pointer; }
+        .slot-pill.active { border-color: var(--rc-amber); color: var(--rc-amber-hi); background: rgba(245,158,11,0.12); }
+        .np-title { margin: 0; font-size: 26px; font-weight: 800; line-height: 1.18; word-break: break-word; }
+        .np-sub { margin: 0; font-size: 14px; color: var(--rc-muted); }
+        .np-controls { display: flex; align-items: center; gap: 10px; margin-top: 4px; }
+        .tr-btn { width: 44px; height: 44px; border-radius: 50%; border: 1px solid rgba(255,255,255,0.12); background: rgba(255,255,255,0.05); color: var(--rc-text); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+        .tr-btn:hover { background: rgba(245,158,11,0.14); border-color: rgba(245,158,11,0.5); }
+        .tr-btn.tr-main { width: 56px; height: 56px; background: linear-gradient(135deg, #fbbf24, #f59e0b); border-color: #fde68a; color: #0b0e14; box-shadow: 0 6px 22px rgba(245,158,11,0.34); }
+        .np-vol { display: flex; align-items: center; gap: 12px; max-width: 340px; }
+        /* Forge & Settings */
+        .forge-grid { display: grid; grid-template-columns: 1fr 1.2fr; gap: 22px; align-items: start; }
+        @media (max-width: 800px) { .forge-grid { grid-template-columns: 1fr; } }
+        .group-toggle-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+        .settings-heading { margin: 0; font-size: 12px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; color: var(--rc-amber-hi); }
+        .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
+        .field { display: flex; flex-direction: column; gap: 5px; }
+        .field label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--rc-muted); }
+        .field select, .field input[type="text"], .field input[type="number"] { width: 100%; box-sizing: border-box; padding: 9px 11px; border-radius: 9px; border: 1px solid rgba(255,255,255,0.12); background: var(--rc-inset); color: var(--rc-text); font-size: 13px; outline: none; }
+        .field select:focus, .field input[type="text"]:focus, .field input[type="number"]:focus { border-color: var(--rc-amber); box-shadow: 0 0 0 2px rgba(245,158,11,0.18); }
         .field input:disabled { opacity: 0.45; cursor: not-allowed; }
         .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; align-items: end; }
         .slider-head { display: flex; align-items: center; justify-content: space-between; }
         .vol-pill { font-size: 11px; font-weight: 700; color: var(--rc-amber-hi); min-width: 34px; text-align: right; }
-        input[type="range"] {
-          -webkit-appearance: none;
-          appearance: none;
-          width: 100%;
-          height: 6px;
-          border-radius: 999px;
-          background: rgba(255, 255, 255, 0.14);
-          outline: none;
-        }
-        input[type="range"]::-webkit-slider-thumb {
-          -webkit-appearance: none;
-          appearance: none;
-          width: 16px;
-          height: 16px;
-          border-radius: 50%;
-          background: var(--rc-amber);
-          border: 2px solid #0b0e14;
-          box-shadow: 0 0 10px rgba(245, 158, 11, 0.65);
-          cursor: pointer;
-        }
-        .toggle-row {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          gap: 10px;
-          padding: 9px 12px;
-          border-radius: 10px;
-          background: var(--rc-inset);
-          border: 1px solid rgba(255,255,255,0.06);
-          cursor: pointer;
-          font-size: 13px;
-        }
+        input[type="range"] { -webkit-appearance: none; appearance: none; width: 100%; height: 6px; border-radius: 999px; background: rgba(255,255,255,0.14); outline: none; }
+        input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 16px; height: 16px; border-radius: 50%; background: var(--rc-amber); border: 2px solid #0b0e14; box-shadow: 0 0 10px rgba(245,158,11,0.65); cursor: pointer; }
+        .toggle-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 13px; border-radius: 10px; background: var(--rc-inset); border: 1px solid rgba(255,255,255,0.06); cursor: pointer; font-size: 13px; }
         .toggle-switch { position: relative; width: 40px; height: 22px; flex-shrink: 0; }
         .toggle-switch input { opacity: 0; width: 0; height: 0; }
-        .toggle-track {
-          position: absolute;
-          inset: 0;
-          border-radius: 999px;
-          background: rgba(255, 255, 255, 0.16);
-          transition: background 0.18s ease, box-shadow 0.18s ease;
-        }
-        .toggle-track::after {
-          content: "";
-          position: absolute;
-          top: 3px;
-          left: 3px;
-          width: 16px;
-          height: 16px;
-          border-radius: 50%;
-          background: #f3f4f6;
-          transition: transform 0.18s ease;
-        }
-        .toggle-switch input:checked + .toggle-track {
-          background: var(--rc-amber);
-          box-shadow: 0 0 12px rgba(245, 158, 11, 0.45);
-        }
-        .toggle-switch input:checked + .toggle-track::after {
-          transform: translateX(18px);
-          background: #0b0e14;
-        }
-        .shard-preview {
-          border-radius: 14px;
-          padding: 0 16px 18px 16px;
-          background:
-            radial-gradient(circle at 88% 18%, var(--pv-glow, rgba(245,158,11,0.22)), transparent 58%),
-            linear-gradient(145deg, #161c29, #0e131d);
-          border: 1.5px solid var(--pv-color, #F59E0B);
-          box-shadow: 0 0 24px var(--pv-glow, rgba(245, 158, 11, 0.14));
-          display: flex;
-          flex-direction: column;
-          gap: 10px;
-          overflow: hidden;
-        }
-        .shard-pv-top {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          gap: 8px;
-          margin-left: -16px;
-        }
+        .toggle-track { position: absolute; inset: 0; border-radius: 999px; background: rgba(255,255,255,0.16); transition: background 0.18s ease, box-shadow 0.18s ease; }
+        .toggle-track::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #f3f4f6; transition: transform 0.18s ease; }
+        .toggle-switch input:checked + .toggle-track { background: var(--rc-amber); box-shadow: 0 0 12px rgba(245,158,11,0.45); }
+        .toggle-switch input:checked + .toggle-track::after { transform: translateX(18px); background: #0b0e14; }
+        .save-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding-top: 14px; border-top: 1px solid rgba(255,255,255,0.08); }
+        .shard-preview { border-radius: 14px; padding: 0 16px 18px 16px; background: radial-gradient(circle at 88% 18%, var(--pv-glow, rgba(245,158,11,0.22)), transparent 58%), linear-gradient(145deg, #161c29, #0e131d); border: 1.5px solid var(--pv-color, #F59E0B); box-shadow: 0 0 24px var(--pv-glow, rgba(245,158,11,0.14)); display: flex; flex-direction: column; gap: 10px; overflow: hidden; }
+        .shard-pv-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-left: -16px; }
         .shard-pv-left { display: flex; align-items: center; gap: 6px; }
-        .shard-pv-notch {
-          display: inline-flex;
-          align-items: center;
-          justify-content: center;
-          width: 38px;
-          height: 32px;
-          background: var(--pv-color, #F59E0B);
-          color: #16181D;
-          clip-path: polygon(0 0, 100% 0, 100% 68%, 74% 100%, 0 100%);
-        }
-        .shard-pv-cat {
-          font-size: 10px;
-          font-weight: 800;
-          text-transform: uppercase;
-          letter-spacing: 0.08em;
-          color: var(--pv-color, #F59E0B);
-        }
-        .shard-pv-bytes {
-          font-size: 10px;
-          font-weight: 700;
-          padding: 2px 7px;
-          border-radius: 999px;
-          background: rgba(255,255,255,0.06);
-          color: var(--rc-muted);
-        }
+        .shard-pv-notch { display: inline-flex; align-items: center; justify-content: center; width: 38px; height: 32px; background: var(--pv-color, #F59E0B); color: #16181D; clip-path: polygon(0 0, 100% 0, 100% 68%, 74% 100%, 0 100%); }
+        .shard-pv-cat { font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.08em; color: var(--pv-color, #F59E0B); }
+        .shard-pv-bytes { font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 999px; background: rgba(255,255,255,0.06); color: var(--rc-muted); }
         .shard-pv-bytes.over { background: rgba(239,68,68,0.2); color: #fca5a5; }
         .shard-pv-title { font-size: 18px; font-weight: 700; color: #fff; word-break: break-word; }
         .shard-pv-chips { display: flex; flex-wrap: wrap; gap: 6px; }
-        .pv-chip {
-          font-size: 10px;
-          font-weight: 700;
-          padding: 2px 8px;
-          border-radius: 999px;
-          background: rgba(255,255,255,0.08);
-          color: #e2e8f0;
-        }
-        .confirm-panel {
-          padding: 14px 16px;
-          border-radius: 12px;
-          background: rgba(239, 68, 68, 0.08);
-          border: 1px solid rgba(239, 68, 68, 0.4);
-          display: flex;
-          flex-direction: column;
-          gap: 10px;
-          font-size: 13px;
-          color: #fecaca;
-        }
+        .pv-chip { font-size: 10px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: rgba(255,255,255,0.08); color: #e2e8f0; }
+        .confirm-panel { padding: 14px 16px; border-radius: 12px; background: rgba(239,68,68,0.08); border: 1px solid rgba(239,68,68,0.4); display: flex; flex-direction: column; gap: 10px; font-size: 13px; color: #fecaca; }
         .confirm-panel p { margin: 0; line-height: 1.45; }
-        .check-line {
-          display: flex;
-          align-items: center;
-          gap: 8px;
-          font-size: 12px;
-          color: var(--rc-text);
-          cursor: pointer;
-        }
+        .check-line { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--rc-text); cursor: pointer; }
         .check-line input[type="checkbox"] { accent-color: #ef4444; width: 15px; height: 15px; }
-        .filter-mode-row {
-          display: flex;
-          gap: 14px;
-          flex-wrap: wrap;
-          padding: 8px 12px;
-          border-radius: 10px;
-          background: var(--rc-inset);
-          border: 1px solid rgba(255,255,255,0.06);
-          font-size: 13px;
-        }
-        .filter-mode-row label {
-          display: inline-flex;
-          align-items: center;
-          gap: 7px;
-          cursor: pointer;
-          text-transform: none;
-          letter-spacing: 0;
-          font-weight: 500;
-          color: var(--rc-text);
-        }
-        .speaker-checklist {
-          max-height: 220px;
-          overflow-y: auto;
-          padding: 8px 10px;
-          border-radius: 10px;
-          background: var(--rc-inset);
-          border: 1px solid rgba(255,255,255,0.1);
-          display: grid;
-          grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-          gap: 6px 12px;
-        }
-        .speaker-checklist label {
-          display: flex;
-          align-items: center;
-          gap: 8px;
-          font-size: 12px;
-          color: var(--rc-text);
-          cursor: pointer;
-          text-transform: none;
-          letter-spacing: 0;
-          font-weight: 500;
-          padding: 3px 0;
-        }
+        .filter-mode-row { display: flex; gap: 14px; flex-wrap: wrap; padding: 8px 12px; border-radius: 10px; background: var(--rc-inset); border: 1px solid rgba(255,255,255,0.06); font-size: 13px; }
+        .filter-mode-row label { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; text-transform: none; letter-spacing: 0; font-weight: 500; color: var(--rc-text); }
+        .speaker-checklist { max-height: 220px; overflow-y: auto; padding: 8px 10px; border-radius: 10px; background: var(--rc-inset); border: 1px solid rgba(255,255,255,0.1); display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 6px 12px; }
+        .speaker-checklist label { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--rc-text); cursor: pointer; text-transform: none; letter-spacing: 0; font-weight: 500; padding: 3px 0; }
         .speaker-checklist .muted-id { color: var(--rc-muted); font-size: 11px; }
         .speaker-checklist input[type="checkbox"] { accent-color: var(--rc-amber); width: 14px; height: 14px; }
-        .empty-card {
-          background: linear-gradient(160deg, rgba(20, 26, 37, 0.8), rgba(13, 17, 25, 0.8));
-          border: 1px dashed rgba(245, 158, 11, 0.3);
-          border-radius: 16px;
-          padding: 20px;
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          gap: 14px;
-          flex-wrap: wrap;
-          color: var(--rc-muted);
-          font-size: 13px;
-        }
+        .empty-card { background: linear-gradient(160deg, rgba(20,26,37,0.8), rgba(13,17,25,0.8)); border: 1px dashed rgba(245,158,11,0.3); border-radius: 16px; padding: 20px; display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; color: var(--rc-muted); font-size: 13px; }
         .hint { font-size: 11px; color: var(--rc-muted); line-height: 1.4; }
-        .toast {
-          position: fixed;
-          bottom: 24px;
-          right: 24px;
-          background: #131822;
-          color: #f9fafb;
-          border: 1px solid var(--rc-amber);
-          box-shadow: 0 10px 30px rgba(0,0,0,0.45), 0 0 16px rgba(245,158,11,0.2);
-          border-radius: 12px;
-          padding: 12px 18px;
-          font-size: 13px;
-          font-weight: 600;
-          opacity: 0;
-          transform: translateY(10px);
-          transition: opacity 0.2s ease, transform 0.2s ease;
-          pointer-events: none;
-          z-index: 60;
-        }
+        .muted-block { opacity: 0.55; }
+        .toast { position: fixed; bottom: 24px; right: 24px; background: #131822; color: #f9fafb; border: 1px solid var(--rc-amber); box-shadow: 0 10px 30px rgba(0,0,0,0.45), 0 0 16px rgba(245,158,11,0.2); border-radius: 12px; padding: 12px 18px; font-size: 13px; font-weight: 600; opacity: 0; transform: translateY(10px); transition: opacity 0.2s ease, transform 0.2s ease; pointer-events: none; z-index: 60; }
         .toast.error { border-color: #ef4444; }
         .toast.show { opacity: 1; transform: translateY(0); }
       </style>
@@ -1333,17 +781,33 @@ class RuneCastPanel extends HTMLElement {
     return html;
   }
 
-  _statusChip(playerState, cardPresent) {
+  _statusChip(playerState, cardPresent, testingMode = false) {
+    const testBadge = testingMode ? `<span class="chip chip-test">TEST MODE</span>` : "";
+    let main = `<span class="chip chip-ready">Ready</span>`;
     if (playerState === "playing") {
-      return `<span class="chip chip-playing">${eqBarsHtml()} Playing</span>`;
+      main = `<span class="chip chip-playing">${eqBarsHtml()} Playing</span>`;
+    } else if (playerState === "paused") {
+      main = `<span class="chip chip-paused">Paused</span>`;
+    } else if (cardPresent) {
+      main = `<span class="chip chip-shard">Shard In</span>`;
     }
-    if (playerState === "paused") {
-      return `<span class="chip chip-paused">Paused</span>`;
-    }
-    if (cardPresent) {
-      return `<span class="chip chip-shard">Shard In</span>`;
-    }
-    return `<span class="chip chip-ready">Ready</span>`;
+    return `<div class="chip-row">${testBadge}${main}</div>`;
+  }
+
+  _buildTestReadoutInner(dev, shard) {
+    const title = shard.wouldDo
+      ? escapeHtml(shard.wouldDo)
+      : dev.testing_mode
+      ? "Testing Mode active — tap any RuneShard to see what it would do without running playback, TV, or scenes."
+      : "Turn on Testing Mode to preview card actions safely before using them in a room.";
+    const lastLabel = shard.hasShardData
+      ? `Last scanned: ${escapeHtml(shard.raw)}`
+      : "No scans recorded yet";
+    return `
+      <span class="test-banner-title">${dev.testing_mode ? "Dry-Run Verification · Active" : "Dry-Run Verification"}</span>
+      <span class="test-banner-msg">${title}</span>
+      <span class="hint">${lastLabel}</span>
+    `;
   }
 
   _renderDeviceTile(dev, accentColor) {
@@ -1363,9 +827,7 @@ class RuneCastPanel extends HTMLElement {
     const shardLabel = shard.cardPresent
       ? shard.meta ? shard.meta.label : "Shard Inserted"
       : shard.hasShardData ? "Last" : "Empty";
-    const shardText = shard.hasShardData
-      ? shard.media || shard.raw
-      : "No shard inserted";
+    const shardText = shard.hasShardData ? shard.media || shard.raw : "No shard inserted";
 
     const mediaTitle = attrs.media_title || attrs.media_series_title || "";
     const mediaSub = [attrs.media_artist || attrs.app_name || "", playerName]
@@ -1375,11 +837,11 @@ class RuneCastPanel extends HTMLElement {
       ? `<img class="tile-thumb" src="${escapeHtml(attrs.entity_picture)}" alt="" />`
       : `<div class="tile-thumb">${shard.hasShardData ? iconForShard(shard.type) : ROLE_ICONS[dev.role] || ROLE_ICONS.other}</div>`;
 
-    const npTitle = mediaTitle || (pState === "playing" ? "Playing" : pState === "paused" ? "Paused" : `Idle`);
+    const npTitle = mediaTitle || (pState === "playing" ? "Playing" : pState === "paused" ? "Paused" : "Idle");
     const npSub = mediaTitle ? mediaSub : playerName;
 
     return `
-      <div class="device-tile${pState === "playing" ? " is-playing" : ""}" style="--accent:${accentColor}" role="button" tabindex="0" data-open-device="${escapeHtml(dev.device_id)}">
+      <div class="device-tile${pState === "playing" ? " is-playing" : ""}${dev.testing_mode ? " is-testing" : ""}" style="--accent:${accentColor}" role="button" tabindex="0" data-open-device="${escapeHtml(dev.device_id)}">
         <div class="tile-top">
           <div class="card-id">
             ${visualHtml}
@@ -1388,7 +850,7 @@ class RuneCastPanel extends HTMLElement {
               <p class="card-sub">${escapeHtml(dev.role_label)} · ${escapeHtml(dev.area)}</p>
             </div>
           </div>
-          ${this._statusChip(pState, shard.cardPresent)}
+          ${this._statusChip(pState, shard.cardPresent, dev.testing_mode)}
         </div>
         <div class="tile-shard-row" style="--shard-color:${shard.cardPresent || shard.hasShardData ? shard.color : "rgba(148,163,184,0.35)"}">
           <span class="tile-shard-icon">${shard.hasShardData ? iconForShard(shard.type) : ROLE_ICONS[dev.role] || ROLE_ICONS.other}</span>
@@ -1405,7 +867,7 @@ class RuneCastPanel extends HTMLElement {
           </div>
         </div>
         <div class="tile-foot">
-          <span>${dev.video_player ? `Audio + TV configured` : dev.has_writer ? `Reader + Forge Writer` : `NFC Reader`}</span>
+          <span>${escapeHtml(this._enabledGroupSummary(dev))}</span>
           <span class="tile-open">Open →</span>
         </div>
       </div>
@@ -1521,6 +983,23 @@ class RuneCastPanel extends HTMLElement {
       `
       : "";
 
+    const testBanner =
+      dev.testing_mode || shard.dryRun
+        ? `
+          <div class="test-banner">
+            <div class="test-banner-body">
+              <span class="test-banner-title">${dev.testing_mode ? "Testing Mode (Dry Run) Active" : "Last Scan Was a Dry Run"}</span>
+              <span class="test-banner-msg">${escapeHtml(shard.wouldDo || "Tap any RuneShard to see what it would do without triggering playback, TV, or scenes.")}</span>
+            </div>
+            ${
+              dev.testing_mode
+                ? `<button type="button" class="btn btn-sm" data-set-testing="false" data-device-id="${escapeHtml(dev.device_id)}">Turn Off Testing Mode</button>`
+                : ""
+            }
+          </div>
+        `
+        : "";
+
     const controlsHtml = active.entityId
       ? `
         <div class="np-controls" data-control-player="${escapeHtml(active.entityId)}">
@@ -1535,9 +1014,10 @@ class RuneCastPanel extends HTMLElement {
           <span class="vol-pill" data-mp-vol-readout>${volPct}%</span>
         </div>
       `
-      : `<p class="hint">Assign a Target Speaker in the Settings tab to enable playback controls.</p>`;
+      : `<p class="hint">Assign a Target Speaker in Settings → Audio to enable playback controls.</p>`;
 
     return `
+      ${testBanner}
       <div class="card">
         <div class="np-stage">
           ${artHtml}
@@ -1553,7 +1033,7 @@ class RuneCastPanel extends HTMLElement {
     `;
   }
 
-  _renderForgeTab(dev) {
+  _renderForgeTab(dev, shard) {
     const actions = this._data?.action_labels || [];
     const players = this._data?.media_players || [];
     const actionOpts = actions
@@ -1562,10 +1042,21 @@ class RuneCastPanel extends HTMLElement {
           `<option value="${escapeHtml(a.type)}" data-fixed="${escapeHtml(a.fixed_cmd || "")}">${escapeHtml(a.label)}</option>`
       )
       .join("");
+
     return `
+      <div class="test-banner">
+        <div class="test-banner-body">
+          <span class="test-banner-title">Testing Mode (Dry Run)</span>
+          <span class="test-banner-msg">When enabled, tapping a card on <strong>${escapeHtml(dev.name)}</strong> reports what it would do instead of running playback, TV, or scenes.</span>
+        </div>
+        <label class="toggle-switch" title="Toggle Testing Mode">
+          <input type="checkbox" data-toggle-testing="${escapeHtml(dev.device_id)}" ${dev.testing_mode ? "checked" : ""} />
+          <span class="toggle-track"></span>
+        </label>
+      </div>
       <div class="card">
         <form class="writer-box forge-grid" data-writer-prefix="${escapeHtml(dev.writer_prefix || "")}">
-          <div style="display:flex;flex-direction:column;gap:12px">
+          <div style="display:flex;flex-direction:column;gap:14px">
             <h3 class="settings-heading">Live RuneShard Preview</h3>
             <div class="shard-preview" data-preview>
               <div class="shard-pv-top">
@@ -1578,7 +1069,9 @@ class RuneCastPanel extends HTMLElement {
               <div class="shard-pv-title" data-pv-title>Enter a title below…</div>
               <div class="shard-pv-chips" data-pv-chips></div>
             </div>
-            <p class="hint">Leave <strong>Speaker override</strong> blank to keep your card portable — film cards automatically play on whichever room's Video / TV Player they're tapped on.</p>
+            <div class="test-readout-box${!shard.allowed ? " blocked" : ""}" data-test-readout>
+              ${this._buildTestReadoutInner(dev, shard)}
+            </div>
           </div>
           <div style="display:flex;flex-direction:column;gap:12px">
             <div class="field">
@@ -1611,68 +1104,61 @@ class RuneCastPanel extends HTMLElement {
   }
 
   _renderSettingsTab(dev) {
+    if (!this._settingsDraft) this._initDraftForDevice(dev);
+    const d = this._settingsDraft;
+    const hub = this._data?.hub || {};
     const players = this._data?.media_players || [];
     const lights = this._data?.lights || [];
-    const preVideoActions = this._data?.pre_video_actions || [];
-    const volVal = Number(dev.default_volume || 0);
-    const volText = volVal > 0 ? `${volVal}%` : "Off";
+    const preActions = this._data?.pre_video_actions || [];
+    const volText = Number(d.default_volume || 0) > 0 ? `${d.default_volume}%` : "Off";
 
-    return `
-      <div class="card">
-        <form class="routing-form" data-device-id="${escapeHtml(dev.device_id)}" style="display:flex;flex-direction:column;gap:18px">
-          <div class="settings-section">
-            <h3 class="settings-heading">Audio Routing</h3>
-            <div class="form-grid">
-              <div class="field">
-                <label>Target Speaker (Music &amp; Audiobooks)</label>
-                <select name="target_player" required>${this._buildOptions(players, dev.target_player, "Select a media player…")}</select>
-              </div>
-              <div class="field">
-                <div class="slider-head">
-                  <label>Default Volume</label>
-                  <span class="vol-pill" data-vol-readout>${escapeHtml(volText)}</span>
-                </div>
-                <input type="range" name="default_volume" min="0" max="100" step="5" value="${escapeHtml(volVal)}" />
-              </div>
-            </div>
-            <label class="toggle-row">
-              <span>Runebound Mode <span style="color:var(--rc-muted);font-size:11px">(pause playback when card is lifted)</span></span>
-              <span class="toggle-switch">
-                <input type="checkbox" name="runebound_mode" ${dev.runebound_mode ? "checked" : ""} />
-                <span class="toggle-track"></span>
-              </span>
-            </label>
-          </div>
+    const subTabs = [
+      { id: "general", label: "General", dot: null },
+      { id: "audio", label: "Audio", dot: d.audio_enabled },
+      { id: "video", label: "Video & Cinema", dot: d.video_enabled },
+      { id: "controls", label: "Controls & Scenes", dot: d.controls_enabled || d.scenes_enabled },
+    ];
 
-          <div class="settings-section">
-            <h3 class="settings-heading">Video &amp; Cinema (Optional)</h3>
-            <div class="form-grid">
-              <div class="field">
-                <label>Video / TV Player (for Plex Films &amp; TV)</label>
-                <select name="video_player">${this._buildOptions(players, dev.video_player, "None (use Target Speaker)")}</select>
-              </div>
-              <div class="field">
-                <label>Before Film / TV Action (Script or Scene)</label>
-                <select name="pre_video_action">${this._buildOptions(preVideoActions, dev.pre_video_action, "None")}</select>
-              </div>
-            </div>
-            <span class="hint">Film and TV cards automatically use this TV player and run the before-film script/scene (e.g. turn on TV + Cinema Mode) before launching Plex.</span>
-          </div>
-
-          <div class="settings-section">
-            <h3 class="settings-heading">Lighting</h3>
-            <div class="field" style="max-width:460px">
-              <label>RGB Rune Ring</label>
-              <select name="led_light">${this._buildOptions(lights, dev.led_light, "None (no Rune Ring)")}</select>
-            </div>
-          </div>
-
-          <div class="btn-row" style="padding-top:6px">
-            <button class="btn btn-primary btn-grow" type="submit">Save Settings</button>
-            <button class="btn" type="button" data-reset-id="${escapeHtml(dev.device_id)}" data-device-name="${escapeHtml(dev.name)}">Reset Defaults</button>
-            <button class="btn btn-danger" type="button" data-open-remove="${escapeHtml(dev.device_id)}">Remove</button>
-          </div>
-        </form>
+    let bodyHtml = "";
+    if (this._settingsSubTab === "general") {
+      bodyHtml = `
+        <h3 class="settings-heading">Enabled Shard Groups</h3>
+        <div class="group-toggle-grid">
+          <label class="toggle-row">
+            <span>${MONOLINE_ICONS.music} &nbsp;Audio</span>
+            <span class="toggle-switch"><input type="checkbox" data-draft-bool="audio_enabled" ${d.audio_enabled ? "checked" : ""} /><span class="toggle-track"></span></span>
+          </label>
+          <label class="toggle-row">
+            <span>${MONOLINE_ICONS.film} &nbsp;Video &amp; TV</span>
+            <span class="toggle-switch"><input type="checkbox" data-draft-bool="video_enabled" ${d.video_enabled ? "checked" : ""} /><span class="toggle-track"></span></span>
+          </label>
+          <label class="toggle-row">
+            <span>${MONOLINE_ICONS.controls} &nbsp;Controls &amp; Timers</span>
+            <span class="toggle-switch"><input type="checkbox" data-draft-bool="controls_enabled" ${d.controls_enabled ? "checked" : ""} /><span class="toggle-track"></span></span>
+          </label>
+          <label class="toggle-row">
+            <span>${MONOLINE_ICONS.scene} &nbsp;Smart Scenes</span>
+            <span class="toggle-switch"><input type="checkbox" data-draft-bool="scenes_enabled" ${d.scenes_enabled ? "checked" : ""} /><span class="toggle-track"></span></span>
+          </label>
+        </div>
+        <h3 class="settings-heading">Device Behaviour</h3>
+        <label class="toggle-row">
+          <span>Testing Mode (Dry Run) <span style="color:var(--rc-muted);font-size:11px">(report what cards would do without executing)</span></span>
+          <span class="toggle-switch"><input type="checkbox" data-draft-bool="testing_mode" ${d.testing_mode ? "checked" : ""} /><span class="toggle-track"></span></span>
+        </label>
+        <label class="toggle-row">
+          <span>Runebound Mode <span style="color:var(--rc-muted);font-size:11px">(pause playback when card is lifted)</span></span>
+          <span class="toggle-switch"><input type="checkbox" data-draft-bool="runebound_mode" ${d.runebound_mode ? "checked" : ""} /><span class="toggle-track"></span></span>
+        </label>
+        <div class="field" style="max-width:460px">
+          <label>RGB Rune Ring</label>
+          <select data-draft-str="led_light">${this._buildOptions(lights, d.led_light, "None (no Rune Ring)")}</select>
+        </div>
+        <h3 class="settings-heading" style="margin-top:4px">Device Lifecycle</h3>
+        <div class="btn-row">
+          <button class="btn" type="button" data-reset-id="${escapeHtml(dev.device_id)}" data-device-name="${escapeHtml(dev.name)}">Reset Defaults</button>
+          <button class="btn btn-danger" type="button" data-open-remove="${escapeHtml(dev.device_id)}">Remove Device</button>
+        </div>
         ${
           this._confirmRemoveId === dev.device_id
             ? `
@@ -1691,6 +1177,95 @@ class RuneCastPanel extends HTMLElement {
         `
             : ""
         }
+      `;
+    } else if (this._settingsSubTab === "audio") {
+      bodyHtml = `
+        <label class="toggle-row">
+          <span>Enable Audio Shards <span style="color:var(--rc-muted);font-size:11px">(music, albums, playlists, audiobooks, podcasts, radio)</span></span>
+          <span class="toggle-switch"><input type="checkbox" data-draft-bool="audio_enabled" ${d.audio_enabled ? "checked" : ""} /><span class="toggle-track"></span></span>
+        </label>
+        <div class="form-grid${d.audio_enabled ? "" : " muted-block"}">
+          <div class="field">
+            <label>Target Speaker</label>
+            <select data-draft-str="target_player">${this._buildOptions(players, d.target_player, "Select a media player…")}</select>
+          </div>
+          <div class="field">
+            <div class="slider-head">
+              <label>Default Volume</label>
+              <span class="vol-pill" data-vol-readout>${escapeHtml(volText)}</span>
+            </div>
+            <input type="range" min="0" max="100" step="5" value="${escapeHtml(d.default_volume)}" data-draft-num="default_volume" />
+          </div>
+          <div class="field">
+            <label>Before Audio Action (Optional Script / Scene)</label>
+            <select data-draft-str="pre_audio_action">${this._buildOptions(preActions, d.pre_audio_action, "None")}</select>
+          </div>
+        </div>
+        <span class="hint">When Audio shards are disabled, music/audiobook cards tapped on this device are safely ignored.</span>
+      `;
+    } else if (this._settingsSubTab === "video") {
+      bodyHtml = `
+        <label class="toggle-row">
+          <span>Enable Video &amp; TV Shards <span style="color:var(--rc-muted);font-size:11px">(Plex films, next episode, random episode)</span></span>
+          <span class="toggle-switch"><input type="checkbox" data-draft-bool="video_enabled" ${d.video_enabled ? "checked" : ""} /><span class="toggle-track"></span></span>
+        </label>
+        <div class="form-grid${d.video_enabled ? "" : " muted-block"}">
+          <div class="field">
+            <label>Video / TV Player</label>
+            <select data-draft-str="video_player">${this._buildOptions(players, d.video_player, "None (use Target Speaker)")}</select>
+          </div>
+          <div class="field">
+            <label>Before Film / TV Action (Script or Scene)</label>
+            <select data-draft-str="pre_video_action">${this._buildOptions(preActions, d.pre_video_action, "None")}</select>
+          </div>
+          <div class="field">
+            <label>Plex Films Library Override</label>
+            <input type="text" data-draft-str="plex_films_library" value="${escapeHtml(d.plex_films_library)}" placeholder="Hub default: ${escapeHtml(hub.plex_films_library || "Films")}" />
+          </div>
+          <div class="field">
+            <label>Plex TV Library Override</label>
+            <input type="text" data-draft-str="plex_tv_library" value="${escapeHtml(d.plex_tv_library)}" placeholder="Hub default: ${escapeHtml(hub.plex_tv_library || "TV programmes")}" />
+          </div>
+        </div>
+        <span class="hint">Leave library overrides blank to inherit Hub defaults — or set e.g. <strong>Kids Films</strong> on a bedroom RuneBox.</span>
+      `;
+    } else {
+      bodyHtml = `
+        <label class="toggle-row">
+          <span>Enable Control &amp; Timer Shards <span style="color:var(--rc-muted);font-size:11px">(Pause, Stop, Play/Pause, Next/Prev, Vol +/-, Sleep 15/30)</span></span>
+          <span class="toggle-switch"><input type="checkbox" data-draft-bool="controls_enabled" ${d.controls_enabled ? "checked" : ""} /><span class="toggle-track"></span></span>
+        </label>
+        <label class="toggle-row">
+          <span>Enable Smart Scene Shards <span style="color:var(--rc-muted);font-size:11px">(allow scene.* cards to trigger on this device)</span></span>
+          <span class="toggle-switch"><input type="checkbox" data-draft-bool="scenes_enabled" ${d.scenes_enabled ? "checked" : ""} /><span class="toggle-track"></span></span>
+        </label>
+        <span class="hint">Disable Smart Scenes on kids' devices so house lighting scenes can't be triggered by accident.</span>
+      `;
+    }
+
+    return `
+      <div class="card">
+        <div class="subtab-bar" role="tablist">
+          ${subTabs
+            .map(
+              (st) => `
+            <button type="button" role="tab" class="subtab-btn${this._settingsSubTab === st.id ? " active" : ""}" data-subtab="${escapeHtml(st.id)}">
+              ${st.dot === null ? "" : `<span class="status-dot${st.dot ? " on" : ""}"></span>`}
+              <span>${escapeHtml(st.label)}</span>
+            </button>`
+            )
+            .join("")}
+        </div>
+        <div style="display:flex;flex-direction:column;gap:14px">
+          ${bodyHtml}
+        </div>
+        <div class="save-bar">
+          <div>${this._settingsDirty ? `<span class="chip chip-dirty">Unsaved changes</span>` : `<span class="hint">All changes synced</span>`}</div>
+          <div class="btn-row">
+            ${this._settingsDirty ? `<button class="btn" type="button" id="discardDraftBtn">Discard</button>` : ""}
+            <button class="btn btn-primary" type="button" id="saveSettingsBtn" data-device-id="${escapeHtml(dev.device_id)}">Save Settings</button>
+          </div>
+        </div>
       </div>
     `;
   }
@@ -1711,13 +1286,11 @@ class RuneCastPanel extends HTMLElement {
       ...(dev.has_writer ? [{ id: "forge", label: "Forge Shard" }] : []),
       { id: "settings", label: "Settings" },
     ];
-    if (!tabs.some((t) => t.id === this._deviceTab)) {
-      this._deviceTab = "now_playing";
-    }
+    if (!tabs.some((t) => t.id === this._deviceTab)) this._deviceTab = "now_playing";
 
     const tabBody =
       this._deviceTab === "forge"
-        ? this._renderForgeTab(dev)
+        ? this._renderForgeTab(dev, shard)
         : this._deviceTab === "settings"
         ? this._renderSettingsTab(dev)
         : this._renderNowPlayingTab(dev, shard);
@@ -1732,7 +1305,7 @@ class RuneCastPanel extends HTMLElement {
             <p>${escapeHtml(dev.role_label)} · Area: ${escapeHtml(dev.area)}</p>
           </div>
         </div>
-        ${this._statusChip(active.stateObj?.state || "off", shard.cardPresent)}
+        ${this._statusChip(active.stateObj?.state || "off", shard.cardPresent, dev.testing_mode)}
       </div>
       <div class="tab-bar" role="tablist">
         ${tabs
@@ -1936,11 +1509,15 @@ class RuneCastPanel extends HTMLElement {
     // Open device tile
     this.shadowRoot.querySelectorAll("[data-open-device]").forEach((tile) => {
       const open = () => {
-        this._selectedDeviceId = tile.dataset.openDevice;
+        const devId = tile.dataset.openDevice;
+        const dev = this._findDevice(devId);
+        this._selectedDeviceId = devId;
         this._view = "device";
         this._deviceTab = "now_playing";
+        this._settingsSubTab = "general";
         this._activePlayerSlot = "auto";
         this._confirmRemoveId = null;
+        if (dev) this._initDraftForDevice(dev);
         this._renderBody();
       };
       tile.addEventListener("click", open);
@@ -1961,12 +1538,150 @@ class RuneCastPanel extends HTMLElement {
       });
     }
 
-    // Detail tabs
+    // Main device tabs
     this.shadowRoot.querySelectorAll("[data-tab]").forEach((btn) => {
       btn.addEventListener("click", () => {
         this._deviceTab = btn.dataset.tab;
         this._confirmRemoveId = null;
+        if (this._deviceTab === "settings" && !this._settingsDraft) {
+          const dev = this._findDevice(this._selectedDeviceId);
+          if (dev) this._initDraftForDevice(dev);
+        }
         this._renderBody();
+      });
+    });
+
+    // Settings sub-tabs (preserve unsaved draft!)
+    this.shadowRoot.querySelectorAll("[data-subtab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        this._settingsSubTab = btn.dataset.subtab;
+        this._renderBody();
+      });
+    });
+
+    // Draft field listeners (boolean toggles, strings, numbers)
+    this.shadowRoot.querySelectorAll("[data-draft-bool]").forEach((input) => {
+      input.addEventListener("change", () => {
+        if (!this._settingsDraft) return;
+        this._settingsDraft[input.dataset.draftBool] = Boolean(input.checked);
+        this._settingsDirty = true;
+        this._renderBody();
+      });
+    });
+    this.shadowRoot.querySelectorAll("[data-draft-str]").forEach((el) => {
+      const evt = el.tagName === "SELECT" ? "change" : "input";
+      el.addEventListener(evt, () => {
+        if (!this._settingsDraft) return;
+        this._settingsDraft[el.dataset.draftStr] = el.value;
+        this._settingsDirty = true;
+        const bar = this.shadowRoot.querySelector(".save-bar > div:first-child");
+        if (bar) bar.innerHTML = `<span class="chip chip-dirty">Unsaved changes</span>`;
+      });
+    });
+    this.shadowRoot.querySelectorAll("[data-draft-num]").forEach((el) => {
+      el.addEventListener("input", () => {
+        if (!this._settingsDraft) return;
+        const v = Number(el.value || 0);
+        this._settingsDraft[el.dataset.draftNum] = v;
+        this._settingsDirty = true;
+        const readout = this.shadowRoot.querySelector("[data-vol-readout]");
+        if (readout) readout.textContent = v > 0 ? `${v}%` : "Off";
+        const bar = this.shadowRoot.querySelector(".save-bar > div:first-child");
+        if (bar) bar.innerHTML = `<span class="chip chip-dirty">Unsaved changes</span>`;
+      });
+    });
+
+    const discardBtn = this.shadowRoot.getElementById("discardDraftBtn");
+    if (discardBtn) {
+      discardBtn.addEventListener("click", () => {
+        const dev = this._findDevice(this._selectedDeviceId);
+        if (dev) this._initDraftForDevice(dev);
+        this._renderBody();
+      });
+    }
+
+    const saveSettingsBtn = this.shadowRoot.getElementById("saveSettingsBtn");
+    if (saveSettingsBtn) {
+      saveSettingsBtn.addEventListener("click", async () => {
+        const devId = saveSettingsBtn.dataset.deviceId;
+        const d = this._settingsDraft;
+        if (!d) return;
+        if (!d.target_player) {
+          this._settingsSubTab = "audio";
+          this._showToast("Please select a Target Speaker in the Audio tab", true);
+          this._renderBody();
+          return;
+        }
+        try {
+          await this._hass.callWS({
+            type: "runecast/save_reader",
+            device_id: devId,
+            target_player: d.target_player,
+            video_player: d.video_player || null,
+            pre_video_action: d.pre_video_action || null,
+            pre_audio_action: d.pre_audio_action || null,
+            plex_films_library: d.plex_films_library || null,
+            plex_tv_library: d.plex_tv_library || null,
+            audio_enabled: Boolean(d.audio_enabled),
+            video_enabled: Boolean(d.video_enabled),
+            controls_enabled: Boolean(d.controls_enabled),
+            scenes_enabled: Boolean(d.scenes_enabled),
+            testing_mode: Boolean(d.testing_mode),
+            led_light: d.led_light || null,
+            default_volume: Number(d.default_volume || 0),
+            runebound_mode: Boolean(d.runebound_mode),
+          });
+          this._settingsDirty = false;
+          this._showToast("Device settings saved");
+          await this._loadOverview();
+        } catch (err) {
+          this._showToast(`Error: ${err?.message || "Save failed"}`, true);
+        }
+      });
+    }
+
+    // 1-click Testing Mode toggle (Forge tab) & Turn Off button (Now Playing tab)
+    this.shadowRoot.querySelectorAll("[data-toggle-testing]").forEach((cb) => {
+      cb.addEventListener("change", async () => {
+        const devId = cb.dataset.toggleTesting;
+        const enabled = Boolean(cb.checked);
+        try {
+          await this._hass.callWS({
+            type: "runecast/set_testing_mode",
+            device_id: devId,
+            testing_mode: enabled,
+          });
+          if (this._settingsDraft && this._selectedDeviceId === devId) {
+            this._settingsDraft.testing_mode = enabled;
+          }
+          this._showToast(
+            enabled ? "Testing Mode ON — cards will dry-run" : "Testing Mode OFF — live actions restored"
+          );
+          await this._loadOverview();
+        } catch (err) {
+          this._showToast(`Error: ${err?.message || "Toggle failed"}`, true);
+        }
+      });
+    });
+
+    this.shadowRoot.querySelectorAll("[data-set-testing]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const devId = btn.dataset.deviceId;
+        const enabled = btn.dataset.setTesting === "true";
+        try {
+          await this._hass.callWS({
+            type: "runecast/set_testing_mode",
+            device_id: devId,
+            testing_mode: enabled,
+          });
+          if (this._settingsDraft && this._selectedDeviceId === devId) {
+            this._settingsDraft.testing_mode = enabled;
+          }
+          this._showToast(enabled ? "Testing Mode ON" : "Testing Mode OFF — live actions restored");
+          await this._loadOverview();
+        } catch (err) {
+          this._showToast(`Error: ${err?.message || "Update failed"}`, true);
+        }
       });
     });
 
@@ -2065,39 +1780,6 @@ class RuneCastPanel extends HTMLElement {
       });
     }
 
-    // Device Settings form
-    const routingForm = this.shadowRoot.querySelector(".routing-form");
-    if (routingForm) {
-      const slider = routingForm.querySelector('input[name="default_volume"]');
-      const readout = routingForm.querySelector("[data-vol-readout]");
-      if (slider && readout) {
-        slider.addEventListener("input", () => {
-          const v = Number(slider.value || 0);
-          readout.textContent = v > 0 ? `${v}%` : "Off";
-        });
-      }
-      routingForm.addEventListener("submit", async (ev) => {
-        ev.preventDefault();
-        const fd = new FormData(routingForm);
-        try {
-          await this._hass.callWS({
-            type: "runecast/save_reader",
-            device_id: routingForm.dataset.deviceId,
-            target_player: String(fd.get("target_player") || ""),
-            video_player: String(fd.get("video_player") || "") || null,
-            pre_video_action: String(fd.get("pre_video_action") || "") || null,
-            led_light: String(fd.get("led_light") || "") || null,
-            default_volume: Number(fd.get("default_volume") || 0),
-            runebound_mode: Boolean(routingForm.querySelector('[name="runebound_mode"]')?.checked),
-          });
-          this._showToast("Device settings saved");
-          await this._loadOverview();
-        } catch (err) {
-          this._showToast(`Error: ${err?.message || "Save failed"}`, true);
-        }
-      });
-    }
-
     this.shadowRoot.querySelectorAll("[data-reset-id]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const deviceId = btn.dataset.resetId;
@@ -2105,6 +1787,7 @@ class RuneCastPanel extends HTMLElement {
         try {
           await this._hass.callWS({ type: "runecast/reset_reader", device_id: deviceId });
           this._confirmRemoveId = null;
+          this._settingsDirty = false;
           this._showToast(`Reset ${devName} to room defaults`);
           await this._loadOverview();
         } catch (err) {
@@ -2141,6 +1824,8 @@ class RuneCastPanel extends HTMLElement {
             remove_esphome: removeEsp,
           });
           this._confirmRemoveId = null;
+          this._settingsDraft = null;
+          this._settingsDirty = false;
           this._view = "overview";
           this._selectedDeviceId = null;
           this._showToast(

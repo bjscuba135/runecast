@@ -46,14 +46,22 @@ from .const import (
     CONF_PLEX_SCAN_BUTTON,
     CONF_PLEX_TV_LIBRARY,
     CONF_READER_AREA,
+    CONF_READER_AUDIO_ENABLED,
+    CONF_READER_CONTROLS_ENABLED,
     CONF_READER_DEVICE,
     CONF_READER_LED,
     CONF_READER_NAME,
     CONF_READER_PLAYER,
+    CONF_READER_PLEX_FILMS_LIBRARY,
+    CONF_READER_PLEX_TV_LIBRARY,
+    CONF_READER_PRE_AUDIO_ACTION,
     CONF_READER_PRE_VIDEO_ACTION,
     CONF_READER_ROLE,
     CONF_READER_ROLE_LABEL,
     CONF_READER_RUNEBOUND,
+    CONF_READER_SCENES_ENABLED,
+    CONF_READER_TESTING_MODE,
+    CONF_READER_VIDEO_ENABLED,
     CONF_READER_VIDEO_PLAYER,
     CONF_READER_VOLUME,
     CONF_READERS,
@@ -77,9 +85,12 @@ from .panel import async_register_panel_and_ws, async_unregister_panel
 from .registry import discover_rune_devices
 from .routing import (
     ReaderRoute,
+    describe_dry_run_action,
+    is_shard_allowed,
     merge_reader_maps,
     resolve_effective_volume,
     resolve_reader_route,
+    shard_group_for_type,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -147,6 +158,17 @@ def _sync_reader_store(hass: HomeAssistant, entry: ConfigEntry) -> str:
     reader_cfg[CONF_READER_VIDEO_PLAYER] = vid_val.strip() if isinstance(vid_val, str) else ""
     pre_val = merged.get(CONF_READER_PRE_VIDEO_ACTION)
     reader_cfg[CONF_READER_PRE_VIDEO_ACTION] = pre_val.strip() if isinstance(pre_val, str) else ""
+    pre_aud = merged.get(CONF_READER_PRE_AUDIO_ACTION)
+    reader_cfg[CONF_READER_PRE_AUDIO_ACTION] = pre_aud.strip() if isinstance(pre_aud, str) else ""
+    pf_val = merged.get(CONF_READER_PLEX_FILMS_LIBRARY)
+    reader_cfg[CONF_READER_PLEX_FILMS_LIBRARY] = pf_val.strip() if isinstance(pf_val, str) else ""
+    pt_val = merged.get(CONF_READER_PLEX_TV_LIBRARY)
+    reader_cfg[CONF_READER_PLEX_TV_LIBRARY] = pt_val.strip() if isinstance(pt_val, str) else ""
+    reader_cfg[CONF_READER_AUDIO_ENABLED] = bool(merged.get(CONF_READER_AUDIO_ENABLED, True))
+    reader_cfg[CONF_READER_VIDEO_ENABLED] = bool(merged.get(CONF_READER_VIDEO_ENABLED, True))
+    reader_cfg[CONF_READER_CONTROLS_ENABLED] = bool(merged.get(CONF_READER_CONTROLS_ENABLED, True))
+    reader_cfg[CONF_READER_SCENES_ENABLED] = bool(merged.get(CONF_READER_SCENES_ENABLED, True))
+    reader_cfg[CONF_READER_TESTING_MODE] = bool(merged.get(CONF_READER_TESTING_MODE, False))
     store["readers"][device_id] = reader_cfg
     return device_id
 
@@ -188,6 +210,17 @@ def async_update_reader_settings(
     new_opts[CONF_READER_VIDEO_PLAYER] = vid_val.strip() if isinstance(vid_val, str) else ""
     pre_val = merged.get(CONF_READER_PRE_VIDEO_ACTION)
     new_opts[CONF_READER_PRE_VIDEO_ACTION] = pre_val.strip() if isinstance(pre_val, str) else ""
+    pre_aud = merged.get(CONF_READER_PRE_AUDIO_ACTION)
+    new_opts[CONF_READER_PRE_AUDIO_ACTION] = pre_aud.strip() if isinstance(pre_aud, str) else ""
+    pf_val = merged.get(CONF_READER_PLEX_FILMS_LIBRARY)
+    new_opts[CONF_READER_PLEX_FILMS_LIBRARY] = pf_val.strip() if isinstance(pf_val, str) else ""
+    pt_val = merged.get(CONF_READER_PLEX_TV_LIBRARY)
+    new_opts[CONF_READER_PLEX_TV_LIBRARY] = pt_val.strip() if isinstance(pt_val, str) else ""
+    new_opts[CONF_READER_AUDIO_ENABLED] = bool(merged.get(CONF_READER_AUDIO_ENABLED, True))
+    new_opts[CONF_READER_VIDEO_ENABLED] = bool(merged.get(CONF_READER_VIDEO_ENABLED, True))
+    new_opts[CONF_READER_CONTROLS_ENABLED] = bool(merged.get(CONF_READER_CONTROLS_ENABLED, True))
+    new_opts[CONF_READER_SCENES_ENABLED] = bool(merged.get(CONF_READER_SCENES_ENABLED, True))
+    new_opts[CONF_READER_TESTING_MODE] = bool(merged.get(CONF_READER_TESTING_MODE, False))
     hass.config_entries.async_update_entry(entry, options=new_opts)
     device_id = merged.get(CONF_READER_DEVICE)
     if device_id:
@@ -435,40 +468,72 @@ class RuneCastRuntime:
         self._last_scan_ts = now
 
         route = self._resolve_device_route(device_id)
-        await self.async_execute_shard(shard, route=route)
-        is_video = shard.type in {"plex_film", "plex_show", "plex_shuffle"}
-        effective_target = (
-            shard.speaker
-            or (route.video_player if is_video and route.video_player else route.target_player)
+        group = shard_group_for_type(shard.type)
+        allowed = is_shard_allowed(route, shard.type)
+        is_video = group == "video"
+        effective_target = await self._resolve_player(
+            shard.speaker,
+            fallback=(route.video_player or route.target_player)
+            if is_video
+            else route.target_player,
+        )
+        effective_vol = resolve_effective_volume(shard.volume, route.default_volume)
+        films_lib = route.plex_films_library or self.config.get(
+            CONF_PLEX_FILMS_LIBRARY, DEFAULT_PLEX_FILMS_LIBRARY
+        )
+        tv_lib = route.plex_tv_library or self.config.get(
+            CONF_PLEX_TV_LIBRARY, DEFAULT_PLEX_TV_LIBRARY
+        )
+        would_do = describe_dry_run_action(
+            shard.type,
+            shard.media,
+            route,
+            resolved_player=effective_target,
+            volume=effective_vol,
+            sleep_minutes=shard.sleep_minutes or 0,
+            films_library=films_lib,
+            tv_library=tv_lib,
         )
         dev_name: str | None = None
         if device_id:
             dev = dr.async_get(self.hass).async_get(device_id)
             if dev is not None:
                 dev_name = dev.name_by_user or dev.name
-        self.hass.bus.async_fire(
-            EVENT_SHARD_SCANNED,
-            {
-                "device_id": device_id,
-                "device_name": dev_name,
-                "type": shard.type,
-                "media": shard.media,
-                "target_player": effective_target,
-                "volume": shard.volume or route.default_volume,
-                "sleep_minutes": shard.sleep_minutes,
-            },
-        )
+
+        dry_run = bool(route.testing_mode)
+        if dry_run:
+            _LOGGER.info("RuneCast [TEST MODE] on %s: %s", dev_name or device_id, would_do)
+        elif not allowed:
+            _LOGGER.info(
+                "Skipping %s shard on %s: %s group disabled",
+                shard.type,
+                dev_name or device_id,
+                group,
+            )
+        else:
+            await self.async_execute_shard(shard, route=route)
+
+        event_payload = {
+            "device_id": device_id,
+            "device_name": dev_name,
+            "type": shard.type,
+            "media": shard.media,
+            "group": group,
+            "allowed": allowed,
+            "dry_run": dry_run,
+            "would_do": would_do,
+            "target_player": effective_target,
+            "volume": effective_vol,
+            "sleep_minutes": shard.sleep_minutes,
+        }
+        self.hass.bus.async_fire(EVENT_SHARD_SCANNED, event_payload)
         if device_id:
             async_dispatcher_send(
                 self.hass,
                 f"{SIGNAL_SHARD_SCANNED}_{device_id}",
                 {
-                    "type": shard.type,
-                    "media": shard.media,
+                    **event_payload,
                     "payload": f"{shard.type}: {shard.media}",
-                    "target_player": effective_target,
-                    "volume": shard.volume or route.default_volume,
-                    "sleep_minutes": shard.sleep_minutes,
                 },
             )
 
@@ -488,7 +553,7 @@ class RuneCastRuntime:
         ent = er.async_get(self.hass).async_get(entity_id)
         device_id = ent.device_id if ent is not None else None
         route = self._resolve_device_route(device_id)
-        if not route.runebound_mode:
+        if not route.runebound_mode or route.testing_mode:
             return
         pause_candidate = route.target_player
         if route.video_player:
@@ -563,7 +628,8 @@ class RuneCastRuntime:
         effective_led = (
             route.led_light if route is not None else self.config.get(CONF_LED_LIGHT)
         )
-        is_video = shard.type in {"plex_film", "plex_show", "plex_shuffle"}
+        is_video = shard_group_for_type(shard.type) == "video"
+        is_audio = shard_group_for_type(shard.type) == "audio"
         if is_video and route is not None and route.pre_video_action:
             pre_action = route.pre_video_action
             if pre_action.startswith("scene."):
@@ -573,6 +639,16 @@ class RuneCastRuntime:
             elif pre_action.startswith("script."):
                 await self.hass.services.async_call(
                     "script", "turn_on", {"entity_id": pre_action}, blocking=False
+                )
+        elif is_audio and route is not None and route.pre_audio_action:
+            pre_audio = route.pre_audio_action
+            if pre_audio.startswith("scene."):
+                await self.hass.services.async_call(
+                    "scene", "turn_on", {"entity_id": pre_audio}, blocking=False
+                )
+            elif pre_audio.startswith("script."):
+                await self.hass.services.async_call(
+                    "script", "turn_on", {"entity_id": pre_audio}, blocking=False
                 )
         if is_video and route is not None:
             default_player = route.video_player or route.target_player
@@ -655,10 +731,16 @@ class RuneCastRuntime:
             if "|" in shard.media:
                 library, title = (p.strip() for p in shard.media.split("|", 1))
             elif shard.type == "plex_film":
-                library = self.config.get(CONF_PLEX_FILMS_LIBRARY, DEFAULT_PLEX_FILMS_LIBRARY)
+                library = (
+                    (route.plex_films_library if route is not None else None)
+                    or self.config.get(CONF_PLEX_FILMS_LIBRARY, DEFAULT_PLEX_FILMS_LIBRARY)
+                )
                 title = shard.media
             else:
-                library = self.config.get(CONF_PLEX_TV_LIBRARY, DEFAULT_PLEX_TV_LIBRARY)
+                library = (
+                    (route.plex_tv_library if route is not None else None)
+                    or self.config.get(CONF_PLEX_TV_LIBRARY, DEFAULT_PLEX_TV_LIBRARY)
+                )
                 title = shard.media
 
             plex_player = target

@@ -12,10 +12,18 @@ from typing import Any
 from .const import (
     CONF_DEFAULT_PLAYER,
     CONF_LED_LIGHT,
+    CONF_READER_AUDIO_ENABLED,
+    CONF_READER_CONTROLS_ENABLED,
     CONF_READER_LED,
     CONF_READER_PLAYER,
+    CONF_READER_PLEX_FILMS_LIBRARY,
+    CONF_READER_PLEX_TV_LIBRARY,
+    CONF_READER_PRE_AUDIO_ACTION,
     CONF_READER_PRE_VIDEO_ACTION,
     CONF_READER_RUNEBOUND,
+    CONF_READER_SCENES_ENABLED,
+    CONF_READER_TESTING_MODE,
+    CONF_READER_VIDEO_ENABLED,
     CONF_READER_VIDEO_PLAYER,
     CONF_READER_VOLUME,
     CONF_READERS,
@@ -25,6 +33,21 @@ from .const import (
 )
 
 _EMPTY_SENTINELS: frozenset[str] = frozenset({"", "unknown", "unavailable", "none"})
+
+
+_VIDEO_TYPES: frozenset[str] = frozenset({"plex_film", "plex_show", "plex_shuffle"})
+
+
+def shard_group_for_type(shard_type: str) -> str:
+    """Map a shard type to its settings group."""
+    stype = str(shard_type or "").strip().lower()
+    if stype in _VIDEO_TYPES:
+        return "video"
+    if stype == "cmd":
+        return "controls"
+    if stype == "scene":
+        return "scenes"
+    return "audio"
 
 
 @dataclass(frozen=True)
@@ -37,6 +60,14 @@ class ReaderRoute:
     default_volume: int = DEFAULT_READER_VOLUME
     video_player: str | None = None
     pre_video_action: str | None = None
+    audio_enabled: bool = True
+    video_enabled: bool = True
+    controls_enabled: bool = True
+    scenes_enabled: bool = True
+    pre_audio_action: str | None = None
+    plex_films_library: str | None = None
+    plex_tv_library: str | None = None
+    testing_mode: bool = False
 
 
 def _clean_str(value: Any) -> str | None:
@@ -118,6 +149,13 @@ def resolve_reader_route(
 
     video_player = _clean_str(reader_cfg.get(CONF_READER_VIDEO_PLAYER))
     pre_video_action = _clean_str(reader_cfg.get(CONF_READER_PRE_VIDEO_ACTION))
+    pre_audio_action = _clean_str(reader_cfg.get(CONF_READER_PRE_AUDIO_ACTION))
+    plex_films_library = _clean_str(reader_cfg.get(CONF_READER_PLEX_FILMS_LIBRARY))
+    plex_tv_library = _clean_str(reader_cfg.get(CONF_READER_PLEX_TV_LIBRARY))
+
+    def _flag(key: str, default: bool) -> bool:
+        val = reader_cfg.get(key)
+        return default if val is None else bool(val)
 
     return ReaderRoute(
         target_player=target_player,
@@ -126,7 +164,72 @@ def resolve_reader_route(
         default_volume=default_volume,
         video_player=video_player,
         pre_video_action=pre_video_action,
+        audio_enabled=_flag(CONF_READER_AUDIO_ENABLED, True),
+        video_enabled=_flag(CONF_READER_VIDEO_ENABLED, True),
+        controls_enabled=_flag(CONF_READER_CONTROLS_ENABLED, True),
+        scenes_enabled=_flag(CONF_READER_SCENES_ENABLED, True),
+        pre_audio_action=pre_audio_action,
+        plex_films_library=plex_films_library,
+        plex_tv_library=plex_tv_library,
+        testing_mode=_flag(CONF_READER_TESTING_MODE, False),
     )
+
+
+def is_shard_allowed(route: ReaderRoute, shard_type: str) -> bool:
+    """Return True if the shard's group is enabled on this reader route."""
+    group = shard_group_for_type(shard_type)
+    if group == "video":
+        return route.video_enabled
+    if group == "controls":
+        return route.controls_enabled
+    if group == "scenes":
+        return route.scenes_enabled
+    return route.audio_enabled
+
+
+def describe_dry_run_action(
+    shard_type: str,
+    media: str,
+    route: ReaderRoute,
+    *,
+    resolved_player: str | None = None,
+    volume: int = 0,
+    sleep_minutes: int = 0,
+    films_library: str = "Films",
+    tv_library: str = "TV programmes",
+) -> str:
+    """Build a human-readable dry-run description for Testing Mode."""
+    group = shard_group_for_type(shard_type)
+    if not is_shard_allowed(route, shard_type):
+        return f"Blocked: {group} shards are disabled on this device ({shard_type}: {media})"
+
+    if shard_type == "scene":
+        return f"Would activate scene {media}"
+
+    player_text = resolved_player or "unassigned player"
+    extras = ""
+    if volume > 0:
+        extras += f" · Vol {volume}%"
+    if sleep_minutes > 0:
+        extras += f" · Sleep {sleep_minutes}m"
+
+    if shard_type == "cmd":
+        return f"Would run control '{media}' on {player_text}{extras}"
+
+    if group == "video":
+        if "|" in media:
+            lib, title = (p.strip() for p in media.split("|", 1))
+        elif shard_type == "plex_film":
+            lib = route.plex_films_library or films_library
+            title = media
+        else:
+            lib = route.plex_tv_library or tv_library
+            title = media
+        prefix = f"Would run {route.pre_video_action} -> " if route.pre_video_action else "Would "
+        return f"{prefix}play {shard_type} '{title}' (library: {lib}) on {player_text}{extras}"
+
+    prefix = f"Would run {route.pre_audio_action} -> " if route.pre_audio_action else "Would "
+    return f"{prefix}play {shard_type} '{media}' on {player_text}{extras}"
 
 
 def resolve_effective_volume(

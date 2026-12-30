@@ -30,10 +30,13 @@ routing_spec.loader.exec_module(routing_mod)
 
 build_player_option_map = routing_mod.build_player_option_map
 classify_media_player = routing_mod.classify_media_player
+describe_dry_run_action = routing_mod.describe_dry_run_action
 filter_media_players = routing_mod.filter_media_players
+is_shard_allowed = routing_mod.is_shard_allowed
 merge_reader_maps = routing_mod.merge_reader_maps
 resolve_effective_volume = routing_mod.resolve_effective_volume
 resolve_reader_route = routing_mod.resolve_reader_route
+shard_group_for_type = routing_mod.shard_group_for_type
 
 
 class TestRuneCastRouting(unittest.TestCase):
@@ -305,6 +308,91 @@ class TestRuneCastRouting(unittest.TestCase):
         self.assertEqual(label_to_eid["Room Speaker"], "media_player.room_a")
         self.assertEqual(eid_to_label["media_player.lounge_tv"], "Lounge TV (lounge_tv)")
         self.assertEqual(eid_to_label["media_player.lounge_tv_2"], "lounge tv (lounge_tv_2)")
+
+    def test_shard_group_and_enable_toggles(self) -> None:
+        self.assertEqual(shard_group_for_type("album"), "audio")
+        self.assertEqual(shard_group_for_type("audiobook"), "audio")
+        self.assertEqual(shard_group_for_type("plex_film"), "video")
+        self.assertEqual(shard_group_for_type("plex_show"), "video")
+        self.assertEqual(shard_group_for_type("plex_shuffle"), "video")
+        self.assertEqual(shard_group_for_type("cmd"), "controls")
+        self.assertEqual(shard_group_for_type("scene"), "scenes")
+
+        default_route = resolve_reader_route({"default_player": "media_player.sp"}, "dev-1")
+        self.assertTrue(default_route.audio_enabled)
+        self.assertTrue(default_route.video_enabled)
+        self.assertTrue(default_route.controls_enabled)
+        self.assertTrue(default_route.scenes_enabled)
+        self.assertFalse(default_route.testing_mode)
+
+        kids_hub = {
+            "readers": {
+                "dev-kids": {
+                    "target_player": "media_player.kids_speaker",
+                    "audio_enabled": True,
+                    "video_enabled": False,
+                    "controls_enabled": True,
+                    "scenes_enabled": False,
+                    "pre_audio_action": "script.kids_lamp",
+                    "plex_films_library": "Kids Films",
+                    "plex_tv_library": "Kids TV",
+                    "testing_mode": True,
+                }
+            }
+        }
+        kids = resolve_reader_route(kids_hub, "dev-kids")
+        self.assertTrue(is_shard_allowed(kids, "audiobook"))
+        self.assertFalse(is_shard_allowed(kids, "plex_film"))
+        self.assertTrue(is_shard_allowed(kids, "cmd"))
+        self.assertFalse(is_shard_allowed(kids, "scene"))
+        self.assertEqual(kids.pre_audio_action, "script.kids_lamp")
+        self.assertEqual(kids.plex_films_library, "Kids Films")
+        self.assertEqual(kids.plex_tv_library, "Kids TV")
+        self.assertTrue(kids.testing_mode)
+
+    def test_describe_dry_run_action(self) -> None:
+        hub = {
+            "readers": {
+                "dev-cinema": {
+                    "target_player": "media_player.room_speaker",
+                    "video_player": "media_player.room_tv",
+                    "pre_audio_action": "script.amp_on",
+                    "pre_video_action": "script.cinema_on",
+                    "plex_films_library": "Kids Films",
+                    "scenes_enabled": False,
+                    "testing_mode": True,
+                }
+            }
+        }
+        route = resolve_reader_route(hub, "dev-cinema")
+        self.assertEqual(
+            describe_dry_run_action(
+                "album",
+                "Kind of Blue",
+                route,
+                resolved_player="media_player.room_speaker",
+                volume=30,
+                sleep_minutes=15,
+            ),
+            "Would run script.amp_on -> play album 'Kind of Blue' on media_player.room_speaker · Vol 30% · Sleep 15m",
+        )
+        self.assertEqual(
+            describe_dry_run_action(
+                "plex_film",
+                "Paddington",
+                route,
+                resolved_player="media_player.room_tv",
+            ),
+            "Would run script.cinema_on -> play plex_film 'Paddington' (library: Kids Films) on media_player.room_tv",
+        )
+        self.assertEqual(
+            describe_dry_run_action("cmd", "pause", route, resolved_player="media_player.room_speaker"),
+            "Would run control 'pause' on media_player.room_speaker",
+        )
+        self.assertEqual(
+            describe_dry_run_action("scene", "scene.bedtime", route),
+            "Blocked: scenes shards are disabled on this device (scene: scene.bedtime)",
+        )
 
 
 if __name__ == "__main__":

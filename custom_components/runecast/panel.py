@@ -26,14 +26,22 @@ from .const import (
     CONF_PLEX_SCAN_BUTTON,
     CONF_PLEX_TV_LIBRARY,
     CONF_READER_AREA,
+    CONF_READER_AUDIO_ENABLED,
+    CONF_READER_CONTROLS_ENABLED,
     CONF_READER_DEVICE,
     CONF_READER_LED,
     CONF_READER_NAME,
     CONF_READER_PLAYER,
+    CONF_READER_PLEX_FILMS_LIBRARY,
+    CONF_READER_PLEX_TV_LIBRARY,
+    CONF_READER_PRE_AUDIO_ACTION,
     CONF_READER_PRE_VIDEO_ACTION,
     CONF_READER_ROLE,
     CONF_READER_ROLE_LABEL,
     CONF_READER_RUNEBOUND,
+    CONF_READER_SCENES_ENABLED,
+    CONF_READER_TESTING_MODE,
+    CONF_READER_VIDEO_ENABLED,
     CONF_READER_VIDEO_PLAYER,
     CONF_READER_VOLUME,
     CONF_READERS,
@@ -179,6 +187,20 @@ def _list_pre_video_actions(hass: HomeAssistant) -> list[dict[str, str]]:
     return items
 
 
+def _read_last_shard_meta(
+    hass: HomeAssistant,
+    reader_entry: ConfigEntry | None,
+) -> tuple[bool, str | None]:
+    last_ent_id = _find_last_shard_entity(hass, reader_entry)
+    if last_ent_id and (st := hass.states.get(last_ent_id)):
+        return bool(st.attributes.get("dry_run", False)), (
+            str(st.attributes["would_do"])
+            if st.attributes.get("would_do")
+            else None
+        )
+    return False, None
+
+
 def _list_entities_for_domain(hass: HomeAssistant, domain: str) -> list[dict[str, str]]:
     items: list[dict[str, str]] = []
     for st in hass.states.async_all(domain):
@@ -222,6 +244,7 @@ async def ws_runecast_overview(
         last_shard, last_shard_type = _read_last_shard_for_device(
             hass, dev.device_id, reader_entry
         )
+        last_dry_run, last_would_do = _read_last_shard_meta(hass, reader_entry)
         has_runebound = CONF_READER_RUNEBOUND in cfg and cfg[CONF_READER_RUNEBOUND] is not None
         effective_led = (
             str(cfg.get(CONF_READER_LED) or "").strip()
@@ -248,6 +271,14 @@ async def ws_runecast_overview(
             "suggested_player": dev.suggested_player or "",
             "video_player": str(cfg.get(CONF_READER_VIDEO_PLAYER) or "").strip(),
             "pre_video_action": str(cfg.get(CONF_READER_PRE_VIDEO_ACTION) or "").strip(),
+            "pre_audio_action": str(cfg.get(CONF_READER_PRE_AUDIO_ACTION) or "").strip(),
+            "plex_films_library": str(cfg.get(CONF_READER_PLEX_FILMS_LIBRARY) or "").strip(),
+            "plex_tv_library": str(cfg.get(CONF_READER_PLEX_TV_LIBRARY) or "").strip(),
+            "audio_enabled": bool(cfg.get(CONF_READER_AUDIO_ENABLED, True)),
+            "video_enabled": bool(cfg.get(CONF_READER_VIDEO_ENABLED, True)),
+            "controls_enabled": bool(cfg.get(CONF_READER_CONTROLS_ENABLED, True)),
+            "scenes_enabled": bool(cfg.get(CONF_READER_SCENES_ENABLED, True)),
+            "testing_mode": bool(cfg.get(CONF_READER_TESTING_MODE, False)),
             "led_light": effective_led,
             "runebound_mode": bool(cfg[CONF_READER_RUNEBOUND])
             if has_runebound
@@ -257,6 +288,8 @@ async def ws_runecast_overview(
             ),
             "last_shard": last_shard,
             "last_shard_type": last_shard_type,
+            "last_dry_run": last_dry_run,
+            "last_would_do": last_would_do,
             "card_present_entity": _find_device_entity(
                 hass, dev.device_id, "binary_sensor", "_card_present"
             ),
@@ -280,6 +313,7 @@ async def ws_runecast_overview(
         last_shard, last_shard_type = _read_last_shard_for_device(
             hass, dev_id, reader_entry
         )
+        last_dry_run, last_would_do = _read_last_shard_meta(hass, reader_entry)
         other_devices.append(
             {
                 "device_id": dev_id,
@@ -302,6 +336,14 @@ async def ws_runecast_overview(
                 "suggested_player": "",
                 "video_player": str(cfg.get(CONF_READER_VIDEO_PLAYER) or "").strip(),
                 "pre_video_action": str(cfg.get(CONF_READER_PRE_VIDEO_ACTION) or "").strip(),
+                "pre_audio_action": str(cfg.get(CONF_READER_PRE_AUDIO_ACTION) or "").strip(),
+                "plex_films_library": str(cfg.get(CONF_READER_PLEX_FILMS_LIBRARY) or "").strip(),
+                "plex_tv_library": str(cfg.get(CONF_READER_PLEX_TV_LIBRARY) or "").strip(),
+                "audio_enabled": bool(cfg.get(CONF_READER_AUDIO_ENABLED, True)),
+                "video_enabled": bool(cfg.get(CONF_READER_VIDEO_ENABLED, True)),
+                "controls_enabled": bool(cfg.get(CONF_READER_CONTROLS_ENABLED, True)),
+                "scenes_enabled": bool(cfg.get(CONF_READER_SCENES_ENABLED, True)),
+                "testing_mode": bool(cfg.get(CONF_READER_TESTING_MODE, False)),
                 "led_light": cfg.get(CONF_READER_LED) or "",
                 "runebound_mode": bool(
                     cfg.get(
@@ -314,6 +356,8 @@ async def ws_runecast_overview(
                 ),
                 "last_shard": last_shard,
                 "last_shard_type": last_shard_type,
+                "last_dry_run": last_dry_run,
+                "last_would_do": last_would_do,
                 "card_present_entity": _find_device_entity(
                     hass, dev_id, "binary_sensor", "_card_present"
                 ),
@@ -381,6 +425,14 @@ async def ws_runecast_overview(
         vol.Required("target_player"): str,
         vol.Optional("video_player"): vol.Any(str, None),
         vol.Optional("pre_video_action"): vol.Any(str, None),
+        vol.Optional("pre_audio_action"): vol.Any(str, None),
+        vol.Optional("plex_films_library"): vol.Any(str, None),
+        vol.Optional("plex_tv_library"): vol.Any(str, None),
+        vol.Optional("audio_enabled"): bool,
+        vol.Optional("video_enabled"): bool,
+        vol.Optional("controls_enabled"): bool,
+        vol.Optional("scenes_enabled"): bool,
+        vol.Optional("testing_mode"): bool,
         vol.Optional("led_light"): vol.Any(str, None),
         vol.Required("runebound_mode"): bool,
         vol.Required("default_volume"): vol.All(
@@ -411,6 +463,23 @@ async def ws_runecast_save_reader(
     reader_cfg[CONF_READER_PRE_VIDEO_ACTION] = (
         pre_action.strip() if isinstance(pre_action, str) else ""
     )
+    pre_audio = msg.get("pre_audio_action")
+    reader_cfg[CONF_READER_PRE_AUDIO_ACTION] = (
+        pre_audio.strip() if isinstance(pre_audio, str) else ""
+    )
+    pf_val = msg.get("plex_films_library")
+    reader_cfg[CONF_READER_PLEX_FILMS_LIBRARY] = (
+        pf_val.strip() if isinstance(pf_val, str) else ""
+    )
+    pt_val = msg.get("plex_tv_library")
+    reader_cfg[CONF_READER_PLEX_TV_LIBRARY] = (
+        pt_val.strip() if isinstance(pt_val, str) else ""
+    )
+    reader_cfg[CONF_READER_AUDIO_ENABLED] = bool(msg.get("audio_enabled", True))
+    reader_cfg[CONF_READER_VIDEO_ENABLED] = bool(msg.get("video_enabled", True))
+    reader_cfg[CONF_READER_CONTROLS_ENABLED] = bool(msg.get("controls_enabled", True))
+    reader_cfg[CONF_READER_SCENES_ENABLED] = bool(msg.get("scenes_enabled", True))
+    reader_cfg[CONF_READER_TESTING_MODE] = bool(msg.get("testing_mode", False))
 
     reader_entries = _reader_entries_by_device(hass)
     if device_id in reader_entries:
@@ -528,6 +597,14 @@ async def ws_runecast_reset_reader(
         CONF_READER_PLAYER: str(suggested_player),
         CONF_READER_VIDEO_PLAYER: "",
         CONF_READER_PRE_VIDEO_ACTION: "",
+        CONF_READER_PRE_AUDIO_ACTION: "",
+        CONF_READER_PLEX_FILMS_LIBRARY: "",
+        CONF_READER_PLEX_TV_LIBRARY: "",
+        CONF_READER_AUDIO_ENABLED: True,
+        CONF_READER_VIDEO_ENABLED: True,
+        CONF_READER_CONTROLS_ENABLED: True,
+        CONF_READER_SCENES_ENABLED: True,
+        CONF_READER_TESTING_MODE: False,
         CONF_READER_LED: "",
         CONF_READER_RUNEBOUND: bool(
             hub_merged.get(CONF_RUNEBOUND_MODE, DEFAULT_RUNEBOUND_MODE)
@@ -604,6 +681,50 @@ async def ws_runecast_remove_reader(
     )
 
 
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "runecast/set_testing_mode",
+        vol.Required("device_id"): str,
+        vol.Required("testing_mode"): bool,
+    }
+)
+@websocket_api.async_response
+async def ws_runecast_set_testing_mode(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Toggle dry-run Testing Mode on a single reader without changing other fields."""
+    from . import async_update_reader_settings
+
+    device_id: str = msg["device_id"]
+    testing_mode: bool = bool(msg["testing_mode"])
+    reader_entries = _reader_entries_by_device(hass)
+    if device_id in reader_entries:
+        async_update_reader_settings(
+            hass,
+            reader_entries[device_id],
+            {CONF_READER_TESTING_MODE: testing_mode},
+        )
+        connection.send_result(msg["id"], {"ok": True, "testing_mode": testing_mode})
+        return
+
+    hub_entry = _find_hub_entry(hass)
+    if hub_entry is None:
+        connection.send_error(msg["id"], "not_found", "No RuneCast hub entry found")
+        return
+
+    updated_options = dict(hub_entry.options)
+    readers_map = dict(updated_options.get(CONF_READERS) or {})
+    existing = dict(readers_map.get(device_id) or {})
+    existing[CONF_READER_TESTING_MODE] = testing_mode
+    readers_map[device_id] = existing
+    updated_options[CONF_READERS] = readers_map
+    hass.config_entries.async_update_entry(hub_entry, options=updated_options)
+    connection.send_result(msg["id"], {"ok": True, "testing_mode": testing_mode})
+
+
 async def async_register_panel_and_ws(hass: HomeAssistant) -> None:
     """Register static panel assets, WebSocket commands, and sidebar panel once."""
     store = hass.data.setdefault(DOMAIN, {})
@@ -614,6 +735,7 @@ async def async_register_panel_and_ws(hass: HomeAssistant) -> None:
         websocket_api.async_register_command(hass, ws_runecast_save_hub)
         websocket_api.async_register_command(hass, ws_runecast_reset_reader)
         websocket_api.async_register_command(hass, ws_runecast_remove_reader)
+        websocket_api.async_register_command(hass, ws_runecast_set_testing_mode)
         store["ws_registered"] = True
 
     if not store.get("static_registered"):

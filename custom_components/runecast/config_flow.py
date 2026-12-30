@@ -25,14 +25,22 @@ from .const import (
     CONF_PLEX_SCAN_BUTTON,
     CONF_PLEX_TV_LIBRARY,
     CONF_READER_AREA,
+    CONF_READER_AUDIO_ENABLED,
+    CONF_READER_CONTROLS_ENABLED,
     CONF_READER_DEVICE,
     CONF_READER_LED,
     CONF_READER_NAME,
     CONF_READER_PLAYER,
+    CONF_READER_PLEX_FILMS_LIBRARY,
+    CONF_READER_PLEX_TV_LIBRARY,
+    CONF_READER_PRE_AUDIO_ACTION,
     CONF_READER_PRE_VIDEO_ACTION,
     CONF_READER_ROLE,
     CONF_READER_ROLE_LABEL,
     CONF_READER_RUNEBOUND,
+    CONF_READER_SCENES_ENABLED,
+    CONF_READER_TESTING_MODE,
+    CONF_READER_VIDEO_ENABLED,
     CONF_READER_VIDEO_PLAYER,
     CONF_READER_VOLUME,
     CONF_READERS,
@@ -198,7 +206,11 @@ def _make_player_selector(hass: Any, include_entity_id: str | None = None) -> se
     )
 
 
-def _normalize_reader_options(user_input: dict[str, Any]) -> dict[str, Any]:
+def _normalize_reader_options(
+    user_input: dict[str, Any],
+    existing: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    base = existing or {}
     return {
         CONF_READER_PLAYER: str(user_input[CONF_READER_PLAYER]),
         CONF_READER_LED: str(user_input.get(CONF_READER_LED) or "").strip(),
@@ -210,6 +222,14 @@ def _normalize_reader_options(user_input: dict[str, Any]) -> dict[str, Any]:
         CONF_READER_VOLUME: int(
             user_input.get(CONF_READER_VOLUME, DEFAULT_READER_VOLUME) or 0
         ),
+        CONF_READER_AUDIO_ENABLED: bool(base.get(CONF_READER_AUDIO_ENABLED, True)),
+        CONF_READER_VIDEO_ENABLED: bool(base.get(CONF_READER_VIDEO_ENABLED, True)),
+        CONF_READER_CONTROLS_ENABLED: bool(base.get(CONF_READER_CONTROLS_ENABLED, True)),
+        CONF_READER_SCENES_ENABLED: bool(base.get(CONF_READER_SCENES_ENABLED, True)),
+        CONF_READER_PRE_AUDIO_ACTION: str(base.get(CONF_READER_PRE_AUDIO_ACTION) or "").strip(),
+        CONF_READER_PLEX_FILMS_LIBRARY: str(base.get(CONF_READER_PLEX_FILMS_LIBRARY) or "").strip(),
+        CONF_READER_PLEX_TV_LIBRARY: str(base.get(CONF_READER_PLEX_TV_LIBRARY) or "").strip(),
+        CONF_READER_TESTING_MODE: bool(base.get(CONF_READER_TESTING_MODE, False)),
     }
 
 
@@ -269,14 +289,14 @@ class RuneCastConfigFlow(ConfigFlow, domain=DOMAIN):
         from . import _prune_hub_reader_override
 
         entry = self._get_reconfigure_entry()
+        merged: dict[str, Any] = {**entry.data, **entry.options}
         if user_input is not None:
-            updated = _normalize_reader_options(user_input)
+            updated = _normalize_reader_options(user_input, existing=merged)
             device_id = entry.data.get(CONF_READER_DEVICE)
             if device_id:
                 _prune_hub_reader_override(self.hass, str(device_id))
             return self.async_update_reload_and_abort(entry, options=updated)
 
-        merged: dict[str, Any] = {**entry.data, **entry.options}
         player_sel = _make_player_selector(self.hass, merged.get(CONF_READER_PLAYER))
         return self.async_show_form(
             step_id="reconfigure_reader",
@@ -393,14 +413,14 @@ class RuneCastReaderOptionsFlow(OptionsFlow):
         """Update routing options for this RuneCast reader/writer."""
         from . import _prune_hub_reader_override
 
+        merged: dict[str, Any] = {**self.config_entry.data, **self.config_entry.options}
         if user_input is not None:
-            updated = _normalize_reader_options(user_input)
+            updated = _normalize_reader_options(user_input, existing=merged)
             device_id = self.config_entry.data.get(CONF_READER_DEVICE)
             if device_id:
                 _prune_hub_reader_override(self.hass, str(device_id))
             return self.async_create_entry(title="", data=updated)
 
-        merged: dict[str, Any] = {**self.config_entry.data, **self.config_entry.options}
         player_sel = _make_player_selector(self.hass, merged.get(CONF_READER_PLAYER))
         return self.async_show_form(
             step_id="reader_options",
