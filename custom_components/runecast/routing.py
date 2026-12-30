@@ -19,6 +19,8 @@ from .const import (
     CONF_READER_LED_FLASH_SECONDS,
     CONF_READER_LED_IDLE_ACTION,
     CONF_READER_LED_MODE,
+    CONF_READER_ON_TV_END,
+    CONF_READER_ON_TV_PAUSE,
     CONF_READER_ON_VIDEO_END,
     CONF_READER_ON_VIDEO_PAUSE,
     CONF_READER_PLAYER,
@@ -174,27 +176,86 @@ def build_light_restore_call(
     return ("turn_on", data)
 
 
+VALID_ACTION_VERBS: frozenset[str] = frozenset({"on", "off", "toggle"})
+_STATEFUL_ACTION_DOMAINS: frozenset[str] = frozenset(
+    {"input_boolean", "switch", "light", "media_player"}
+)
+
+
+def parse_action_spec(
+    raw: str | None, *, default_verb: str = "on"
+) -> tuple[str, str] | None:
+    """Parse ``<entity_id>`` or ``<entity_id>:<verb>`` into ``(entity_id, verb)``."""
+    clean = _clean_str(raw)
+    if not clean or "." not in clean:
+        return None
+    verb = default_verb if default_verb in VALID_ACTION_VERBS else "on"
+    entity_id = clean
+    if ":" in clean:
+        head, tail = clean.rsplit(":", 1)
+        candidate = tail.strip().lower()
+        if candidate in VALID_ACTION_VERBS and "." in head.strip():
+            entity_id = head.strip()
+            verb = candidate
+    domain = entity_id.split(".", 1)[0].lower()
+    if domain in {"script", "scene"}:
+        verb = "on"
+    return (entity_id, verb)
+
+
+def resolve_action_call(
+    action_spec: str | None,
+    *,
+    default_verb: str = "on",
+    force_turn_off: bool = False,
+) -> tuple[str, str, str] | None:
+    """Return ``(domain, service, entity_id)`` for a stateful or scene/script action."""
+    parsed = parse_action_spec(action_spec, default_verb=default_verb)
+    if parsed is None:
+        return None
+    entity_id, verb = parsed
+    domain = entity_id.split(".", 1)[0].lower()
+    if domain in _STATEFUL_ACTION_DOMAINS:
+        if force_turn_off:
+            return (domain, "turn_off", entity_id)
+        svc = "turn_on" if verb == "on" else ("turn_off" if verb == "off" else "toggle")
+        return (domain, svc, entity_id)
+    if domain in {"script", "scene"}:
+        return None if force_turn_off else (domain, "turn_on", entity_id)
+    return None
+
+
+def format_action_label(
+    action_spec: str | None, *, default_verb: str = "on"
+) -> str:
+    """Return a concise human-readable label including the chosen verb."""
+    parsed = parse_action_spec(action_spec, default_verb=default_verb)
+    if parsed is None:
+        return ""
+    entity_id, verb = parsed
+    domain = entity_id.split(".", 1)[0].lower()
+    if domain in _STATEFUL_ACTION_DOMAINS:
+        prefix = "turn on" if verb == "on" else ("turn off" if verb == "off" else "toggle")
+        return f"{prefix} {entity_id}"
+    return f"activate {entity_id}"
+
+
 def action_service_for_entity(
     entity_id: str | None, *, turn_off: bool = False
 ) -> tuple[str, str] | None:
     """Return ``(domain, service)`` to activate or turn off an entity action."""
-    clean = _clean_str(entity_id)
-    if not clean or "." not in clean:
+    resolved = resolve_action_call(entity_id, default_verb="on", force_turn_off=turn_off)
+    if resolved is None:
         return None
-    domain = clean.split(".", 1)[0].lower()
-    if domain in {"input_boolean", "switch", "light", "media_player"}:
-        return (domain, "turn_off" if turn_off else "turn_on")
-    if domain in {"script", "scene"}:
-        return None if turn_off else (domain, "turn_on")
-    return None
+    return (resolved[0], resolved[1])
 
 
 def is_toggle_entity(entity_id: str | None) -> bool:
     """Return True for stateful toggle entities that auto-turn-off on session end."""
-    clean = _clean_str(entity_id)
-    if not clean or "." not in clean:
+    parsed = parse_action_spec(entity_id)
+    if parsed is None:
         return False
-    return clean.split(".", 1)[0].lower() in {"input_boolean", "switch"}
+    return parsed[0].split(".", 1)[0].lower() in {"input_boolean", "switch"}
 
 
 @dataclass(frozen=True)
@@ -215,6 +276,8 @@ class ReaderRoute:
     pre_tv_action: str | None = None
     on_video_pause_action: str | None = None
     on_video_end_action: str | None = None
+    on_tv_pause_action: str | None = None
+    on_tv_end_action: str | None = None
     video_end_timeout: int = DEFAULT_VIDEO_END_TIMEOUT
     audio_enabled: bool = True
     video_enabled: bool = True
@@ -315,6 +378,8 @@ def resolve_reader_route(
     pre_tv_action = _clean_str(reader_cfg.get(CONF_READER_PRE_TV_ACTION))
     on_video_pause_action = _clean_str(reader_cfg.get(CONF_READER_ON_VIDEO_PAUSE))
     on_video_end_action = _clean_str(reader_cfg.get(CONF_READER_ON_VIDEO_END))
+    on_tv_pause_action = _clean_str(reader_cfg.get(CONF_READER_ON_TV_PAUSE))
+    on_tv_end_action = _clean_str(reader_cfg.get(CONF_READER_ON_TV_END))
     video_end_timeout = _coerce_timeout(reader_cfg.get(CONF_READER_VIDEO_END_TIMEOUT))
     pre_audio_action = _clean_str(reader_cfg.get(CONF_READER_PRE_AUDIO_ACTION))
     plex_films_library = _clean_str(reader_cfg.get(CONF_READER_PLEX_FILMS_LIBRARY))
@@ -339,6 +404,8 @@ def resolve_reader_route(
         pre_tv_action=pre_tv_action,
         on_video_pause_action=on_video_pause_action,
         on_video_end_action=on_video_end_action,
+        on_tv_pause_action=on_tv_pause_action,
+        on_tv_end_action=on_tv_end_action,
         video_end_timeout=video_end_timeout,
         audio_enabled=_flag(CONF_READER_AUDIO_ENABLED, True),
         video_enabled=_flag(CONF_READER_VIDEO_ENABLED, True),
@@ -409,26 +476,28 @@ def describe_dry_run_action(
         else:
             lib = route.plex_tv_library or tv_library
             title = media
-        mode_action = (
-            route.pre_video_action if shard_type == "plex_film" else route.pre_tv_action
-        )
+        is_film = shard_type == "plex_film"
+        mode_action = route.pre_video_action if is_film else route.pre_tv_action
+        pause_action = route.on_video_pause_action if is_film else route.on_tv_pause_action
+        end_action = route.on_video_end_action if is_film else route.on_tv_end_action
+        parsed_mode = parse_action_spec(mode_action, default_verb="on")
         prep: list[str] = []
         if route.tv_power_entity:
             prep.append(f"power on {route.tv_power_entity}")
         if mode_action:
-            prep.append(f"activate {mode_action}")
+            prep.append(format_action_label(mode_action, default_verb="on"))
         prefix = f"Would {' + '.join(prep)} -> " if prep else "Would "
         lifecycle: list[str] = []
-        if route.on_video_pause_action:
-            lifecycle.append(f"on pause: {route.on_video_pause_action}")
-        if is_toggle_entity(mode_action) and route.video_end_timeout > 0:
-            lifecycle.append(f"auto-off {mode_action} after {route.video_end_timeout}m pause")
-        if route.on_video_end_action:
-            lifecycle.append(f"on end: {route.on_video_end_action}")
+        if pause_action:
+            lifecycle.append(f"on pause: {format_action_label(pause_action, default_verb='on')}")
+        if parsed_mode and is_toggle_entity(parsed_mode[0]) and parsed_mode[1] == "on" and route.video_end_timeout > 0:
+            lifecycle.append(f"auto-off {parsed_mode[0]} after {route.video_end_timeout}m pause")
+        if end_action:
+            lifecycle.append(f"on end: {format_action_label(end_action, default_verb='off')}")
         tail = f" [{'; '.join(lifecycle)}]" if lifecycle else ""
         return f"{prefix}play {shard_type} '{title}' (library: {lib}) on {player_text}{extras}{tail}{led_note}"
 
-    prefix = f"Would run {route.pre_audio_action} -> " if route.pre_audio_action else "Would "
+    prefix = f"Would {format_action_label(route.pre_audio_action, default_verb='on')} -> " if route.pre_audio_action else "Would "
     return f"{prefix}play {shard_type} '{media}' on {player_text}{extras}{led_note}"
 
 

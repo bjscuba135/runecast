@@ -42,6 +42,8 @@ from .const import (
     CONF_READER_LED_IDLE_ACTION,
     CONF_READER_LED_MODE,
     CONF_READER_NAME,
+    CONF_READER_ON_TV_END,
+    CONF_READER_ON_TV_PAUSE,
     CONF_READER_ON_VIDEO_END,
     CONF_READER_ON_VIDEO_PAUSE,
     CONF_READER_PLAYER,
@@ -340,6 +342,8 @@ async def ws_runecast_overview(
             "pre_tv_action": str(cfg.get(CONF_READER_PRE_TV_ACTION) or "").strip(),
             "on_video_pause_action": str(cfg.get(CONF_READER_ON_VIDEO_PAUSE) or "").strip(),
             "on_video_end_action": str(cfg.get(CONF_READER_ON_VIDEO_END) or "").strip(),
+            "on_tv_pause_action": str(cfg.get(CONF_READER_ON_TV_PAUSE) or "").strip(),
+            "on_tv_end_action": str(cfg.get(CONF_READER_ON_TV_END) or "").strip(),
             "video_end_timeout": int(
                 cfg.get(CONF_READER_VIDEO_END_TIMEOUT, DEFAULT_VIDEO_END_TIMEOUT)
                 if cfg.get(CONF_READER_VIDEO_END_TIMEOUT) is not None
@@ -442,6 +446,8 @@ async def ws_runecast_overview(
                 "pre_tv_action": str(cfg.get(CONF_READER_PRE_TV_ACTION) or "").strip(),
                 "on_video_pause_action": str(cfg.get(CONF_READER_ON_VIDEO_PAUSE) or "").strip(),
                 "on_video_end_action": str(cfg.get(CONF_READER_ON_VIDEO_END) or "").strip(),
+                "on_tv_pause_action": str(cfg.get(CONF_READER_ON_TV_PAUSE) or "").strip(),
+                "on_tv_end_action": str(cfg.get(CONF_READER_ON_TV_END) or "").strip(),
                 "video_end_timeout": int(
                     cfg.get(CONF_READER_VIDEO_END_TIMEOUT, DEFAULT_VIDEO_END_TIMEOUT)
                     if cfg.get(CONF_READER_VIDEO_END_TIMEOUT) is not None
@@ -595,6 +601,8 @@ async def ws_runecast_overview(
         vol.Optional("pre_tv_action"): vol.Any(str, None),
         vol.Optional("on_video_pause_action"): vol.Any(str, None),
         vol.Optional("on_video_end_action"): vol.Any(str, None),
+        vol.Optional("on_tv_pause_action"): vol.Any(str, None),
+        vol.Optional("on_tv_end_action"): vol.Any(str, None),
         vol.Optional("video_end_timeout"): vol.All(
             vol.Coerce(int), vol.Range(min=0, max=180)
         ),
@@ -663,6 +671,14 @@ async def ws_runecast_save_reader(
     )
     on_end = msg.get("on_video_end_action")
     reader_cfg[CONF_READER_ON_VIDEO_END] = on_end.strip() if isinstance(on_end, str) else ""
+    on_tv_pause = msg.get("on_tv_pause_action")
+    reader_cfg[CONF_READER_ON_TV_PAUSE] = (
+        on_tv_pause.strip() if isinstance(on_tv_pause, str) else ""
+    )
+    on_tv_end = msg.get("on_tv_end_action")
+    reader_cfg[CONF_READER_ON_TV_END] = (
+        on_tv_end.strip() if isinstance(on_tv_end, str) else ""
+    )
     reader_cfg[CONF_READER_VIDEO_END_TIMEOUT] = int(
         msg.get("video_end_timeout", DEFAULT_VIDEO_END_TIMEOUT)
     )
@@ -810,6 +826,8 @@ async def ws_runecast_reset_reader(
         CONF_READER_PRE_TV_ACTION: "",
         CONF_READER_ON_VIDEO_PAUSE: "",
         CONF_READER_ON_VIDEO_END: "",
+        CONF_READER_ON_TV_PAUSE: "",
+        CONF_READER_ON_TV_END: "",
         CONF_READER_VIDEO_END_TIMEOUT: DEFAULT_VIDEO_END_TIMEOUT,
         CONF_READER_PRE_AUDIO_ACTION: "",
         CONF_READER_PLEX_FILMS_LIBRARY: "",

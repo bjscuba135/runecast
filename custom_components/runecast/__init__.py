@@ -55,6 +55,8 @@ from .const import (
     CONF_READER_LED_IDLE_ACTION,
     CONF_READER_LED_MODE,
     CONF_READER_NAME,
+    CONF_READER_ON_TV_END,
+    CONF_READER_ON_TV_PAUSE,
     CONF_READER_ON_VIDEO_END,
     CONF_READER_ON_VIDEO_PAUSE,
     CONF_READER_PLAYER,
@@ -105,13 +107,14 @@ from .panel import async_register_panel_and_ws, async_unregister_panel
 from .registry import discover_rune_devices
 from .routing import (
     ReaderRoute,
-    action_service_for_entity,
     build_light_restore_call,
     build_light_turn_on_data,
     describe_dry_run_action,
     is_shard_allowed,
     is_toggle_entity,
     merge_reader_maps,
+    parse_action_spec,
+    resolve_action_call,
     resolve_effective_volume,
     resolve_reader_route,
     shard_group_for_type,
@@ -206,6 +209,10 @@ def _sync_reader_store(hass: HomeAssistant, entry: ConfigEntry) -> str:
     reader_cfg[CONF_READER_ON_VIDEO_PAUSE] = on_pause.strip() if isinstance(on_pause, str) else ""
     on_end = merged.get(CONF_READER_ON_VIDEO_END)
     reader_cfg[CONF_READER_ON_VIDEO_END] = on_end.strip() if isinstance(on_end, str) else ""
+    on_tv_pause = merged.get(CONF_READER_ON_TV_PAUSE)
+    reader_cfg[CONF_READER_ON_TV_PAUSE] = on_tv_pause.strip() if isinstance(on_tv_pause, str) else ""
+    on_tv_end = merged.get(CONF_READER_ON_TV_END)
+    reader_cfg[CONF_READER_ON_TV_END] = on_tv_end.strip() if isinstance(on_tv_end, str) else ""
     raw_to = merged.get(CONF_READER_VIDEO_END_TIMEOUT, DEFAULT_VIDEO_END_TIMEOUT)
     try:
         reader_cfg[CONF_READER_VIDEO_END_TIMEOUT] = max(0, min(180, int(DEFAULT_VIDEO_END_TIMEOUT if raw_to is None else raw_to)))
@@ -286,6 +293,10 @@ def async_update_reader_settings(
     new_opts[CONF_READER_ON_VIDEO_PAUSE] = on_pause.strip() if isinstance(on_pause, str) else ""
     on_end = merged.get(CONF_READER_ON_VIDEO_END)
     new_opts[CONF_READER_ON_VIDEO_END] = on_end.strip() if isinstance(on_end, str) else ""
+    on_tv_pause = merged.get(CONF_READER_ON_TV_PAUSE)
+    new_opts[CONF_READER_ON_TV_PAUSE] = on_tv_pause.strip() if isinstance(on_tv_pause, str) else ""
+    on_tv_end = merged.get(CONF_READER_ON_TV_END)
+    new_opts[CONF_READER_ON_TV_END] = on_tv_end.strip() if isinstance(on_tv_end, str) else ""
     raw_to = merged.get(CONF_READER_VIDEO_END_TIMEOUT, DEFAULT_VIDEO_END_TIMEOUT)
     try:
         new_opts[CONF_READER_VIDEO_END_TIMEOUT] = max(0, min(180, int(DEFAULT_VIDEO_END_TIMEOUT if raw_to is None else raw_to)))
@@ -410,12 +421,18 @@ class RuneCastRuntime:
         self._led_snapshots.clear()
 
     async def _invoke_entity_action(
-        self, entity_id: str | None, *, turn_off: bool = False
+        self,
+        action_spec: str | None,
+        *,
+        default_verb: str = "on",
+        force_turn_off: bool = False,
     ) -> None:
-        target = action_service_for_entity(entity_id, turn_off=turn_off)
-        if target is None or not entity_id:
+        resolved = resolve_action_call(
+            action_spec, default_verb=default_verb, force_turn_off=force_turn_off
+        )
+        if resolved is None:
             return
-        domain, service = target
+        domain, service, entity_id = resolved
         await self.hass.services.async_call(
             domain, service, {"entity_id": entity_id}, blocking=False
         )
@@ -449,8 +466,9 @@ class RuneCastRuntime:
             return
         session["paused"] = True
         route: ReaderRoute = session["route"]
-        if route.on_video_pause_action:
-            await self._invoke_entity_action(route.on_video_pause_action)
+        pause_action = session.get("pause_action")
+        if pause_action:
+            await self._invoke_entity_action(pause_action, default_verb="on")
         if route.video_end_timeout > 0:
             self._schedule_video_end_timer(device_id, route.video_end_timeout)
 
@@ -461,23 +479,25 @@ class RuneCastRuntime:
         self._cancel_video_end_timer(device_id)
         was_paused = bool(session.get("paused"))
         session["paused"] = False
-        if was_paused and session.get("mode_entity"):
-            await self._invoke_entity_action(session["mode_entity"])
+        mode_action = session.get("mode_entity")
+        if was_paused and mode_action:
+            parsed = parse_action_spec(mode_action, default_verb="on")
+            if parsed and is_toggle_entity(parsed[0]) and parsed[1] == "on":
+                await self._invoke_entity_action(mode_action, default_verb="on")
 
     async def _end_video_session(self, device_id: str) -> None:
         self._cancel_video_end_timer(device_id)
         session = self._video_sessions.pop(device_id, None)
         if session is None:
             return
-        mode_entity = session.get("mode_entity")
-        if is_toggle_entity(mode_entity):
-            await self._invoke_entity_action(mode_entity, turn_off=True)
-        route: ReaderRoute = session["route"]
-        if route.on_video_end_action:
-            await self._invoke_entity_action(
-                route.on_video_end_action,
-                turn_off=is_toggle_entity(route.on_video_end_action),
-            )
+        mode_action = session.get("mode_entity")
+        if mode_action:
+            parsed = parse_action_spec(mode_action, default_verb="on")
+            if parsed and is_toggle_entity(parsed[0]) and parsed[1] == "on":
+                await self._invoke_entity_action(parsed[0], force_turn_off=True)
+        end_action = session.get("end_action")
+        if end_action:
+            await self._invoke_entity_action(end_action, default_verb="off")
 
     def _cancel_sleep_timer(self) -> None:
         if self._sleep_cancel is not None:
@@ -1054,10 +1074,17 @@ class RuneCastRuntime:
 
             plex_player = target
             if device_id and route is not None:
+                is_film = shard.type == "plex_film"
                 self._cancel_video_end_timer(device_id)
                 self._video_sessions[device_id] = {
                     "players": {target},
                     "mode_entity": mode_action,
+                    "pause_action": route.on_video_pause_action
+                    if is_film
+                    else route.on_tv_pause_action,
+                    "end_action": route.on_video_end_action
+                    if is_film
+                    else route.on_tv_end_action,
                     "route": route,
                     "has_played": False,
                     "paused": False,

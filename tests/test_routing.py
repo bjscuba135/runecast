@@ -39,6 +39,8 @@ is_shard_allowed = routing_mod.is_shard_allowed
 is_toggle_entity = routing_mod.is_toggle_entity
 light_supports_rgb = routing_mod.light_supports_rgb
 merge_reader_maps = routing_mod.merge_reader_maps
+parse_action_spec = routing_mod.parse_action_spec
+resolve_action_call = routing_mod.resolve_action_call
 resolve_effective_volume = routing_mod.resolve_effective_volume
 resolve_reader_route = routing_mod.resolve_reader_route
 shard_group_for_type = routing_mod.shard_group_for_type
@@ -379,7 +381,7 @@ class TestRuneCastRouting(unittest.TestCase):
                 volume=30,
                 sleep_minutes=15,
             ),
-            "Would run script.amp_on -> play album 'Kind of Blue' on media_player.room_speaker · Vol 30% · Sleep 15m",
+            "Would activate script.amp_on -> play album 'Kind of Blue' on media_player.room_speaker · Vol 30% · Sleep 15m",
         )
         self.assertEqual(
             describe_dry_run_action(
@@ -438,16 +440,17 @@ class TestRuneCastRouting(unittest.TestCase):
             "plex_film", "Example Film", route, resolved_player="media_player.room_apple_tv"
         )
         self.assertIn("power on media_player.room_tv", film_msg)
-        self.assertIn("activate input_boolean.cinema_mode", film_msg)
-        self.assertIn("on pause: script.pause_lights", film_msg)
+        self.assertIn("turn on input_boolean.cinema_mode", film_msg)
+        self.assertIn("on pause: activate script.pause_lights", film_msg)
         self.assertIn("auto-off input_boolean.cinema_mode after 180m pause", film_msg)
-        self.assertIn("on end: script.lights_normal", film_msg)
+        self.assertIn("on end: activate script.lights_normal", film_msg)
 
         tv_msg = describe_dry_run_action(
             "plex_show", "Example Show", route, resolved_player="media_player.room_apple_tv"
         )
-        self.assertIn("activate input_boolean.tv_mode", tv_msg)
+        self.assertIn("turn on input_boolean.tv_mode", tv_msg)
         self.assertNotIn("input_boolean.cinema_mode", tv_msg)
+        self.assertNotIn("script.pause_lights", tv_msg)
 
     def test_smart_lighting_helpers_and_route(self) -> None:
         self.assertTrue(light_supports_rgb(["rgb"]))
@@ -563,6 +566,70 @@ class TestRuneCastRouting(unittest.TestCase):
             "[flash light.wled_strip (Breath) for 15s & restore]",
             describe_dry_run_action("album", "Test", route, resolved_player="media_player.sp"),
         )
+
+    def test_action_verbs_and_separate_film_tv_lifecycle(self) -> None:
+        self.assertEqual(parse_action_spec("input_boolean.cinema_mode"), ("input_boolean.cinema_mode", "on"))
+        self.assertEqual(parse_action_spec("input_boolean.cinema_mode:off"), ("input_boolean.cinema_mode", "off"))
+        self.assertEqual(parse_action_spec("switch.lamp:TOGGLE"), ("switch.lamp", "toggle"))
+        self.assertEqual(parse_action_spec("script.prep:off"), ("script.prep", "on"))
+        self.assertIsNone(parse_action_spec(""))
+        self.assertIsNone(parse_action_spec("unavailable"))
+
+        self.assertEqual(
+            resolve_action_call("input_boolean.cinema_mode:on"),
+            ("input_boolean", "turn_on", "input_boolean.cinema_mode"),
+        )
+        self.assertEqual(
+            resolve_action_call("input_boolean.cinema_mode:off"),
+            ("input_boolean", "turn_off", "input_boolean.cinema_mode"),
+        )
+        self.assertEqual(
+            resolve_action_call("input_boolean.cinema_mode:toggle"),
+            ("input_boolean", "toggle", "input_boolean.cinema_mode"),
+        )
+        self.assertEqual(
+            resolve_action_call("input_boolean.cinema_mode:toggle", force_turn_off=True),
+            ("input_boolean", "turn_off", "input_boolean.cinema_mode"),
+        )
+        self.assertEqual(
+            resolve_action_call("script.movie_lights"),
+            ("script", "turn_on", "script.movie_lights"),
+        )
+        self.assertIsNone(resolve_action_call("scene.dim", force_turn_off=True))
+        self.assertTrue(is_toggle_entity("input_boolean.cinema_mode:off"))
+
+        route = resolve_reader_route(
+            {
+                "readers": {
+                    "dev-lounge": {
+                        "target_player": "media_player.lounge_sp",
+                        "video_player": "media_player.apple_tv",
+                        "pre_video_action": "input_boolean.cinema_mode:on",
+                        "on_video_pause_action": "switch.bias_light:on",
+                        "on_video_end_action": "input_boolean.cinema_mode:off",
+                        "pre_tv_action": "input_boolean.tv_mode:toggle",
+                        "on_tv_pause_action": "scene.tv_pause",
+                        "on_tv_end_action": "input_boolean.tv_mode:off",
+                        "video_end_timeout": 12,
+                    }
+                }
+            },
+            "dev-lounge",
+        )
+        film_desc = describe_dry_run_action(
+            "plex_film", "Dune", route, resolved_player="media_player.apple_tv"
+        )
+        tv_desc = describe_dry_run_action(
+            "plex_show", "Bluey", route, resolved_player="media_player.apple_tv"
+        )
+        self.assertIn("turn on input_boolean.cinema_mode", film_desc)
+        self.assertIn("on pause: turn on switch.bias_light", film_desc)
+        self.assertIn("auto-off input_boolean.cinema_mode after 12m pause", film_desc)
+        self.assertIn("on end: turn off input_boolean.cinema_mode", film_desc)
+        self.assertIn("toggle input_boolean.tv_mode", tv_desc)
+        self.assertIn("on pause: activate scene.tv_pause", tv_desc)
+        self.assertIn("on end: turn off input_boolean.tv_mode", tv_desc)
+        self.assertNotIn("bias_light", tv_desc)
 
 
 if __name__ == "__main__":

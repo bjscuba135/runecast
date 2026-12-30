@@ -98,6 +98,45 @@ function normalizeUidClient(raw) {
   return text.replace(/[\s:_.-]+/g, "").toUpperCase();
 }
 
+const STATEFUL_ACTION_PREFIXES = ["input_boolean.", "switch.", "light.", "media_player."];
+
+function isActionToggleDomain(entityId) {
+  const clean = String(entityId || "").trim().toLowerCase();
+  return STATEFUL_ACTION_PREFIXES.some((p) => clean.startsWith(p));
+}
+
+function parseActionSpecClient(raw, defaultVerb = "on") {
+  const text = String(raw || "").trim();
+  if (!text || ["unknown", "unavailable", "none"].includes(text.toLowerCase()) || !text.includes(".")) {
+    return { entityId: "", verb: defaultVerb };
+  }
+  const idx = text.lastIndexOf(":");
+  if (idx > 0) {
+    const head = text.slice(0, idx).trim();
+    const tail = text.slice(idx + 1).trim().toLowerCase();
+    if (["on", "off", "toggle"].includes(tail) && head.includes(".")) {
+      return {
+        entityId: head,
+        verb: isActionToggleDomain(head) ? tail : "on",
+      };
+    }
+  }
+  return {
+    entityId: text,
+    verb: isActionToggleDomain(text) ? defaultVerb : "on",
+  };
+}
+
+function formatActionSpecClient(entityId, verb = "on") {
+  const eid = String(entityId || "").trim();
+  if (!eid) return "";
+  if (!isActionToggleDomain(eid)) return eid;
+  const v = ["on", "off", "toggle"].includes(String(verb || "").toLowerCase())
+    ? String(verb).toLowerCase()
+    : "on";
+  return `${eid}:${v}`;
+}
+
 function classifyNfcTagClient(rawUid, hwTagType) {
   const uid = normalizeUidClient(rawUid);
   const hwRaw = String(hwTagType ?? "").trim();
@@ -684,6 +723,8 @@ class RuneCastPanel extends HTMLElement {
       pre_tv_action: dev.pre_tv_action || "",
       on_video_pause_action: dev.on_video_pause_action || "",
       on_video_end_action: dev.on_video_end_action || "",
+      on_tv_pause_action: dev.on_tv_pause_action || "",
+      on_tv_end_action: dev.on_tv_end_action || "",
       video_end_timeout: dev.video_end_timeout ?? 10,
       pre_audio_action: dev.pre_audio_action || "",
       plex_films_library: dev.plex_films_library || "",
@@ -1551,6 +1592,113 @@ class RuneCastPanel extends HTMLElement {
         .color-row input[type="color"] { width: 44px; height: 34px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.2); background: var(--rc-inset); cursor: pointer; padding: 2px; }
         .layout-pills { display: flex; gap: 8px; flex-wrap: wrap; }
         .field input[type="file"] { font-size: 12px; color: var(--rc-muted); }
+        /* Searchable Entity Picker */
+        .rc-picker { position: relative; width: 100%; }
+        .rc-picker-trigger {
+          width: 100%;
+          box-sizing: border-box;
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          padding: 8px 11px;
+          border-radius: 9px;
+          border: 1px solid rgba(255,255,255,0.12);
+          background: var(--rc-inset);
+          color: var(--rc-text);
+          font-size: 13px;
+          text-align: left;
+          cursor: pointer;
+          transition: border-color 0.14s ease, box-shadow 0.14s ease;
+        }
+        .rc-picker-trigger:hover { border-color: rgba(245,158,11,0.45); }
+        .rc-picker.is-open .rc-picker-trigger { border-color: var(--rc-amber); box-shadow: 0 0 0 2px rgba(245,158,11,0.18); }
+        .rc-picker-label { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 1px; }
+        .rc-picker-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+        .rc-picker-sub { font-size: 10px; color: var(--rc-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .rc-picker-placeholder { color: var(--rc-muted); font-weight: 500; }
+        .rc-picker-icons { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; color: var(--rc-muted); }
+        .rc-picker-clear { border: none; background: transparent; color: var(--rc-muted); cursor: pointer; font-size: 15px; line-height: 1; padding: 0 3px; }
+        .rc-picker-clear:hover { color: #fca5a5; }
+        .rc-picker-popover {
+          display: none;
+          position: absolute;
+          top: calc(100% + 5px);
+          left: 0;
+          right: 0;
+          z-index: 40;
+          background: #101622;
+          border: 1px solid rgba(245,158,11,0.42);
+          border-radius: 11px;
+          box-shadow: 0 18px 40px rgba(0,0,0,0.62);
+          padding: 8px;
+          flex-direction: column;
+          gap: 6px;
+        }
+        .rc-picker.is-open .rc-picker-popover { display: flex; }
+        .rc-picker-search {
+          width: 100%;
+          box-sizing: border-box;
+          padding: 7px 10px;
+          border-radius: 8px;
+          border: 1px solid rgba(255,255,255,0.14);
+          background: #090d14;
+          color: var(--rc-text);
+          font-size: 12px;
+          outline: none;
+        }
+        .rc-picker-search:focus { border-color: var(--rc-amber); }
+        .rc-picker-list { max-height: 220px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+        .rc-picker-opt {
+          width: 100%;
+          box-sizing: border-box;
+          border: none;
+          background: transparent;
+          color: var(--rc-text);
+          padding: 7px 9px;
+          border-radius: 7px;
+          text-align: left;
+          cursor: pointer;
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+        }
+        .rc-picker-opt:hover { background: rgba(245,158,11,0.14); }
+        .rc-picker-opt.is-selected { background: rgba(245,158,11,0.2); box-shadow: inset 0 0 0 1px rgba(245,158,11,0.45); }
+        .rc-picker-opt-main { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 1px; }
+        .rc-picker-opt-name { font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .rc-picker-opt-id { font-size: 10px; color: var(--rc-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .rc-picker-kind { font-size: 9px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.05em; padding: 2px 6px; border-radius: 999px; background: rgba(255,255,255,0.08); color: #cbd5e1; white-space: nowrap; }
+        .verb-row { display: inline-flex; gap: 4px; margin-top: 5px; background: rgba(9,13,20,0.8); padding: 3px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.08); width: fit-content; }
+        .verb-btn { border: none; background: transparent; color: var(--rc-muted); font-size: 11px; font-weight: 700; padding: 4px 10px; border-radius: 6px; cursor: pointer; }
+        .verb-btn:hover { color: var(--rc-text); background: rgba(255,255,255,0.06); }
+        .verb-btn.active { background: var(--rc-amber); color: #0b0e14; }
+        /* Video & Cinema Differentiated Cards */
+        .video-scope-card {
+          background: rgba(11,15,24,0.65);
+          border: 1px solid rgba(255,255,255,0.09);
+          border-left: 3.5px solid var(--scope-color, var(--rc-amber));
+          border-radius: 13px;
+          padding: 15px 16px;
+          display: flex;
+          flex-direction: column;
+          gap: 12px;
+        }
+        .video-scope-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+        .video-scope-title { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 800; color: var(--rc-text); }
+        .video-scope-title svg { color: var(--scope-color, var(--rc-amber)); }
+        .scope-pill {
+          font-size: 9px;
+          font-weight: 800;
+          letter-spacing: 0.08em;
+          text-transform: uppercase;
+          padding: 3px 9px;
+          border-radius: 999px;
+          color: var(--scope-color, var(--rc-amber));
+          border: 1px solid var(--scope-color, var(--rc-amber));
+          background: rgba(255,255,255,0.04);
+        }
       </style>
       <div class="hex-backdrop">
         <div class="hero">
@@ -1860,6 +2008,171 @@ class RuneCastPanel extends HTMLElement {
     const uidInput = this.shadowRoot?.querySelector('[data-studio-field="uid"]');
     if (uidInput) uidInput.value = best.uid;
     this._showToast(`Captured UID ${best.uid} from ${best.name}`);
+  }
+
+  _renderEntityPicker({
+    pickerId,
+    items,
+    value = "",
+    blankLabel = "None",
+    draftField = "",
+    formName = "",
+    rerender = false,
+    showVerbPicker = false,
+    defaultVerb = "on",
+  }) {
+    const parsed = showVerbPicker
+      ? parseActionSpecClient(value, defaultVerb)
+      : { entityId: String(value || "").trim(), verb: defaultVerb };
+    const selectedId = parsed.entityId;
+    const selectedItem = items.find((it) => it.entity_id === selectedId) || null;
+    const displayName = selectedItem
+      ? `${selectedItem.name}${selectedItem.kind ? ` · ${selectedItem.kind}` : ""}`
+      : selectedId || "";
+    const displaySub = selectedItem ? selectedItem.entity_id : selectedId ? "current" : "";
+    const canPickVerb = showVerbPicker && Boolean(selectedId) && isActionToggleDomain(selectedId);
+    const serializedValue = canPickVerb
+      ? formatActionSpecClient(selectedId, parsed.verb)
+      : selectedId;
+
+    const hiddenHtml = formName
+      ? `<input type="hidden" name="${escapeHtml(formName)}" value="${escapeHtml(serializedValue)}" data-picker-hidden />`
+      : "";
+
+    const optsHtml = [
+      `<button type="button" class="rc-picker-opt${!selectedId ? " is-selected" : ""}" data-picker-val="" data-search="${escapeHtml(blankLabel.toLowerCase())}">
+        <span class="rc-picker-opt-main"><span class="rc-picker-opt-name" style="color:var(--rc-muted)">${escapeHtml(blankLabel)}</span></span>
+      </button>`,
+      ...items.map((it) => {
+        const searchBlob = `${it.name || ""} ${it.entity_id || ""} ${it.kind || ""}`.toLowerCase();
+        return `
+          <button type="button" class="rc-picker-opt${it.entity_id === selectedId ? " is-selected" : ""}" data-picker-val="${escapeHtml(it.entity_id)}" data-search="${escapeHtml(searchBlob)}">
+            <span class="rc-picker-opt-main">
+              <span class="rc-picker-opt-name">${escapeHtml(it.name)}</span>
+              <span class="rc-picker-opt-id">${escapeHtml(it.entity_id)}</span>
+            </span>
+            ${it.kind ? `<span class="rc-picker-kind">${escapeHtml(it.kind)}</span>` : ""}
+          </button>
+        `;
+      }),
+    ].join("");
+
+    const verbHtml = canPickVerb
+      ? `
+        <div class="verb-row" data-verb-bar="${escapeHtml(draftField || pickerId)}">
+          <button type="button" class="verb-btn${parsed.verb === "on" ? " active" : ""}" data-verb-choice="on" data-verb-field="${escapeHtml(draftField)}" data-verb-entity="${escapeHtml(selectedId)}">Turn On</button>
+          <button type="button" class="verb-btn${parsed.verb === "off" ? " active" : ""}" data-verb-choice="off" data-verb-field="${escapeHtml(draftField)}" data-verb-entity="${escapeHtml(selectedId)}">Turn Off</button>
+          <button type="button" class="verb-btn${parsed.verb === "toggle" ? " active" : ""}" data-verb-choice="toggle" data-verb-field="${escapeHtml(draftField)}" data-verb-entity="${escapeHtml(selectedId)}">Toggle</button>
+        </div>
+      `
+      : "";
+
+    return `
+      <div class="rc-picker" data-picker-id="${escapeHtml(pickerId)}" data-draft-field="${escapeHtml(draftField)}" data-rerender="${rerender ? "1" : ""}" data-show-verb="${showVerbPicker ? "1" : ""}" data-default-verb="${escapeHtml(defaultVerb)}">
+        ${hiddenHtml}
+        <button type="button" class="rc-picker-trigger" data-picker-toggle>
+          <span class="rc-picker-label">
+            ${
+              displayName
+                ? `<span class="rc-picker-name">${escapeHtml(displayName)}</span><span class="rc-picker-sub">${escapeHtml(displaySub)}</span>`
+                : `<span class="rc-picker-placeholder">${escapeHtml(blankLabel)}</span>`
+            }
+          </span>
+          <span class="rc-picker-icons">
+            ${selectedId ? `<span class="rc-picker-clear" data-picker-clear title="Clear">×</span>` : ""}
+            <span aria-hidden="true">▾</span>
+          </span>
+        </button>
+        <div class="rc-picker-popover">
+          <input type="text" class="rc-picker-search" placeholder="Search name, entity ID, or type…" autocomplete="off" />
+          <div class="rc-picker-list">${optsHtml}</div>
+        </div>
+        ${verbHtml}
+      </div>
+    `;
+  }
+
+  _bindEntityPickers() {
+    const allPickers = Array.from(this.shadowRoot.querySelectorAll(".rc-picker"));
+    const closeAll = (except = null) => {
+      for (const p of allPickers) {
+        if (p !== except) p.classList.remove("is-open");
+      }
+    };
+
+    allPickers.forEach((picker) => {
+      const trigger = picker.querySelector("[data-picker-toggle]");
+      const search = picker.querySelector(".rc-picker-search");
+      const opts = Array.from(picker.querySelectorAll(".rc-picker-opt"));
+      const clearBtn = picker.querySelector("[data-picker-clear]");
+      const hidden = picker.querySelector("[data-picker-hidden]");
+      const draftField = picker.dataset.draftField || "";
+      const rerender = picker.dataset.rerender === "1";
+      const showVerb = picker.dataset.showVerb === "1";
+      const defaultVerb = picker.dataset.defaultVerb || "on";
+
+      const applyValue = (rawEntityId) => {
+        const nextVal = showVerb
+          ? formatActionSpecClient(rawEntityId, defaultVerb)
+          : String(rawEntityId || "").trim();
+        if (hidden) hidden.value = nextVal;
+        if (draftField && this._settingsDraft) {
+          this._settingsDraft[draftField] = nextVal;
+          this._settingsDirty = true;
+        }
+        closeAll();
+        if (rerender || showVerb || draftField) {
+          this._renderBody();
+        }
+      };
+
+      trigger?.addEventListener("click", (ev) => {
+        if (ev.target.closest("[data-picker-clear]")) return;
+        const willOpen = !picker.classList.contains("is-open");
+        closeAll(picker);
+        picker.classList.toggle("is-open", willOpen);
+        if (willOpen && search) {
+          search.value = "";
+          opts.forEach((o) => {
+            o.style.display = "flex";
+          });
+          setTimeout(() => search.focus(), 10);
+        }
+      });
+
+      clearBtn?.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        applyValue("");
+      });
+
+      search?.addEventListener("click", (ev) => ev.stopPropagation());
+      search?.addEventListener("input", () => {
+        const q = search.value.trim().toLowerCase();
+        opts.forEach((o) => {
+          const hay = o.dataset.search || "";
+          o.style.display = !q || hay.includes(q) ? "flex" : "none";
+        });
+      });
+
+      opts.forEach((opt) => {
+        opt.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          applyValue(opt.dataset.pickerVal || "");
+        });
+      });
+    });
+
+    this.shadowRoot.querySelectorAll("[data-verb-choice]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const field = btn.dataset.verbField;
+        const entityId = btn.dataset.verbEntity;
+        const verb = btn.dataset.verbChoice;
+        if (!field || !entityId || !this._settingsDraft) return;
+        this._settingsDraft[field] = formatActionSpecClient(entityId, verb);
+        this._settingsDirty = true;
+        this._renderBody();
+      });
+    });
   }
 
   _buildOptions(items, selected, includeBlankLabel = null) {
@@ -2376,7 +2689,13 @@ class RuneCastPanel extends HTMLElement {
         <div class="form-grid${d.audio_enabled ? "" : " muted-block"}">
           <div class="field">
             <label>Target Speaker</label>
-            <select data-draft-str="target_player">${this._buildOptions(players, d.target_player, "Select a media player…")}</select>
+            ${this._renderEntityPicker({
+              pickerId: "audio_target_player",
+              items: players,
+              value: d.target_player,
+              blankLabel: "Select a media player…",
+              draftField: "target_player",
+            })}
           </div>
           <div class="field">
             <div class="slider-head">
@@ -2386,8 +2705,16 @@ class RuneCastPanel extends HTMLElement {
             <input type="range" min="0" max="100" step="5" value="${escapeHtml(d.default_volume)}" data-draft-num="default_volume" />
           </div>
           <div class="field">
-            <label>Before Audio Action (Optional Script / Scene)</label>
-            <select data-draft-str="pre_audio_action">${this._buildOptions(preActions, d.pre_audio_action, "None")}</select>
+            <label>Before Audio Action (Optional)</label>
+            ${this._renderEntityPicker({
+              pickerId: "pre_audio_action",
+              items: preActions,
+              value: d.pre_audio_action,
+              blankLabel: "None",
+              draftField: "pre_audio_action",
+              showVerbPicker: true,
+              defaultVerb: "on",
+            })}
           </div>
         </div>
         <span class="hint">When Audio shards are disabled, music/audiobook cards tapped on this device are safely ignored.</span>
@@ -2400,55 +2727,138 @@ class RuneCastPanel extends HTMLElement {
           <span class="toggle-switch"><input type="checkbox" data-draft-bool="video_enabled" ${d.video_enabled ? "checked" : ""} /><span class="toggle-track"></span></span>
         </label>
         <div style="display:flex;flex-direction:column;gap:14px" class="${d.video_enabled ? "" : "muted-block"}">
-          <h3 class="settings-heading">Player &amp; TV Power</h3>
-          <div class="form-grid">
-            <div class="field">
-              <label>Video / TV Player</label>
-              <select data-draft-str="video_player">${this._buildOptions(players, d.video_player, "None (use Target Speaker)")}</select>
+          <div class="video-scope-card" style="--scope-color:#F59E0B">
+            <div class="video-scope-head">
+              <span class="video-scope-title">${MONOLINE_ICONS.controls} Shared Player &amp; Timeout</span>
+              <span class="scope-pill">Both Films &amp; TV</span>
             </div>
-            <div class="field">
-              <label>TV Power Entity (Optional)</label>
-              <select data-draft-str="tv_power_entity">${this._buildOptions(tvPowers, d.tv_power_entity, "None (rely on HDMI-CEC)")}</select>
-            </div>
-          </div>
-          <h3 class="settings-heading">Film vs TV Show Modes (Toggle, Switch, Script, or Scene)</h3>
-          <div class="form-grid">
-            <div class="field">
-              <label>Film Mode / Before Film</label>
-              <select data-draft-str="pre_video_action">${this._buildOptions(preActions, d.pre_video_action, "None")}</select>
-            </div>
-            <div class="field">
-              <label>TV Show Mode / Before TV Show</label>
-              <select data-draft-str="pre_tv_action">${this._buildOptions(preActions, d.pre_tv_action, "None")}</select>
-            </div>
-          </div>
-          <h3 class="settings-heading">Pause &amp; Finish Lifecycle</h3>
-          <div class="form-grid">
-            <div class="field">
-              <label>On Pause / Card Removed</label>
-              <select data-draft-str="on_video_pause_action">${this._buildOptions(preActions, d.on_video_pause_action, "None")}</select>
-            </div>
-            <div class="field">
-              <label>On Finish / Auto-Off (Optional)</label>
-              <select data-draft-str="on_video_end_action">${this._buildOptions(preActions, d.on_video_end_action, "None")}</select>
-            </div>
-            <div class="field">
-              <label>Pause Timeout before Auto-Off (min, 0 = never)</label>
-              <input type="number" min="0" max="180" step="1" data-draft-num="video_end_timeout" value="${escapeHtml(d.video_end_timeout)}" />
+            <div class="form-grid">
+              <div class="field">
+                <label>Video / TV Player</label>
+                ${this._renderEntityPicker({
+                  pickerId: "video_player",
+                  items: players,
+                  value: d.video_player,
+                  blankLabel: "None (use Target Speaker)",
+                  draftField: "video_player",
+                })}
+              </div>
+              <div class="field">
+                <label>TV Power Entity (Optional)</label>
+                ${this._renderEntityPicker({
+                  pickerId: "tv_power_entity",
+                  items: tvPowers,
+                  value: d.tv_power_entity,
+                  blankLabel: "None (rely on HDMI-CEC)",
+                  draftField: "tv_power_entity",
+                })}
+              </div>
+              <div class="field">
+                <label>Pause Timeout before Auto-Off (min, 0 = never)</label>
+                <input type="number" min="0" max="180" step="1" data-draft-num="video_end_timeout" value="${escapeHtml(d.video_end_timeout)}" />
+              </div>
             </div>
           </div>
-          <span class="hint">Active <strong>Film Mode</strong> or <strong>TV Show Mode</strong> toggles automatically turn back <strong>OFF</strong> when playback stops or after the pause timeout — and turn back <strong>ON</strong> if you resume before timeout!</span>
-          <h3 class="settings-heading">Plex Library Overrides</h3>
-          <div class="form-grid">
-            <div class="field">
-              <label>Plex Films Library Override</label>
-              <input type="text" data-draft-str="plex_films_library" value="${escapeHtml(d.plex_films_library)}" placeholder="Hub default: ${escapeHtml(hub.plex_films_library || "Films")}" />
+
+          <div class="video-scope-card" style="--scope-color:#EF4444">
+            <div class="video-scope-head">
+              <span class="video-scope-title">${MONOLINE_ICONS.film} Film Mode &amp; Lifecycle</span>
+              <span class="scope-pill">Films Only</span>
             </div>
-            <div class="field">
-              <label>Plex TV Library Override</label>
-              <input type="text" data-draft-str="plex_tv_library" value="${escapeHtml(d.plex_tv_library)}" placeholder="Hub default: ${escapeHtml(hub.plex_tv_library || "TV programmes")}" />
+            <div class="form-grid">
+              <div class="field">
+                <label>Before Film / Film Mode</label>
+                ${this._renderEntityPicker({
+                  pickerId: "pre_video_action",
+                  items: preActions,
+                  value: d.pre_video_action,
+                  blankLabel: "None",
+                  draftField: "pre_video_action",
+                  showVerbPicker: true,
+                  defaultVerb: "on",
+                })}
+              </div>
+              <div class="field">
+                <label>On Film Pause / Card Removed</label>
+                ${this._renderEntityPicker({
+                  pickerId: "on_video_pause_action",
+                  items: preActions,
+                  value: d.on_video_pause_action,
+                  blankLabel: "None",
+                  draftField: "on_video_pause_action",
+                  showVerbPicker: true,
+                  defaultVerb: "on",
+                })}
+              </div>
+              <div class="field">
+                <label>On Film Finish / Auto-Off</label>
+                ${this._renderEntityPicker({
+                  pickerId: "on_video_end_action",
+                  items: preActions,
+                  value: d.on_video_end_action,
+                  blankLabel: "None",
+                  draftField: "on_video_end_action",
+                  showVerbPicker: true,
+                  defaultVerb: "off",
+                })}
+              </div>
+              <div class="field">
+                <label>Plex Films Library Override</label>
+                <input type="text" data-draft-str="plex_films_library" value="${escapeHtml(d.plex_films_library)}" placeholder="Hub default: ${escapeHtml(hub.plex_films_library || "Films")}" />
+              </div>
             </div>
           </div>
+
+          <div class="video-scope-card" style="--scope-color:#8B5CF6">
+            <div class="video-scope-head">
+              <span class="video-scope-title">${MONOLINE_ICONS.tv} TV Show Mode &amp; Lifecycle</span>
+              <span class="scope-pill">TV Shows Only</span>
+            </div>
+            <div class="form-grid">
+              <div class="field">
+                <label>Before TV Show / TV Mode</label>
+                ${this._renderEntityPicker({
+                  pickerId: "pre_tv_action",
+                  items: preActions,
+                  value: d.pre_tv_action,
+                  blankLabel: "None",
+                  draftField: "pre_tv_action",
+                  showVerbPicker: true,
+                  defaultVerb: "on",
+                })}
+              </div>
+              <div class="field">
+                <label>On TV Pause / Card Removed</label>
+                ${this._renderEntityPicker({
+                  pickerId: "on_tv_pause_action",
+                  items: preActions,
+                  value: d.on_tv_pause_action,
+                  blankLabel: "None",
+                  draftField: "on_tv_pause_action",
+                  showVerbPicker: true,
+                  defaultVerb: "on",
+                })}
+              </div>
+              <div class="field">
+                <label>On TV Finish / Auto-Off</label>
+                ${this._renderEntityPicker({
+                  pickerId: "on_tv_end_action",
+                  items: preActions,
+                  value: d.on_tv_end_action,
+                  blankLabel: "None",
+                  draftField: "on_tv_end_action",
+                  showVerbPicker: true,
+                  defaultVerb: "off",
+                })}
+              </div>
+              <div class="field">
+                <label>Plex TV Library Override</label>
+                <input type="text" data-draft-str="plex_tv_library" value="${escapeHtml(d.plex_tv_library)}" placeholder="Hub default: ${escapeHtml(hub.plex_tv_library || "TV programmes")}" />
+              </div>
+            </div>
+          </div>
+
+          <span class="hint">When a <strong>Before Film</strong> or <strong>Before TV Show</strong> toggle is set to <strong>Turn On</strong>, it automatically turns back <strong>OFF</strong> when playback stops or after the pause timeout — and turns back <strong>ON</strong> if you resume before timeout. Choose <strong>Turn On</strong>, <strong>Turn Off</strong>, or <strong>Toggle</strong> explicitly on any switch/helper.</span>
         </div>
       `;
     } else if (this._settingsSubTab === "lighting") {
@@ -2462,7 +2872,14 @@ class RuneCastPanel extends HTMLElement {
       bodyHtml = `
         <div class="field" style="max-width:480px">
           <label>Status Light (Rune Ring, WLED Strip, or Room Lamp)</label>
-          <select data-draft-str="led_light" data-draft-rerender="1">${this._buildOptions(lights, d.led_light, "None (no status light)")}</select>
+          ${this._renderEntityPicker({
+            pickerId: "led_light",
+            items: lights,
+            value: d.led_light,
+            blankLabel: "None (no status light)",
+            draftField: "led_light",
+            rerender: true,
+          })}
         </div>
         ${
           d.led_light
@@ -2648,11 +3065,23 @@ class RuneCastPanel extends HTMLElement {
           <div class="form-grid">
             <div class="field">
               <label>Default Speaker</label>
-              <select name="default_player" required>${this._buildOptions(filteredPlayers, hub.default_player, "Select a media player…")}</select>
+              ${this._renderEntityPicker({
+                pickerId: "hub_default_player",
+                items: filteredPlayers,
+                value: hub.default_player,
+                blankLabel: "Select a media player…",
+                formName: "default_player",
+              })}
             </div>
             <div class="field">
               <label>Default RGB Rune Ring</label>
-              <select name="led_light">${this._buildOptions(lights, hub.led_light, "None")}</select>
+              ${this._renderEntityPicker({
+                pickerId: "hub_led_light",
+                items: lights,
+                value: hub.led_light,
+                blankLabel: "None",
+                formName: "led_light",
+              })}
             </div>
             <div class="field">
               <label>Scan Debounce (seconds)</label>
@@ -2668,11 +3097,23 @@ class RuneCastPanel extends HTMLElement {
             </div>
             <div class="field">
               <label>Apple TV Remote</label>
-              <select name="apple_tv_remote">${this._buildOptions(remotes, hub.apple_tv_remote, "None")}</select>
+              ${this._renderEntityPicker({
+                pickerId: "hub_apple_tv_remote",
+                items: remotes,
+                value: hub.apple_tv_remote,
+                blankLabel: "None",
+                formName: "apple_tv_remote",
+              })}
             </div>
             <div class="field">
               <label>Plex Scan Clients Button</label>
-              <select name="plex_scan_button">${this._buildOptions(buttons, hub.plex_scan_button, "None")}</select>
+              ${this._renderEntityPicker({
+                pickerId: "hub_plex_scan_button",
+                items: buttons,
+                value: hub.plex_scan_button,
+                blankLabel: "None",
+                formName: "plex_scan_button",
+              })}
             </div>
           </div>
           <label class="toggle-row">
@@ -3110,6 +3551,8 @@ class RuneCastPanel extends HTMLElement {
   }
 
   _bindEvents() {
+    this._bindEntityPickers();
+
     // Inline mini media player controls on overview tiles (do not open tile!)
     this.shadowRoot.querySelectorAll("[data-tile-mp-action]").forEach((btn) => {
       btn.addEventListener("click", async (ev) => {
@@ -3247,6 +3690,8 @@ class RuneCastPanel extends HTMLElement {
             pre_tv_action: d.pre_tv_action || null,
             on_video_pause_action: d.on_video_pause_action || null,
             on_video_end_action: d.on_video_end_action || null,
+            on_tv_pause_action: d.on_tv_pause_action || null,
+            on_tv_end_action: d.on_tv_end_action || null,
             video_end_timeout: Number(d.video_end_timeout ?? 10),
             pre_audio_action: d.pre_audio_action || null,
             plex_films_library: d.plex_films_library || null,
