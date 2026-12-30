@@ -28,6 +28,7 @@ routing_mod = importlib.util.module_from_spec(routing_spec)
 sys.modules["runecast_routing_test_pkg.routing"] = routing_mod
 routing_spec.loader.exec_module(routing_mod)
 
+merge_reader_maps = routing_mod.merge_reader_maps
 resolve_effective_volume = routing_mod.resolve_effective_volume
 resolve_reader_route = routing_mod.resolve_reader_route
 
@@ -144,6 +145,22 @@ class TestRuneCastRouting(unittest.TestCase):
         self.assertEqual(resolve_effective_volume(0, 25), 25)
         self.assertEqual(resolve_effective_volume(None, None), 0)
         self.assertEqual(resolve_effective_volume(150, 25), 100)
+
+    def test_merge_reader_maps_entry_overrides_hub(self) -> None:
+        hub_readers = {
+            "dev-a": {"target_player": "media_player.old_a", "default_volume": 20},
+            "dev-b": {"target_player": "media_player.hub_b", "runebound_mode": True},
+        }
+        entry_readers = {
+            "dev-a": {"target_player": "media_player.new_a", "default_volume": 40},
+            "dev-c": {"target_player": "media_player.entry_c"},
+        }
+        merged = merge_reader_maps(hub_readers, entry_readers)
+        self.assertEqual(merged["dev-a"]["target_player"], "media_player.new_a")
+        self.assertEqual(merged["dev-a"]["default_volume"], 40)
+        self.assertEqual(merged["dev-b"]["target_player"], "media_player.hub_b")
+        self.assertEqual(merged["dev-c"]["target_player"], "media_player.entry_c")
+        self.assertEqual(merge_reader_maps(None, None), {})
 
 
 if __name__ == "__main__":

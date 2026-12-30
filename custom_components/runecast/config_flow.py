@@ -16,14 +16,20 @@ from .const import (
     CONF_APPLE_TV_REMOTE,
     CONF_DEBOUNCE_SECONDS,
     CONF_DEFAULT_PLAYER,
+    CONF_ENTRY_TYPE,
+    CONF_HUB_ENTRY_ID,
     CONF_LED_LIGHT,
     CONF_NAME,
     CONF_PLEX_FILMS_LIBRARY,
     CONF_PLEX_SCAN_BUTTON,
     CONF_PLEX_TV_LIBRARY,
+    CONF_READER_AREA,
     CONF_READER_DEVICE,
     CONF_READER_LED,
+    CONF_READER_NAME,
     CONF_READER_PLAYER,
+    CONF_READER_ROLE,
+    CONF_READER_ROLE_LABEL,
     CONF_READER_RUNEBOUND,
     CONF_READER_VOLUME,
     CONF_READERS,
@@ -35,6 +41,8 @@ from .const import (
     DEFAULT_READER_VOLUME,
     DEFAULT_RUNEBOUND_MODE,
     DOMAIN,
+    ENTRY_TYPE_HUB,
+    ENTRY_TYPE_READER,
 )
 from .discovery import DiscoveredRuneDevice
 from .registry import discover_rune_devices
@@ -119,13 +127,17 @@ class RuneCastConfigFlow(ConfigFlow, domain=DOMAIN):
 
     VERSION = 1
 
+    def __init__(self) -> None:
+        self._discovery_info: dict[str, Any] = {}
+
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
         """Handle the initial setup step."""
         if user_input is not None:
             title = user_input.get(CONF_NAME, DEFAULT_NAME).strip() or DEFAULT_NAME
-            return self.async_create_entry(title=title, data=user_input)
+            data = {**user_input, CONF_ENTRY_TYPE: ENTRY_TYPE_HUB}
+            return self.async_create_entry(title=title, data=data)
 
         return self.async_show_form(
             step_id="user",
@@ -136,7 +148,10 @@ class RuneCastConfigFlow(ConfigFlow, domain=DOMAIN):
         self, discovery_info: ZeroconfServiceInfo
     ) -> FlowResult:
         """Handle Zeroconf discovery of a RuneCast ESPHome board."""
-        if self._async_current_entries():
+        if any(
+            e.data.get(CONF_ENTRY_TYPE, ENTRY_TYPE_HUB) == ENTRY_TYPE_HUB
+            for e in self._async_current_entries()
+        ):
             return self.async_abort(reason="already_configured")
         await self.async_set_unique_id("runecast_hub")
         self._abort_if_unique_id_configured()
@@ -144,11 +159,171 @@ class RuneCastConfigFlow(ConfigFlow, domain=DOMAIN):
         self.context["title_placeholders"] = {"name": instance_name}
         return await self.async_step_user()
 
+    async def async_step_integration_discovery(
+        self, discovery_info: dict[str, Any]
+    ) -> FlowResult:
+        """Handle native discovery of an unconfigured RuneCast reader/writer."""
+        device_id = str(discovery_info[CONF_READER_DEVICE])
+        await self.async_set_unique_id(f"reader_{device_id}")
+        self._abort_if_unique_id_configured()
+
+        self._discovery_info = dict(discovery_info)
+        name = str(discovery_info.get(CONF_READER_NAME, device_id))
+        role_label = str(discovery_info.get(CONF_READER_ROLE_LABEL, "RuneBox"))
+        self.context["title_placeholders"] = {"name": f"{name} ({role_label})"}
+        return await self.async_step_integration_discovery_confirm()
+
+    async def async_step_integration_discovery_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Confirm and route a newly discovered RuneCast reader/writer."""
+        info = self._discovery_info
+        device_id = str(info[CONF_READER_DEVICE])
+        name = str(info.get(CONF_READER_NAME, device_id))
+        role = str(info.get(CONF_READER_ROLE, "runebox"))
+        role_label = str(info.get(CONF_READER_ROLE_LABEL, "RuneBox"))
+        area_name = str(info.get(CONF_READER_AREA) or "Unassigned")
+
+        if user_input is not None:
+            entry_data: dict[str, Any] = {
+                CONF_ENTRY_TYPE: ENTRY_TYPE_READER,
+                CONF_HUB_ENTRY_ID: info.get(CONF_HUB_ENTRY_ID),
+                CONF_READER_DEVICE: device_id,
+                CONF_READER_NAME: name,
+                CONF_READER_ROLE: role,
+                CONF_READER_ROLE_LABEL: role_label,
+                CONF_READER_AREA: area_name,
+                CONF_READER_PLAYER: user_input[CONF_READER_PLAYER],
+                CONF_READER_RUNEBOUND: bool(
+                    user_input.get(CONF_READER_RUNEBOUND, DEFAULT_RUNEBOUND_MODE)
+                ),
+                CONF_READER_VOLUME: int(
+                    user_input.get(CONF_READER_VOLUME, DEFAULT_READER_VOLUME) or 0
+                ),
+            }
+            if user_input.get(CONF_READER_LED):
+                entry_data[CONF_READER_LED] = user_input[CONF_READER_LED]
+            return self.async_create_entry(
+                title=f"{name} ({role_label})",
+                data=entry_data,
+            )
+
+        schema = vol.Schema(
+            {
+                vol.Required(
+                    CONF_READER_PLAYER,
+                    default=info.get(CONF_READER_PLAYER, ""),
+                ): selector.EntitySelector(
+                    selector.EntitySelectorConfig(domain="media_player")
+                ),
+                vol.Optional(
+                    CONF_READER_LED,
+                    description={"suggested_value": info.get(CONF_READER_LED) or None},
+                ): selector.EntitySelector(
+                    selector.EntitySelectorConfig(domain="light")
+                ),
+                vol.Required(
+                    CONF_READER_RUNEBOUND,
+                    default=DEFAULT_RUNEBOUND_MODE,
+                ): selector.BooleanSelector(),
+                vol.Required(
+                    CONF_READER_VOLUME,
+                    default=DEFAULT_READER_VOLUME,
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=0,
+                        max=100,
+                        step=5,
+                        mode=selector.NumberSelectorMode.BOX,
+                        unit_of_measurement="%",
+                    )
+                ),
+            }
+        )
+        return self.async_show_form(
+            step_id="integration_discovery_confirm",
+            data_schema=schema,
+            description_placeholders={
+                "device_name": name,
+                "device_role": role_label,
+                "area_name": area_name,
+            },
+        )
+
     @staticmethod
     @callback
     def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
-        """Return the options flow handler."""
+        """Return the options flow handler for a hub or Reader entry."""
+        if config_entry.data.get(CONF_ENTRY_TYPE) == ENTRY_TYPE_READER:
+            return RuneCastReaderOptionsFlow()
         return RuneCastOptionsFlow()
+
+
+class RuneCastReaderOptionsFlow(OptionsFlow):
+    """Handle options for an individual RuneCast reader/writer entry."""
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Delegate to reader_options so options.step.init remains menu-only."""
+        return await self.async_step_reader_options()
+
+    async def async_step_reader_options(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Update routing options for this RuneCast reader/writer."""
+        if user_input is not None:
+            updated: dict[str, Any] = {
+                CONF_READER_PLAYER: user_input[CONF_READER_PLAYER],
+                CONF_READER_RUNEBOUND: bool(
+                    user_input.get(CONF_READER_RUNEBOUND, DEFAULT_RUNEBOUND_MODE)
+                ),
+                CONF_READER_VOLUME: int(
+                    user_input.get(CONF_READER_VOLUME, DEFAULT_READER_VOLUME) or 0
+                ),
+            }
+            if user_input.get(CONF_READER_LED):
+                updated[CONF_READER_LED] = user_input[CONF_READER_LED]
+            return self.async_create_entry(title="", data=updated)
+
+        merged: dict[str, Any] = {**self.config_entry.data, **self.config_entry.options}
+        schema = vol.Schema(
+            {
+                vol.Required(
+                    CONF_READER_PLAYER,
+                    default=merged.get(CONF_READER_PLAYER, ""),
+                ): selector.EntitySelector(
+                    selector.EntitySelectorConfig(domain="media_player")
+                ),
+                vol.Optional(
+                    CONF_READER_LED,
+                    description={"suggested_value": merged.get(CONF_READER_LED)},
+                ): selector.EntitySelector(
+                    selector.EntitySelectorConfig(domain="light")
+                ),
+                vol.Required(
+                    CONF_READER_RUNEBOUND,
+                    default=bool(
+                        merged.get(CONF_READER_RUNEBOUND, DEFAULT_RUNEBOUND_MODE)
+                    ),
+                ): selector.BooleanSelector(),
+                vol.Required(
+                    CONF_READER_VOLUME,
+                    default=int(
+                        merged.get(CONF_READER_VOLUME, DEFAULT_READER_VOLUME) or 0
+                    ),
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=0,
+                        max=100,
+                        step=5,
+                        mode=selector.NumberSelectorMode.BOX,
+                        unit_of_measurement="%",
+                    )
+                ),
+            }
+        )
+        return self.async_show_form(step_id="reader_options", data_schema=schema)
 
 
 class RuneCastOptionsFlow(OptionsFlow):
@@ -186,11 +361,13 @@ class RuneCastOptionsFlow(OptionsFlow):
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
         """Show the options menu for hub defaults and per-reader routing."""
+        from . import get_all_configured_readers
+
         merged = self._merged_config()
         readers = self.config_entry.options.get(CONF_READERS) or {}
         detected = discover_rune_devices(
             self.hass,
-            configured_readers=readers,
+            configured_readers=get_all_configured_readers(self.hass, self.config_entry),
             hub_default_player=merged.get(CONF_DEFAULT_PLAYER),
         )
         menu_options = ["hub_settings"]
@@ -220,11 +397,12 @@ class RuneCastOptionsFlow(OptionsFlow):
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
         """Select an auto-detected RuneCast device to configure."""
+        from . import get_all_configured_readers
+
         merged = self._merged_config()
-        readers = self.config_entry.options.get(CONF_READERS) or {}
         detected = discover_rune_devices(
             self.hass,
-            configured_readers=readers,
+            configured_readers=get_all_configured_readers(self.hass, self.config_entry),
             hub_default_player=merged.get(CONF_DEFAULT_PLAYER),
         )
         if not detected:

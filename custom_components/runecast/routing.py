@@ -135,3 +135,23 @@ def resolve_effective_volume(
     if reader_vol > 0:
         return reader_vol
     return 0
+
+
+def merge_reader_maps(
+    hub_readers: dict[str, Any] | None,
+    entry_readers: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Merge legacy hub-option readers with dedicated Reader ConfigEntries.
+
+    Dedicated Reader entries take precedence over hub-level dictionary entries.
+    """
+    merged: dict[str, Any] = {}
+    if isinstance(hub_readers, dict):
+        for dev_id, cfg in hub_readers.items():
+            if isinstance(cfg, dict):
+                merged[dev_id] = dict(cfg)
+    if isinstance(entry_readers, dict):
+        for dev_id, cfg in entry_readers.items():
+            if isinstance(cfg, dict):
+                merged[dev_id] = dict(cfg)
+    return merged

@@ -6,11 +6,11 @@
   "config_flow": true,
   "dependencies": ["tag"],
   "documentation": "https://github.com/bjscuba135/runecast",
-  "integration_type": "service",
+  "integration_type": "hub",
   "iot_class": "local_push",
   "issue_tracker": "https://github.com/bjscuba135/runecast/issues",
   "requirements": [],
-  "version": "0.1.0-beta.6",
+  "version": "0.1.0-beta.7",
   "zeroconf": [
     {
       "type": "_esphomelib._tcp.local.",

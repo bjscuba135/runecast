@@ -12,10 +12,15 @@ from typing import Any
 
 import voluptuous as vol
 
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, SOURCE_INTEGRATION_DISCOVERY
 from homeassistant.const import EVENT_STATE_CHANGED, Platform
 from homeassistant.core import Event, HomeAssistant, ServiceCall, callback
-from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import (
+    device_registry as dr,
+    discovery_flow,
+    entity_registry as er,
+)
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_call_later
 
 from .const import (
@@ -33,21 +38,44 @@ from .const import (
     CONF_APPLE_TV_REMOTE,
     CONF_DEBOUNCE_SECONDS,
     CONF_DEFAULT_PLAYER,
+    CONF_ENTRY_TYPE,
+    CONF_HUB_ENTRY_ID,
     CONF_LED_LIGHT,
     CONF_PLEX_FILMS_LIBRARY,
     CONF_PLEX_SCAN_BUTTON,
     CONF_PLEX_TV_LIBRARY,
+    CONF_READER_AREA,
+    CONF_READER_DEVICE,
+    CONF_READER_LED,
+    CONF_READER_NAME,
+    CONF_READER_PLAYER,
+    CONF_READER_ROLE,
+    CONF_READER_ROLE_LABEL,
+    CONF_READER_RUNEBOUND,
+    CONF_READER_VOLUME,
+    CONF_READERS,
     CONF_RUNEBOUND_MODE,
     DEFAULT_DEBOUNCE_SECONDS,
     DEFAULT_PLEX_FILMS_LIBRARY,
     DEFAULT_PLEX_TV_LIBRARY,
+    DEFAULT_READER_VOLUME,
     DEFAULT_RUNEBOUND_MODE,
     DOMAIN,
+    ENTRY_TYPE_HUB,
+    ENTRY_TYPE_READER,
     SERVICE_PLAY_SHARD,
     SERVICE_WRITE_SHARD,
+    SIGNAL_READERS_CHANGED,
+    SIGNAL_SHARD_SCANNED,
 )
 from .ndef import ShardPayload, category_rgb, encode_shard_payload, parse_shard_payload
-from .routing import ReaderRoute, resolve_effective_volume, resolve_reader_route
+from .registry import discover_rune_devices
+from .routing import (
+    ReaderRoute,
+    merge_reader_maps,
+    resolve_effective_volume,
+    resolve_reader_route,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -58,6 +86,23 @@ _PLEX_APPLE_TV_RE = re.compile(r"^media_player\.plex_.*apple_tv.*$", re.IGNORECA
 
 def _entry_config(entry: ConfigEntry) -> dict[str, Any]:
     return {**entry.data, **entry.options}
+
+
+def _domain_store(hass: HomeAssistant) -> dict[str, dict[str, Any]]:
+    store = hass.data.setdefault(DOMAIN, {})
+    store.setdefault("runtimes", {})
+    store.setdefault("readers", {})
+    return store
+
+
+def get_all_configured_readers(
+    hass: HomeAssistant,
+    hub_entry: ConfigEntry | None = None,
+) -> dict[str, Any]:
+    """Return merged reader routing dicts from hub options and Reader entries."""
+    store = _domain_store(hass)
+    hub_readers = hub_entry.options.get(CONF_READERS) if hub_entry is not None else None
+    return merge_reader_maps(hub_readers, store["readers"])
 
 
 class RuneCastRuntime:
@@ -76,6 +121,43 @@ class RuneCastRuntime:
     def config(self) -> dict[str, Any]:
         return _entry_config(self.entry)
 
+    @property
+    def effective_config(self) -> dict[str, Any]:
+        return {
+            **self.config,
+            CONF_READERS: get_all_configured_readers(self.hass, self.entry),
+        }
+
+    def _trigger_reader_discoveries(self) -> None:
+        configured = get_all_configured_readers(self.hass, self.entry)
+        detected = discover_rune_devices(
+            self.hass,
+            configured_readers=configured,
+            hub_default_player=self.config.get(CONF_DEFAULT_PLAYER),
+        )
+        for dev in detected:
+            if dev.is_configured:
+                continue
+            discovery_flow.async_create_flow(
+                self.hass,
+                DOMAIN,
+                context={"source": SOURCE_INTEGRATION_DISCOVERY},
+                data={
+                    CONF_HUB_ENTRY_ID: self.entry.entry_id,
+                    CONF_READER_DEVICE: dev.device_id,
+                    CONF_READER_NAME: dev.name,
+                    CONF_READER_ROLE: dev.role,
+                    CONF_READER_ROLE_LABEL: dev.role_label,
+                    CONF_READER_AREA: dev.area_name or "Unassigned",
+                    CONF_READER_PLAYER: dev.suggested_player or "",
+                    CONF_READER_LED: dev.detected_led or "",
+                },
+            )
+
+    @callback
+    def _handle_registry_updated(self, _event: Event) -> None:
+        self._trigger_reader_discoveries()
+
     async def async_start(self) -> None:
         self._unsubs.append(
             self.hass.bus.async_listen(EVENT_TAG_SCANNED, self._handle_tag_scanned)
@@ -83,6 +165,17 @@ class RuneCastRuntime:
         self._unsubs.append(
             self.hass.bus.async_listen(EVENT_STATE_CHANGED, self._handle_state_changed)
         )
+        self._unsubs.append(
+            self.hass.bus.async_listen(
+                er.EVENT_ENTITY_REGISTRY_UPDATED, self._handle_registry_updated
+            )
+        )
+        self._unsubs.append(
+            self.hass.bus.async_listen(
+                dr.EVENT_DEVICE_REGISTRY_UPDATED, self._handle_registry_updated
+            )
+        )
+        self._trigger_reader_discoveries()
 
     async def async_stop(self) -> None:
         for unsub in self._unsubs:
@@ -174,7 +267,7 @@ class RuneCastRuntime:
                     sibling_volume = None
 
         return resolve_reader_route(
-            self.config,
+            self.effective_config,
             device_id,
             sibling_speaker=sibling_speaker,
             sibling_led=sibling_led,
@@ -240,6 +333,19 @@ class RuneCastRuntime:
 
         route = self._resolve_device_route(device_id)
         await self.async_execute_shard(shard, route=route)
+        if device_id:
+            async_dispatcher_send(
+                self.hass,
+                f"{SIGNAL_SHARD_SCANNED}_{device_id}",
+                {
+                    "type": shard.type,
+                    "media": shard.media,
+                    "payload": f"{shard.type}: {shard.media}",
+                    "target_player": route.target_player,
+                    "volume": shard.volume or route.default_volume,
+                    "sleep_minutes": shard.sleep_minutes,
+                },
+            )
 
     async def _handle_state_changed(self, event: Event) -> None:
         entity_id: str = event.data.get("entity_id", "")
@@ -473,11 +579,34 @@ class RuneCastRuntime:
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Set up RuneCast from a config entry."""
-    hass.data.setdefault(DOMAIN, {})
+    """Set up a RuneCast hub or individual Reader config entry."""
+    store = _domain_store(hass)
+    entry_type = entry.data.get(CONF_ENTRY_TYPE, ENTRY_TYPE_HUB)
+
+    if entry_type == ENTRY_TYPE_READER:
+        merged = _entry_config(entry)
+        device_id = str(merged[CONF_READER_DEVICE])
+        reader_cfg: dict[str, Any] = {
+            CONF_READER_PLAYER: merged.get(CONF_READER_PLAYER),
+            CONF_READER_RUNEBOUND: bool(
+                merged.get(CONF_READER_RUNEBOUND, DEFAULT_RUNEBOUND_MODE)
+            ),
+            CONF_READER_VOLUME: int(
+                merged.get(CONF_READER_VOLUME, DEFAULT_READER_VOLUME) or 0
+            ),
+        }
+        if merged.get(CONF_READER_LED):
+            reader_cfg[CONF_READER_LED] = merged.get(CONF_READER_LED)
+        store["readers"][device_id] = reader_cfg
+
+        entry.async_on_unload(entry.add_update_listener(_async_reload_entry))
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+        async_dispatcher_send(hass, SIGNAL_READERS_CHANGED)
+        return True
+
     runtime = RuneCastRuntime(hass, entry)
     await runtime.async_start()
-    hass.data[DOMAIN][entry.entry_id] = runtime
+    store["runtimes"][entry.entry_id] = runtime
 
     async def _handle_play_shard(call: ServiceCall) -> None:
         shard = parse_shard_payload(call.data.get(ATTR_PAYLOAD))
@@ -576,14 +705,22 @@ async def _async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Unload a RuneCast config entry."""
+    """Unload a RuneCast hub or Reader config entry."""
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-    runtime: RuneCastRuntime | None = hass.data.get(DOMAIN, {}).pop(
-        entry.entry_id, None
-    )
+    store = _domain_store(hass)
+    entry_type = entry.data.get(CONF_ENTRY_TYPE, ENTRY_TYPE_HUB)
+
+    if entry_type == ENTRY_TYPE_READER:
+        device_id = entry.data.get(CONF_READER_DEVICE)
+        if device_id:
+            store["readers"].pop(str(device_id), None)
+        async_dispatcher_send(hass, SIGNAL_READERS_CHANGED)
+        return unload_ok
+
+    runtime: RuneCastRuntime | None = store["runtimes"].pop(entry.entry_id, None)
     if runtime is not None:
         await runtime.async_stop()
-    if not hass.data.get(DOMAIN):
+    if not store["runtimes"]:
         hass.services.async_remove(DOMAIN, SERVICE_PLAY_SHARD)
         hass.services.async_remove(DOMAIN, SERVICE_WRITE_SHARD)
     return unload_ok
