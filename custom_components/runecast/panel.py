@@ -48,6 +48,7 @@ from .const import (
     PANEL_VERSION,
 )
 from .discovery import group_discovered_devices
+from .ndef import parse_shard_payload
 from .registry import discover_rune_devices
 
 
@@ -84,22 +85,35 @@ def _read_last_shard_for_device(
     hass: HomeAssistant,
     device_id: str,
     reader_entry: ConfigEntry | None,
-) -> str | None:
+) -> tuple[str | None, str | None]:
     ent_reg = er.async_get(hass)
     if reader_entry is not None:
+        last_ent_id = ent_reg.async_get_entity_id(
+            "sensor", DOMAIN, f"{reader_entry.entry_id}_last_shard"
+        )
+        if last_ent_id and (st := hass.states.get(last_ent_id)):
+            if st.state not in {"unknown", "unavailable", ""}:
+                stype = st.attributes.get("type")
+                if not stype and (parsed := parse_shard_payload(st.state)):
+                    stype = parsed.type
+                return st.state, str(stype) if stype else None
         for ent in er.async_entries_for_config_entry(ent_reg, reader_entry.entry_id):
             if ent.entity_id.startswith("sensor.") and ent.entity_id.endswith(
                 "_last_runeshard"
             ):
                 st = hass.states.get(ent.entity_id)
                 if st and st.state not in {"unknown", "unavailable", ""}:
-                    return st.state
+                    stype = st.attributes.get("type")
+                    if not stype and (parsed := parse_shard_payload(st.state)):
+                        stype = parsed.type
+                    return st.state, str(stype) if stype else None
     for ent in er.async_entries_for_device(ent_reg, device_id):
         if ent.entity_id.startswith("sensor.") and ent.entity_id.endswith("_card_ndef"):
             st = hass.states.get(ent.entity_id)
             if st and st.state not in {"unknown", "unavailable", ""}:
-                return st.state
-    return None
+                parsed = parse_shard_payload(st.state)
+                return st.state, parsed.type if parsed else None
+    return None, None
 
 
 def _list_entities_for_domain(hass: HomeAssistant, domain: str) -> list[dict[str, str]]:
@@ -142,6 +156,9 @@ async def ws_runecast_overview(
         if not isinstance(cfg, dict):
             cfg = {}
         reader_entry = reader_entries.get(dev.device_id)
+        last_shard, last_shard_type = _read_last_shard_for_device(
+            hass, dev.device_id, reader_entry
+        )
         has_runebound = CONF_READER_RUNEBOUND in cfg and cfg[CONF_READER_RUNEBOUND] is not None
         return {
             "device_id": dev.device_id,
@@ -167,7 +184,8 @@ async def ws_runecast_overview(
             "default_volume": int(
                 cfg.get(CONF_READER_VOLUME, DEFAULT_READER_VOLUME) or 0
             ),
-            "last_shard": _read_last_shard_for_device(hass, dev.device_id, reader_entry),
+            "last_shard": last_shard,
+            "last_shard_type": last_shard_type,
         }
 
     other_devices: list[dict[str, Any]] = []
@@ -181,6 +199,9 @@ async def ws_runecast_overview(
         ) or (
             reader_entry.data.get(CONF_READER_NAME) if reader_entry else None
         ) or dev_id
+        last_shard, last_shard_type = _read_last_shard_for_device(
+            hass, dev_id, reader_entry
+        )
         other_devices.append(
             {
                 "device_id": dev_id,
@@ -210,7 +231,8 @@ async def ws_runecast_overview(
                 "default_volume": int(
                     cfg.get(CONF_READER_VOLUME, DEFAULT_READER_VOLUME) or 0
                 ),
-                "last_shard": _read_last_shard_for_device(hass, dev_id, reader_entry),
+                "last_shard": last_shard,
+                "last_shard_type": last_shard_type,
             }
         )
 

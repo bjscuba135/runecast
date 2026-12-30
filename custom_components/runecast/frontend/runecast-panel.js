@@ -1,14 +1,48 @@
 /**
  * RuneCast custom Home Assistant sidebar panel.
- * Zero-dependency ES module using Home Assistant theme variables.
+ * Obsidian & amber-gold arcane-tech command console using the official
+ * RuneCast angular Raido R-in-crystal brand mark.
  */
 
-const RUNE_LOGO_SVG = `
-<svg viewBox="0 0 64 64" width="34" height="34" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-  <polygon points="32,4 54,18 54,46 32,60 10,46 10,18" stroke="#F59E0B" stroke-width="4" fill="rgba(245,158,11,0.12)" stroke-linejoin="round"/>
-  <path d="M24 44V20H34C38.5 20 41 22.5 41 26.5C41 30.2 38.7 32.5 34.8 32.8L41.5 44M24 32.8H34" stroke="#F59E0B" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
+// Official RuneCast vector paths (from docs/assets/rune_mark_transparent.svg)
+const RUNE_HEX_D =
+  "M 58.00 69.00 L 58.00 187.00 L 128.00 234.00 L 198.00 187.00 L 198.00 69.00 L 128.00 22.00 Z M 184.00 76.46 L 184.00 179.54 L 128.00 217.14 L 72.00 179.54 L 72.00 76.46 L 128.00 38.86 Z";
+const RUNE_R_D =
+  "M 97.50 182.00 L 97.50 188.00 L 112.50 188.00 L 112.50 146.37 L 150.94 181.53 L 156.47 186.60 L 166.60 175.53 L 122.34 135.04 L 171.58 108.00 L 112.50 75.56 L 112.50 74.00 L 112.50 68.00 L 97.50 68.00 L 97.50 78.08 L 97.50 84.44 L 97.50 131.56 L 97.50 137.92 Z M 112.50 92.67 L 140.42 108.00 L 112.50 123.33 Z";
+
+const RUNE_MARK_SVG = (size = 38) => `
+<svg viewBox="0 0 256 256" width="${size}" height="${size}" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <path fill="#F59E0B" fill-rule="evenodd" d="${RUNE_HEX_D}"/>
+  <path fill="#FBBF24" fill-rule="evenodd" d="${RUNE_R_D}"/>
 </svg>
 `;
+
+const ROLE_ICONS = {
+  hub: `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><polygon points="12,2 20,7 20,17 12,22 4,17 4,7"/><circle cx="12" cy="12" r="3"/></svg>`,
+  runebox: `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2.5"/><path d="M8 9h8"/><path d="M10 14h4"/></svg>`,
+  runetap: `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 16l3-8h10l3 8H4z"/><path d="M3 19h18"/><path d="M12 10v3"/></svg>`,
+  runeforge: `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19h14"/><path d="M7 19l1.5-5h7L17 19"/><polygon points="12,3 16,7 12,11 8,7"/></svg>`,
+  other: `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M9 10a4 4 0 0 1 6 0"/><path d="M10.5 13a2 2 0 0 1 3 0"/></svg>`,
+};
+
+// Official RuneCast category accent palette
+const CATEGORY_META = {
+  album: { color: "#F59E0B", label: "Music · Album" },
+  playlist: { color: "#F59E0B", label: "Music · Playlist" },
+  playlist_shuffle: { color: "#F59E0B", label: "Music · Shuffle" },
+  artist: { color: "#F59E0B", label: "Music · Artist" },
+  track: { color: "#F59E0B", label: "Music · Track" },
+  radio: { color: "#F59E0B", label: "Music · Radio" },
+  folder: { color: "#F59E0B", label: "Music · Folder" },
+  uri: { color: "#F59E0B", label: "Music · URI" },
+  audiobook: { color: "#10B981", label: "Audiobook" },
+  podcast: { color: "#10B981", label: "Podcast" },
+  plex_film: { color: "#EF4444", label: "Plex · Film" },
+  plex_show: { color: "#8B5CF6", label: "Plex · Next Ep" },
+  plex_shuffle: { color: "#8B5CF6", label: "Plex · Random Ep" },
+  cmd: { color: "#38BDF8", label: "Control" },
+  scene: { color: "#EC4899", label: "Smart Scene" },
+};
 
 function escapeHtml(value) {
   return String(value ?? "")
@@ -17,6 +51,52 @@ function escapeHtml(value) {
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#39;");
+}
+
+function inferShardType(lastShard, explicitType) {
+  if (explicitType && CATEGORY_META[explicitType]) return explicitType;
+  if (!lastShard) return null;
+  const text = String(lastShard).trim();
+  if (text.startsWith("{")) {
+    try {
+      const obj = JSON.parse(text);
+      const t = String(obj.t || obj.type || "").toLowerCase();
+      if (CATEGORY_META[t]) return t;
+    } catch {
+      return null;
+    }
+  }
+  const idx = text.indexOf(":");
+  if (idx > 0) {
+    const head = text.slice(0, idx).trim().toLowerCase();
+    if (CATEGORY_META[head]) return head;
+  }
+  return null;
+}
+
+let _ringSeq = 0;
+
+function ledRingSvg(color, active) {
+  const fid = `rg${++_ringSeq}`;
+  const glow = active
+    ? `<defs><filter id="${fid}"><feGaussianBlur stdDeviation="2.1" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>`
+    : "";
+  const outer = [0, 60, 120, 180, 240, 300]
+    .map((deg) => {
+      const rad = (deg * Math.PI) / 180;
+      const cx = (22 + Math.cos(rad) * 12).toFixed(2);
+      const cy = (22 + Math.sin(rad) * 12).toFixed(2);
+      return `<circle cx="${cx}" cy="${cy}" r="3.1" fill="${active ? color : "#2b3342"}" ${active ? `filter="url(#${fid})"` : ""} />`;
+    })
+    .join("");
+  return `
+    <svg class="led-ring ${active ? "is-active" : "is-idle"}" viewBox="0 0 44 44" width="42" height="42" aria-hidden="true">
+      ${glow}
+      <circle cx="22" cy="22" r="19" fill="#0d121c" stroke="${active ? color : "rgba(255,255,255,0.12)"}" stroke-opacity="${active ? "0.45" : "1"}" stroke-width="1.5"/>
+      ${outer}
+      <circle cx="22" cy="22" r="3.4" class="center-led" fill="${active ? color : "#7c5514"}"/>
+    </svg>
+  `;
 }
 
 class RuneCastPanel extends HTMLElement {
@@ -28,7 +108,6 @@ class RuneCastPanel extends HTMLElement {
     this._data = null;
     this._loading = false;
     this._error = "";
-    this._toast = "";
     this._toastTimer = null;
     this._renderedOnce = false;
   }
@@ -48,17 +127,17 @@ class RuneCastPanel extends HTMLElement {
     if (btn) btn.style.display = this._narrow ? "inline-flex" : "none";
   }
 
-  _showToast(msg) {
-    this._toast = msg;
+  _showToast(msg, isError = false) {
     const el = this.shadowRoot?.querySelector(".toast");
     if (el) {
       el.textContent = msg;
+      el.classList.toggle("error", isError);
       el.classList.add("show");
     }
     if (this._toastTimer) clearTimeout(this._toastTimer);
     this._toastTimer = setTimeout(() => {
       if (el) el.classList.remove("show");
-    }, 3200);
+    }, 3400);
   }
 
   async _loadOverview() {
@@ -82,42 +161,92 @@ class RuneCastPanel extends HTMLElement {
         :host {
           display: block;
           min-height: 100vh;
-          background: var(--primary-background-color, #111827);
-          color: var(--primary-text-color, #f3f4f6);
-          font-family: var(--paper-font-body1_-_font-family, Roboto, system-ui, sans-serif);
+          --rc-bg: #0b0e14;
+          --rc-surface: #131822;
+          --rc-surface-2: #19202e;
+          --rc-inset: #0d121b;
+          --rc-border: rgba(245, 158, 11, 0.16);
+          --rc-border-subtle: rgba(255, 255, 255, 0.08);
+          --rc-text: #f3f4f6;
+          --rc-muted: #94a3b8;
+          --rc-amber: #f59e0b;
+          --rc-amber-hi: #fbbf24;
+          --rc-copper: #fb923c;
+          --rc-cyan: #38bdf8;
+          --rc-emerald: #10b981;
+          background:
+            radial-gradient(ellipse 70% 42% at 50% -10%, rgba(245, 158, 11, 0.16), transparent 65%),
+            radial-gradient(circle at 92% 18%, rgba(251, 146, 60, 0.08), transparent 36%),
+            radial-gradient(circle at 8% 80%, rgba(56, 189, 248, 0.06), transparent 40%),
+            var(--rc-bg);
+          color: var(--rc-text);
+          font-family: var(--paper-font-body1_-_font-family, Inter, Roboto, system-ui, sans-serif);
         }
-        .header {
+        .hex-backdrop {
+          min-height: 100vh;
+          background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='98' viewBox='0 0 56 98'%3E%3Cpath fill='none' stroke='%23f59e0b' stroke-opacity='0.045' stroke-width='1' d='M28 66L0 50L0 16L28 0L56 16L56 50L28 66L28 100'/%3E%3C/svg%3E");
+        }
+        .hero {
           position: sticky;
           top: 0;
-          z-index: 10;
+          z-index: 20;
+          backdrop-filter: blur(14px);
+          background: rgba(11, 14, 20, 0.86);
+          border-bottom: 1px solid var(--rc-border);
+        }
+        .hero-inner {
+          max-width: 1220px;
+          margin: 0 auto;
+          padding: 16px 24px;
           display: flex;
           align-items: center;
           justify-content: space-between;
-          gap: 12px;
+          gap: 14px;
           flex-wrap: wrap;
-          padding: 14px 24px;
-          background: var(--card-background-color, #1f2937);
-          border-bottom: 1px solid var(--divider-color, rgba(255,255,255,0.1));
         }
         .brand {
           display: flex;
           align-items: center;
-          gap: 12px;
+          gap: 14px;
         }
-        .brand h1 {
+        .medallion {
+          width: 48px;
+          height: 48px;
+          border-radius: 14px;
+          background: linear-gradient(145deg, #1d2432, #0f141d);
+          border: 1px solid rgba(245, 158, 11, 0.45);
+          box-shadow: 0 0 22px rgba(245, 158, 11, 0.18), inset 0 1px 0 rgba(255,255,255,0.06);
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          flex-shrink: 0;
+        }
+        .brand-text h1 {
           margin: 0;
-          font-size: 20px;
-          font-weight: 700;
-          letter-spacing: -0.02em;
+          font-size: 21px;
+          font-weight: 800;
+          letter-spacing: 0.12em;
+          text-transform: uppercase;
+          background: linear-gradient(90deg, #fff7ed, #fbbf24 55%, #f59e0b);
+          -webkit-background-clip: text;
+          -webkit-text-fill-color: transparent;
+          background-clip: text;
+        }
+        .brand-sub {
+          margin: 2px 0 0;
+          font-size: 12px;
+          color: var(--rc-muted);
+          letter-spacing: 0.03em;
         }
         .version-pill {
           font-size: 11px;
-          font-weight: 600;
-          padding: 3px 8px;
+          font-weight: 700;
+          padding: 3px 10px;
           border-radius: 999px;
-          background: rgba(245, 158, 11, 0.16);
-          color: #F59E0B;
+          background: rgba(245, 158, 11, 0.12);
+          color: var(--rc-amber-hi);
           border: 1px solid rgba(245, 158, 11, 0.35);
+          letter-spacing: 0.02em;
         }
         .actions {
           display: flex;
@@ -128,152 +257,285 @@ class RuneCastPanel extends HTMLElement {
         .btn {
           display: inline-flex;
           align-items: center;
-          gap: 6px;
+          gap: 7px;
           border-radius: 10px;
-          border: 1px solid var(--divider-color, rgba(255,255,255,0.14));
-          background: var(--secondary-background-color, rgba(255,255,255,0.06));
-          color: var(--primary-text-color, #f3f4f6);
-          padding: 8px 14px;
+          border: 1px solid var(--rc-border-subtle);
+          background: rgba(255, 255, 255, 0.04);
+          color: var(--rc-text);
+          padding: 9px 14px;
           font-size: 13px;
           font-weight: 600;
           cursor: pointer;
           text-decoration: none;
-          transition: opacity 0.15s ease, transform 0.1s ease;
+          transition: border-color 0.15s ease, background 0.15s ease, transform 0.1s ease, box-shadow 0.15s ease;
         }
-        .btn:hover { opacity: 0.9; }
+        .btn:hover {
+          background: rgba(245, 158, 11, 0.1);
+          border-color: rgba(245, 158, 11, 0.4);
+        }
         .btn:active { transform: scale(0.98); }
         .btn-primary {
-          background: #F59E0B;
-          border-color: #D97706;
-          color: #111827;
+          background: linear-gradient(135deg, #fbbf24 0%, #f59e0b 55%, #d97706 100%);
+          border-color: #fbbf24;
+          color: #0b0e14;
+          font-weight: 700;
+          box-shadow: 0 4px 18px rgba(245, 158, 11, 0.28);
         }
-        .menu-btn {
-          display: none;
-          padding: 6px 10px;
+        .btn-primary:hover {
+          background: linear-gradient(135deg, #fde68a 0%, #fbbf24 55%, #f59e0b 100%);
+          box-shadow: 0 6px 24px rgba(245, 158, 11, 0.4);
         }
+        .menu-btn { display: none; padding: 7px 11px; }
         .content {
-          max-width: 1180px;
+          max-width: 1220px;
           margin: 0 auto;
-          padding: 24px;
+          padding: 24px 24px 64px;
           display: flex;
           flex-direction: column;
-          gap: 28px;
+          gap: 30px;
+        }
+        .stats-strip {
+          display: grid;
+          grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+          gap: 14px;
+        }
+        .stat-card {
+          background: linear-gradient(160deg, rgba(25, 32, 46, 0.92), rgba(16, 21, 30, 0.92));
+          border: 1px solid var(--rc-border-subtle);
+          border-top: 2px solid var(--accent, var(--rc-amber));
+          border-radius: 14px;
+          padding: 14px 18px;
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 12px;
+        }
+        .stat-label {
+          font-size: 11px;
+          font-weight: 700;
+          text-transform: uppercase;
+          letter-spacing: 0.08em;
+          color: var(--rc-muted);
+        }
+        .stat-val {
+          margin-top: 4px;
+          font-size: 26px;
+          font-weight: 800;
+          line-height: 1;
+          color: var(--rc-text);
+        }
+        .stat-val.compact {
+          font-size: 13px;
+          line-height: 1.3;
+          font-weight: 600;
+          color: var(--rc-amber-hi);
+          word-break: break-word;
+        }
+        .stat-icon {
+          width: 38px;
+          height: 38px;
+          border-radius: 10px;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          background: rgba(255,255,255,0.04);
+          color: var(--accent, var(--rc-amber));
+          flex-shrink: 0;
         }
         .section-header {
           display: flex;
           align-items: center;
           justify-content: space-between;
-          gap: 10px;
-          margin-bottom: 12px;
+          gap: 12px;
+          margin-bottom: 14px;
+          padding-bottom: 8px;
+          border-bottom: 1px solid var(--rc-border-subtle);
         }
         .section-title {
           display: flex;
           align-items: center;
           gap: 10px;
           margin: 0;
-          font-size: 17px;
-          font-weight: 700;
+          font-size: 15px;
+          font-weight: 800;
+          letter-spacing: 0.08em;
+          text-transform: uppercase;
+          color: var(--rc-text);
+        }
+        .section-icon {
+          color: var(--accent, var(--rc-amber));
+          display: inline-flex;
         }
         .count-badge {
-          font-size: 12px;
-          font-weight: 700;
+          font-size: 11px;
+          font-weight: 800;
           padding: 2px 9px;
           border-radius: 999px;
-          background: rgba(245,158,11,0.15);
-          color: #F59E0B;
+          background: rgba(245, 158, 11, 0.14);
+          color: var(--accent, var(--rc-amber-hi));
+          border: 1px solid rgba(255,255,255,0.08);
         }
         .grid {
           display: grid;
-          grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
-          gap: 16px;
+          grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+          gap: 18px;
         }
         .card {
-          background: var(--card-background-color, #1f2937);
-          border: 1px solid var(--divider-color, rgba(255,255,255,0.1));
-          border-radius: 14px;
-          padding: 18px;
+          position: relative;
+          background: linear-gradient(170deg, rgba(22, 28, 40, 0.96), rgba(14, 18, 27, 0.96));
+          border: 1px solid var(--rc-border-subtle);
+          border-radius: 16px;
+          padding: 20px;
           display: flex;
           flex-direction: column;
-          gap: 12px;
+          gap: 14px;
+          box-shadow: 0 12px 28px rgba(0, 0, 0, 0.28);
+          transition: border-color 0.2s ease, transform 0.2s ease;
+          overflow: hidden;
+        }
+        .card::before {
+          content: "";
+          position: absolute;
+          top: 0;
+          left: 0;
+          right: 0;
+          height: 2px;
+          background: linear-gradient(90deg, transparent, var(--accent, var(--rc-amber)), transparent);
+          opacity: 0.7;
+        }
+        .card:hover {
+          border-color: rgba(245, 158, 11, 0.34);
+          transform: translateY(-1px);
         }
         .card-top {
           display: flex;
-          align-items: flex-start;
+          align-items: center;
           justify-content: space-between;
-          gap: 8px;
+          gap: 12px;
+        }
+        .card-id {
+          display: flex;
+          align-items: center;
+          gap: 12px;
+          min-width: 0;
         }
         .card-title {
           margin: 0;
           font-size: 16px;
           font-weight: 700;
+          letter-spacing: -0.01em;
+          word-break: break-word;
         }
         .card-sub {
-          margin: 2px 0 0;
+          margin: 3px 0 0;
           font-size: 12px;
-          color: var(--secondary-text-color, #9ca3af);
+          color: var(--rc-muted);
+        }
+        .led-ring.is-idle .center-led {
+          animation: runePulse 3.2s ease-in-out infinite;
+        }
+        @keyframes runePulse {
+          0%, 100% { opacity: 0.4; }
+          50% { opacity: 1; }
         }
         .chip {
           font-size: 11px;
           font-weight: 700;
-          padding: 3px 9px;
+          padding: 4px 10px;
           border-radius: 999px;
           white-space: nowrap;
+          letter-spacing: 0.02em;
         }
         .chip-ok {
-          background: rgba(16, 185, 129, 0.16);
-          color: #10B981;
+          background: rgba(16, 185, 129, 0.14);
+          color: #34d399;
+          border: 1px solid rgba(16, 185, 129, 0.32);
         }
         .chip-pending {
-          background: rgba(56, 189, 248, 0.16);
-          color: #38BDF8;
+          background: rgba(56, 189, 248, 0.14);
+          color: #7dd3fc;
+          border: 1px solid rgba(56, 189, 248, 0.32);
         }
-        .chip-forge {
-          background: rgba(245, 158, 11, 0.16);
-          color: #F59E0B;
+        .last-shard {
+          display: flex;
+          align-items: center;
+          gap: 10px;
+          font-size: 12px;
+          padding: 9px 12px;
+          border-radius: 10px;
+          background: var(--rc-inset);
+          border: 1px solid rgba(255,255,255,0.06);
+          border-left: 3px solid var(--shard-color, var(--rc-amber));
+          word-break: break-word;
+        }
+        .last-shard-cat {
+          font-size: 10px;
+          font-weight: 800;
+          text-transform: uppercase;
+          letter-spacing: 0.06em;
+          color: var(--shard-color, var(--rc-amber-hi));
+          white-space: nowrap;
         }
         .kv-grid {
           display: grid;
-          grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+          grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
           gap: 12px;
         }
         .kv {
-          padding: 10px 12px;
-          border-radius: 10px;
-          background: var(--secondary-background-color, rgba(255,255,255,0.04));
+          padding: 12px 14px;
+          border-radius: 12px;
+          background: var(--rc-inset);
+          border: 1px solid rgba(255, 255, 255, 0.06);
         }
         .kv-label {
-          font-size: 11px;
+          font-size: 10px;
+          font-weight: 700;
           text-transform: uppercase;
-          letter-spacing: 0.04em;
-          color: var(--secondary-text-color, #9ca3af);
+          letter-spacing: 0.07em;
+          color: var(--rc-muted);
         }
         .kv-val {
-          margin-top: 3px;
+          margin-top: 4px;
           font-size: 13px;
           font-weight: 600;
+          color: var(--rc-text);
           word-break: break-word;
         }
         .field {
           display: flex;
           flex-direction: column;
-          gap: 4px;
+          gap: 5px;
         }
         .field label {
-          font-size: 12px;
-          font-weight: 600;
-          color: var(--secondary-text-color, #9ca3af);
+          font-size: 11px;
+          font-weight: 700;
+          text-transform: uppercase;
+          letter-spacing: 0.05em;
+          color: var(--rc-muted);
         }
         .field select,
         .field input[type="text"],
         .field input[type="number"] {
           width: 100%;
           box-sizing: border-box;
-          padding: 8px 10px;
-          border-radius: 8px;
-          border: 1px solid var(--divider-color, rgba(255,255,255,0.16));
-          background: var(--primary-background-color, #111827);
-          color: var(--primary-text-color, #f3f4f6);
+          padding: 9px 11px;
+          border-radius: 9px;
+          border: 1px solid rgba(255, 255, 255, 0.12);
+          background: var(--rc-inset);
+          color: var(--rc-text);
           font-size: 13px;
+          outline: none;
+          transition: border-color 0.15s ease, box-shadow 0.15s ease;
+        }
+        .field select:focus,
+        .field input[type="text"]:focus,
+        .field input[type="number"]:focus {
+          border-color: var(--rc-amber);
+          box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.18);
+        }
+        .field input:disabled {
+          opacity: 0.45;
+          cursor: not-allowed;
         }
         .row {
           display: grid;
@@ -281,85 +543,221 @@ class RuneCastPanel extends HTMLElement {
           gap: 10px;
           align-items: end;
         }
-        .check-row {
-          display: flex;
-          align-items: center;
-          gap: 8px;
-          font-size: 13px;
-          cursor: pointer;
-        }
-        .writer-box {
-          margin-top: 4px;
-          padding-top: 12px;
-          border-top: 1px solid var(--divider-color, rgba(255,255,255,0.1));
-          display: flex;
-          flex-direction: column;
-          gap: 10px;
-        }
-        .writer-title {
-          font-size: 13px;
-          font-weight: 700;
-          color: #F59E0B;
-        }
-        .empty-card {
-          background: var(--card-background-color, #1f2937);
-          border: 1px dashed var(--divider-color, rgba(255,255,255,0.2));
-          border-radius: 14px;
-          padding: 20px;
+        .slider-head {
           display: flex;
           align-items: center;
           justify-content: space-between;
-          gap: 12px;
-          flex-wrap: wrap;
-          color: var(--secondary-text-color, #9ca3af);
+        }
+        .vol-pill {
+          font-size: 11px;
+          font-weight: 700;
+          color: var(--rc-amber-hi);
+        }
+        input[type="range"] {
+          -webkit-appearance: none;
+          appearance: none;
+          width: 100%;
+          height: 6px;
+          border-radius: 999px;
+          background: rgba(255, 255, 255, 0.12);
+          outline: none;
+          margin: 6px 0 2px;
+        }
+        input[type="range"]::-webkit-slider-thumb {
+          -webkit-appearance: none;
+          appearance: none;
+          width: 16px;
+          height: 16px;
+          border-radius: 50%;
+          background: var(--rc-amber);
+          border: 2px solid #0b0e14;
+          box-shadow: 0 0 10px rgba(245, 158, 11, 0.65);
+          cursor: pointer;
+        }
+        .toggle-row {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 10px;
+          padding: 9px 12px;
+          border-radius: 10px;
+          background: var(--rc-inset);
+          border: 1px solid rgba(255,255,255,0.06);
+          cursor: pointer;
           font-size: 13px;
         }
-        .last-shard {
+        .toggle-switch {
+          position: relative;
+          width: 40px;
+          height: 22px;
+          flex-shrink: 0;
+        }
+        .toggle-switch input {
+          opacity: 0;
+          width: 0;
+          height: 0;
+        }
+        .toggle-track {
+          position: absolute;
+          inset: 0;
+          border-radius: 999px;
+          background: rgba(255, 255, 255, 0.16);
+          transition: background 0.18s ease, box-shadow 0.18s ease;
+        }
+        .toggle-track::after {
+          content: "";
+          position: absolute;
+          top: 3px;
+          left: 3px;
+          width: 16px;
+          height: 16px;
+          border-radius: 50%;
+          background: #f3f4f6;
+          transition: transform 0.18s ease;
+        }
+        .toggle-switch input:checked + .toggle-track {
+          background: var(--rc-amber);
+          box-shadow: 0 0 12px rgba(245, 158, 11, 0.45);
+        }
+        .toggle-switch input:checked + .toggle-track::after {
+          transform: translateX(18px);
+          background: #0b0e14;
+        }
+        .writer-box {
+          margin-top: 4px;
+          padding-top: 14px;
+          border-top: 1px solid rgba(245, 158, 11, 0.2);
+          display: flex;
+          flex-direction: column;
+          gap: 11px;
+        }
+        .writer-title {
+          display: flex;
+          align-items: center;
+          gap: 8px;
           font-size: 12px;
-          padding: 7px 10px;
-          border-radius: 8px;
-          background: rgba(245,158,11,0.08);
-          color: var(--primary-text-color, #f3f4f6);
+          font-weight: 800;
+          letter-spacing: 0.08em;
+          text-transform: uppercase;
+          color: var(--rc-amber-hi);
+        }
+        .shard-preview {
+          border-radius: 12px;
+          padding: 13px 15px;
+          background:
+            radial-gradient(circle at 90% 10%, var(--pv-glow, rgba(245,158,11,0.22)), transparent 55%),
+            linear-gradient(135deg, #161c29, #0e131d);
+          border: 1px solid var(--pv-color, #F59E0B);
+          box-shadow: 0 0 20px var(--pv-glow, rgba(245, 158, 11, 0.14));
+          display: flex;
+          flex-direction: column;
+          gap: 7px;
+        }
+        .shard-pv-top {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+        }
+        .shard-pv-cat {
+          font-size: 10px;
+          font-weight: 800;
+          text-transform: uppercase;
+          letter-spacing: 0.08em;
+          color: var(--pv-color, #F59E0B);
+        }
+        .shard-pv-bytes {
+          font-size: 10px;
+          font-weight: 700;
+          padding: 2px 7px;
+          border-radius: 999px;
+          background: rgba(255,255,255,0.06);
+          color: var(--rc-muted);
+        }
+        .shard-pv-bytes.over {
+          background: rgba(239, 68, 68, 0.2);
+          color: #fca5a5;
+        }
+        .shard-pv-title {
+          font-size: 15px;
+          font-weight: 700;
+          color: #fff;
           word-break: break-word;
+        }
+        .shard-pv-chips {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 6px;
+        }
+        .pv-chip {
+          font-size: 10px;
+          font-weight: 700;
+          padding: 2px 8px;
+          border-radius: 999px;
+          background: rgba(255,255,255,0.08);
+          color: #e2e8f0;
+        }
+        .empty-card {
+          background: linear-gradient(160deg, rgba(20, 26, 37, 0.8), rgba(13, 17, 25, 0.8));
+          border: 1px dashed rgba(245, 158, 11, 0.3);
+          border-radius: 16px;
+          padding: 22px;
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 14px;
+          flex-wrap: wrap;
+          color: var(--rc-muted);
+          font-size: 13px;
         }
         .toast {
           position: fixed;
           bottom: 24px;
           right: 24px;
-          background: #111827;
+          background: #131822;
           color: #f9fafb;
-          border: 1px solid #F59E0B;
-          border-radius: 10px;
-          padding: 10px 16px;
+          border: 1px solid var(--rc-amber);
+          box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45), 0 0 16px rgba(245, 158, 11, 0.2);
+          border-radius: 12px;
+          padding: 12px 18px;
           font-size: 13px;
           font-weight: 600;
           opacity: 0;
-          transform: translateY(8px);
+          transform: translateY(10px);
           transition: opacity 0.2s ease, transform 0.2s ease;
           pointer-events: none;
-          z-index: 50;
+          z-index: 60;
+        }
+        .toast.error {
+          border-color: #ef4444;
+          box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45), 0 0 16px rgba(239, 68, 68, 0.22);
         }
         .toast.show {
           opacity: 1;
           transform: translateY(0);
         }
       </style>
-      <div class="header">
-        <div class="brand">
-          <button class="btn menu-btn" type="button" id="menuBtn" aria-label="Toggle menu">☰</button>
-          ${RUNE_LOGO_SVG}
-          <div>
-            <h1>RuneCast</h1>
+      <div class="hex-backdrop">
+        <div class="hero">
+          <div class="hero-inner">
+            <div class="brand">
+              <button class="btn menu-btn" type="button" id="menuBtn" aria-label="Toggle menu">☰</button>
+              <div class="medallion">${RUNE_MARK_SVG(34)}</div>
+              <div class="brand-text">
+                <h1>RuneCast</h1>
+                <p class="brand-sub">Tactile NFC Media &amp; Forge Console</p>
+              </div>
+              <span class="version-pill" id="versionPill">Loading…</span>
+            </div>
+            <div class="actions">
+              <button class="btn" type="button" id="refreshBtn">↻ Refresh</button>
+              <a class="btn" href="/config/integrations/integration/runecast">⚙ Devices &amp; Services</a>
+              <a class="btn btn-primary" id="flashBtn" href="https://bjscuba135.github.io/runecast/" target="_blank" rel="noopener noreferrer">+ Flash Rune Device</a>
+            </div>
           </div>
-          <span class="version-pill" id="versionPill">Loading…</span>
         </div>
-        <div class="actions">
-          <button class="btn" type="button" id="refreshBtn">↻ Refresh</button>
-          <a class="btn" href="/config/integrations/integration/runecast">⚙ Devices &amp; Services</a>
-          <a class="btn btn-primary" id="flashBtn" href="https://bjscuba135.github.io/runecast/" target="_blank" rel="noopener noreferrer">+ Flash Rune Device</a>
-        </div>
+        <div class="content" id="content"></div>
       </div>
-      <div class="content" id="content"></div>
       <div class="toast" id="toast"></div>
     `;
 
@@ -385,15 +783,34 @@ class RuneCastPanel extends HTMLElement {
     return html;
   }
 
-  _renderDeviceCard(dev, includeWriter) {
+  _hexToGlow(hex) {
+    const clean = hex.replace("#", "");
+    const r = parseInt(clean.slice(0, 2), 16);
+    const g = parseInt(clean.slice(2, 4), 16);
+    const b = parseInt(clean.slice(4, 6), 16);
+    return `rgba(${r}, ${g}, ${b}, 0.22)`;
+  }
+
+  _renderDeviceCard(dev, accentColor, includeWriter) {
     const players = this._data?.media_players || [];
     const lights = this._data?.lights || [];
     const actions = this._data?.action_labels || [];
     const statusChip = dev.configured
       ? `<span class="chip chip-ok">Routed</span>`
-      : `<span class="chip chip-pending">Using defaults</span>`;
+      : `<span class="chip chip-pending">Auto-detected</span>`;
+
+    const shardType = inferShardType(dev.last_shard, dev.last_shard_type);
+    const shardMeta = shardType ? CATEGORY_META[shardType] : null;
+    const ringColor = shardMeta ? shardMeta.color : accentColor;
+    const ringSvg = ledRingSvg(ringColor, Boolean(shardMeta));
+
     const lastShardHtml = dev.last_shard
-      ? `<div class="last-shard"><strong>Last RuneShard:</strong> ${escapeHtml(dev.last_shard)}</div>`
+      ? `
+        <div class="last-shard" style="--shard-color:${ringColor}">
+          <span class="last-shard-cat">${escapeHtml(shardMeta ? shardMeta.label : "Last Shard")}</span>
+          <span>${escapeHtml(dev.last_shard)}</span>
+        </div>
+      `
       : "";
 
     let writerHtml = "";
@@ -406,7 +823,15 @@ class RuneCastPanel extends HTMLElement {
         .join("");
       writerHtml = `
         <form class="writer-box" data-writer-prefix="${escapeHtml(dev.writer_prefix || "")}">
-          <div class="writer-title">Forge a RuneShard</div>
+          <div class="writer-title">${ROLE_ICONS.runeforge} Forge a RuneShard</div>
+          <div class="shard-preview" data-preview>
+            <div class="shard-pv-top">
+              <span class="shard-pv-cat" data-pv-cat>Music · Album</span>
+              <span class="shard-pv-bytes" data-pv-bytes>0 / 220 B</span>
+            </div>
+            <div class="shard-pv-title" data-pv-title>Enter a title below…</div>
+            <div class="shard-pv-chips" data-pv-chips></div>
+          </div>
           <div class="field">
             <label>Action</label>
             <select name="action_type">${actionOpts}</select>
@@ -434,12 +859,18 @@ class RuneCastPanel extends HTMLElement {
       `;
     }
 
+    const volVal = Number(dev.default_volume || 0);
+    const volText = volVal > 0 ? `${volVal}%` : "Off";
+
     return `
-      <div class="card" data-device-id="${escapeHtml(dev.device_id)}">
+      <div class="card" style="--accent:${accentColor}" data-device-id="${escapeHtml(dev.device_id)}">
         <div class="card-top">
-          <div>
-            <h3 class="card-title">${escapeHtml(dev.name)}</h3>
-            <p class="card-sub">${escapeHtml(dev.role_label)} · Area: ${escapeHtml(dev.area)}</p>
+          <div class="card-id">
+            ${ringSvg}
+            <div>
+              <h3 class="card-title">${escapeHtml(dev.name)}</h3>
+              <p class="card-sub">${escapeHtml(dev.role_label)} · Area: ${escapeHtml(dev.area)}</p>
+            </div>
           </div>
           ${statusChip}
         </div>
@@ -449,22 +880,26 @@ class RuneCastPanel extends HTMLElement {
             <label>Target speaker</label>
             <select name="target_player" required>${this._buildOptions(players, dev.target_player, "Select a media player…")}</select>
           </div>
-          <div class="row" style="margin-top:8px">
-            <div class="field">
-              <label>RGB Rune Ring</label>
-              <select name="led_light">${this._buildOptions(lights, dev.led_light, "Hub default / none")}</select>
-            </div>
-            <div class="field">
-              <label>Default volume %</label>
-              <input type="number" name="default_volume" min="0" max="100" step="5" value="${escapeHtml(dev.default_volume)}" />
-            </div>
+          <div class="field" style="margin-top:10px">
+            <label>RGB Rune Ring</label>
+            <select name="led_light">${this._buildOptions(lights, dev.led_light, "Hub default / none")}</select>
           </div>
-          <label class="check-row" style="margin-top:10px">
-            <input type="checkbox" name="runebound_mode" ${dev.runebound_mode ? "checked" : ""} />
-            <span>Runebound Mode (pause when card is removed)</span>
+          <div class="field" style="margin-top:10px">
+            <div class="slider-head">
+              <label>Default volume</label>
+              <span class="vol-pill" data-vol-readout>${escapeHtml(volText)}</span>
+            </div>
+            <input type="range" name="default_volume" min="0" max="100" step="5" value="${escapeHtml(volVal)}" />
+          </div>
+          <label class="toggle-row" style="margin-top:10px">
+            <span>Runebound Mode <span style="color:var(--rc-muted);font-size:11px">(pause on lift)</span></span>
+            <span class="toggle-switch">
+              <input type="checkbox" name="runebound_mode" ${dev.runebound_mode ? "checked" : ""} />
+              <span class="toggle-track"></span>
+            </span>
           </label>
           <div style="margin-top:12px">
-            <button class="btn" type="submit">Save routing</button>
+            <button class="btn" type="submit" style="width:100%;justify-content:center">Save routing</button>
           </div>
         </form>
         ${writerHtml}
@@ -472,9 +907,9 @@ class RuneCastPanel extends HTMLElement {
     `;
   }
 
-  _renderSection(title, devices, emptyMsg, includeWriter = false) {
+  _renderSection(title, iconSvg, accentColor, devices, emptyMsg, includeWriter = false) {
     const body = devices.length
-      ? `<div class="grid">${devices.map((d) => this._renderDeviceCard(d, includeWriter)).join("")}</div>`
+      ? `<div class="grid">${devices.map((d) => this._renderDeviceCard(d, accentColor, includeWriter)).join("")}</div>`
       : `
         <div class="empty-card">
           <span>${escapeHtml(emptyMsg)}</span>
@@ -482,9 +917,13 @@ class RuneCastPanel extends HTMLElement {
         </div>
       `;
     return `
-      <section>
+      <section style="--accent:${accentColor}">
         <div class="section-header">
-          <h2 class="section-title">${escapeHtml(title)} <span class="count-badge">${devices.length}</span></h2>
+          <h2 class="section-title">
+            <span class="section-icon">${iconSvg}</span>
+            <span>${escapeHtml(title)}</span>
+            <span class="count-badge">${devices.length}</span>
+          </h2>
         </div>
         ${body}
       </section>
@@ -503,7 +942,7 @@ class RuneCastPanel extends HTMLElement {
     }
 
     if (this._loading && !this._data) {
-      content.innerHTML = `<div class="empty-card">Loading RuneCast devices…</div>`;
+      content.innerHTML = `<div class="empty-card">Summoning RuneCast devices…</div>`;
       return;
     }
     if (this._error) {
@@ -514,11 +953,39 @@ class RuneCastPanel extends HTMLElement {
 
     const hub = this._data.hub;
     const groups = this._data.groups;
+    const boxes = groups.runeboxes || [];
+    const taps = groups.runetaps || [];
+    const forges = groups.runeforges || [];
+    const other = groups.other || [];
+
+    const statsHtml = `
+      <div class="stats-strip">
+        <div class="stat-card" style="--accent:#F59E0B">
+          <div><div class="stat-label">RuneBoxes</div><div class="stat-val">${boxes.length}</div></div>
+          <div class="stat-icon">${ROLE_ICONS.runebox}</div>
+        </div>
+        <div class="stat-card" style="--accent:#38BDF8">
+          <div><div class="stat-label">RuneTaps</div><div class="stat-val">${taps.length}</div></div>
+          <div class="stat-icon">${ROLE_ICONS.runetap}</div>
+        </div>
+        <div class="stat-card" style="--accent:#FB923C">
+          <div><div class="stat-label">RuneForges</div><div class="stat-val">${forges.length}</div></div>
+          <div class="stat-icon">${ROLE_ICONS.runeforge}</div>
+        </div>
+        <div class="stat-card" style="--accent:#10B981">
+          <div><div class="stat-label">Hub Default</div><div class="stat-val compact">${escapeHtml(hub.default_player || "Not set")}</div></div>
+          <div class="stat-icon">${ROLE_ICONS.hub}</div>
+        </div>
+      </div>
+    `;
 
     const mainSettingsHtml = `
-      <section>
+      <section style="--accent:#F59E0B">
         <div class="section-header">
-          <h2 class="section-title">Main Settings</h2>
+          <h2 class="section-title">
+            <span class="section-icon">${ROLE_ICONS.hub}</span>
+            <span>Main Settings</span>
+          </h2>
           <a class="btn" href="/config/integrations/integration/runecast">Edit Hub Defaults</a>
         </div>
         <div class="card">
@@ -536,32 +1003,41 @@ class RuneCastPanel extends HTMLElement {
       </section>
     `;
 
-    const otherHtml = groups.other?.length
+    const otherHtml = other.length
       ? this._renderSection(
           "Other NFC Readers",
-          groups.other,
+          ROLE_ICONS.other,
+          "#94A3B8",
+          other,
           "No custom NFC readers configured.",
           false
         )
       : "";
 
     content.innerHTML =
+      statsHtml +
       mainSettingsHtml +
       this._renderSection(
         "RuneBoxes",
-        groups.runeboxes || [],
+        ROLE_ICONS.runebox,
+        "#F59E0B",
+        boxes,
         "No RuneBox readers detected yet.",
         false
       ) +
       this._renderSection(
         "RuneTaps",
-        groups.runetaps || [],
+        ROLE_ICONS.runetap,
+        "#38BDF8",
+        taps,
         "No RuneTap pads detected yet — flash one in your browser with zero YAML.",
         false
       ) +
       this._renderSection(
         "RuneForges",
-        groups.runeforges || [],
+        ROLE_ICONS.runeforge,
+        "#FB923C",
+        forges,
         "No RuneForge card writers detected yet.",
         true
       ) +
@@ -570,8 +1046,82 @@ class RuneCastPanel extends HTMLElement {
     this._bindForms();
   }
 
+  _updateWriterPreview(form) {
+    const preview = form.querySelector("[data-preview]");
+    if (!preview) return;
+    const select = form.querySelector('[name="action_type"]');
+    const mediaInput = form.querySelector('[name="media"]');
+    const volInput = form.querySelector('[name="volume"]');
+    const sleepInput = form.querySelector('[name="sleep_minutes"]');
+    const spkSelect = form.querySelector('[name="speaker_override"]');
+
+    const chosenOpt = select?.options[select.selectedIndex];
+    const type = String(select?.value || "album");
+    const fixedCmd = String(chosenOpt?.dataset.fixed || "");
+    const meta = CATEGORY_META[type] || { color: "#F59E0B", label: type };
+
+    if (mediaInput) {
+      mediaInput.disabled = Boolean(fixedCmd);
+      mediaInput.placeholder = fixedCmd
+        ? `Fixed command: ${fixedCmd}`
+        : "e.g. Kind of Blue, Bluey, scene.movie_night";
+    }
+
+    const media = fixedCmd || String(mediaInput?.value || "").trim();
+    const vol = Number(volInput?.value || 0);
+    const sleepMin = Number(sleepInput?.value || 0);
+    const spk = String(spkSelect?.value || "").trim();
+
+    let encoded = "";
+    if (media) {
+      if (vol === 0 && sleepMin === 0 && !spk) {
+        encoded = `${type}: ${media}`;
+      } else {
+        const obj = { t: type, m: media };
+        if (vol > 0) obj.v = vol;
+        if (sleepMin > 0) obj.sl = sleepMin;
+        if (spk) obj.sp = spk;
+        encoded = JSON.stringify(obj);
+      }
+    }
+    const byteLen = new TextEncoder().encode(encoded).length;
+
+    preview.style.setProperty("--pv-color", meta.color);
+    preview.style.setProperty("--pv-glow", this._hexToGlow(meta.color));
+
+    const catEl = preview.querySelector("[data-pv-cat]");
+    const bytesEl = preview.querySelector("[data-pv-bytes]");
+    const titleEl = preview.querySelector("[data-pv-title]");
+    const chipsEl = preview.querySelector("[data-pv-chips]");
+
+    if (catEl) catEl.textContent = meta.label;
+    if (bytesEl) {
+      bytesEl.textContent = `${byteLen} / 220 B`;
+      bytesEl.classList.toggle("over", byteLen > 220);
+    }
+    if (titleEl) {
+      titleEl.textContent = media || "Enter a title below…";
+    }
+    if (chipsEl) {
+      const chips = [];
+      if (vol > 0) chips.push(`Vol ${vol}%`);
+      if (sleepMin > 0) chips.push(`Sleep ${sleepMin}m`);
+      if (spk) chips.push(`Speaker override`);
+      chipsEl.innerHTML = chips.map((c) => `<span class="pv-chip">${escapeHtml(c)}</span>`).join("");
+    }
+  }
+
   _bindForms() {
     this.shadowRoot.querySelectorAll(".routing-form").forEach((form) => {
+      const slider = form.querySelector('input[name="default_volume"]');
+      const readout = form.querySelector("[data-vol-readout]");
+      if (slider && readout) {
+        slider.addEventListener("input", () => {
+          const v = Number(slider.value || 0);
+          readout.textContent = v > 0 ? `${v}%` : "Off";
+        });
+      }
+
       form.addEventListener("submit", async (ev) => {
         ev.preventDefault();
         const deviceId = form.dataset.deviceId;
@@ -586,15 +1136,22 @@ class RuneCastPanel extends HTMLElement {
         };
         try {
           await this._hass.callWS(payload);
-          this._showToast("Saved reader routing");
+          this._showToast("RuneCast routing updated");
           await this._loadOverview();
         } catch (err) {
-          this._showToast(`Error: ${err?.message || "Save failed"}`);
+          this._showToast(`Error: ${err?.message || "Save failed"}`, true);
         }
       });
     });
 
     this.shadowRoot.querySelectorAll(".writer-box").forEach((form) => {
+      const refresh = () => this._updateWriterPreview(form);
+      form.querySelectorAll("select, input").forEach((el) => {
+        el.addEventListener("input", refresh);
+        el.addEventListener("change", refresh);
+      });
+      refresh();
+
       form.addEventListener("submit", async (ev) => {
         ev.preventDefault();
         const select = form.querySelector('[name="action_type"]');
@@ -603,7 +1160,7 @@ class RuneCastPanel extends HTMLElement {
         const fd = new FormData(form);
         const media = fixedCmd || String(fd.get("media") || "").trim();
         if (!media) {
-          this._showToast("Enter a media title, URI, or scene first");
+          this._showToast("Enter a media title, URI, or scene first", true);
           return;
         }
         const serviceData = {
@@ -619,9 +1176,9 @@ class RuneCastPanel extends HTMLElement {
 
         try {
           await this._hass.callService("runecast", "write_shard", serviceData);
-          this._showToast("RuneForge armed — tap a blank card to write");
+          this._showToast("RuneForge armed — tap a blank RuneShard to write");
         } catch (err) {
-          this._showToast(`Error: ${err?.message || "Write failed"}`);
+          this._showToast(`Error: ${err?.message || "Write failed"}`, true);
         }
       });
     });

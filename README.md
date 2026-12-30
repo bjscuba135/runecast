@@ -58,7 +58,7 @@ Compact JSON format (with optional one-off overrides, max `220` bytes):
 
 1. Open **HACS → Integrations → ⋮ → Custom repositories**.
 2. Add `https://github.com/bjscuba135/runecast` as category **Integration**.
-3. Open **RuneCast** in HACS → click **Download** → toggle **Show beta versions** **ON** → select **`v0.1.0-beta.9`** → download & restart Home Assistant.
+3. Open **RuneCast** in HACS → click **Download** → toggle **Show beta versions** **ON** → select **`v0.1.0-beta.10`** → download & restart Home Assistant.
 4. Go to **Settings → Devices &amp; Services → Add Integration → RuneCast**.
 
 ## ESPHome Setup
