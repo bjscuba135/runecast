@@ -162,10 +162,13 @@ def _find_esphome_entry_id(hass: HomeAssistant, device_id: str) -> str | None:
     if dev is None:
         return None
     candidate_ids: list[str] = []
-    for attr in ("config_entry_id", "primary_config_entry"):
-        val = getattr(dev, attr, None)
-        if val and val not in candidate_ids:
-            candidate_ids.append(val)
+    primary = getattr(dev, "config_entry_id", None)
+    if primary:
+        candidate_ids.append(primary)
+    else:
+        legacy_primary = getattr(dev, "primary_config_entry", None)
+        if legacy_primary:
+            candidate_ids.append(legacy_primary)
     if not candidate_ids:
         candidate_ids.extend(getattr(dev, "config_entries", ()) or ())
     for ce_id in candidate_ids:
@@ -500,16 +503,27 @@ async def ws_runecast_overview(
 
     library = await async_get_library(hass)
     library_items = library.list_items()
-    library_uid_map = {
-        str(item["uid"]): {
-            "id": str(item["id"]),
-            "title": str(item.get("title") or item.get("media") or ""),
-            "action_type": str(item.get("action_type") or ""),
-            "media": str(item.get("media") or ""),
-        }
-        for item in library_items
-        if item.get("uid")
-    }
+    library_uid_map: dict[str, dict[str, str]] = {}
+    # Seed with runtime UID->shard fallback cache first so explicit Library bindings win
+    uid_cache = hass.data.get(DOMAIN, {}).get("uid_cache")
+    if isinstance(uid_cache, dict):
+        for uid_key, cached in uid_cache.items():
+            if not uid_key or not isinstance(cached, dict):
+                continue
+            library_uid_map[str(uid_key)] = {
+                "id": "",
+                "title": str(cached.get("title") or cached.get("media") or ""),
+                "action_type": str(cached.get("action_type") or ""),
+                "media": str(cached.get("media") or ""),
+            }
+    for item in library_items:
+        if item.get("uid"):
+            library_uid_map[str(item["uid"])] = {
+                "id": str(item["id"]),
+                "title": str(item.get("title") or item.get("media") or ""),
+                "action_type": str(item.get("action_type") or ""),
+                "media": str(item.get("media") or ""),
+            }
     connection.send_result(
         msg["id"],
         {

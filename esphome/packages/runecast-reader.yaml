@@ -42,6 +42,12 @@ script:
       - delay: 120ms
       - output.turn_off: nfc_onboard_led
 
+globals:
+  - id: nfc_should_fire_scan
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+
 switch:
   - platform: template
     name: "Scan LED"
@@ -57,7 +63,15 @@ binary_sensor:
     id: nfc_card_present
     icon: mdi:nfc-tap
     filters:
-      - delayed_off: 3s
+      - delayed_off: 4s
+    on_release:
+      then:
+        - text_sensor.template.publish:
+            id: nfc_current_card
+            state: ""
+        - text_sensor.template.publish:
+            id: nfc_card_ndef
+            state: ""
 
 text_sensor:
   - platform: template
@@ -75,40 +89,44 @@ pn532_i2c:
     update_interval: 500ms
     on_tag:
       then:
-        - if:
-            condition:
-              switch.is_on: nfc_scan_led_enabled
-            then:
-              - script.execute: nfc_blink_scan
-        - binary_sensor.template.publish:
-            id: nfc_card_present
-            state: true
-        - text_sensor.template.publish:
-            id: nfc_current_card
-            state: !lambda 'return x;'
-        - text_sensor.template.publish:
-            id: nfc_card_ndef
-            state: !lambda |-
-              if (tag.has_ndef_message()) {
-                auto message = tag.get_ndef_message();
-                for (const auto &record : message->get_records()) {
-                  std::string payload = record->get_payload();
-                  if (!payload.empty()) {
-                    return payload;
-                  }
+        - lambda: |-
+            bool same_card = id(nfc_card_present).state && (x == id(nfc_current_card).state);
+            std::string prev_ndef = id(nfc_card_ndef).state;
+            std::string new_ndef = "";
+            if (tag.has_ndef_message()) {
+              auto message = tag.get_ndef_message();
+              for (const auto &record : message->get_records()) {
+                std::string payload = record->get_payload();
+                if (!payload.empty()) {
+                  new_ndef = payload;
+                  break;
                 }
               }
-              return std::string("");
-        - delay: 50ms
-        - homeassistant.tag_scanned: !lambda 'return x;'
+            }
+            bool got_new_ndef = !new_ndef.empty() && (!same_card || prev_ndef.empty());
+            id(nfc_card_present).publish_state(true);
+            if (!same_card) {
+              id(nfc_current_card).publish_state(x);
+            }
+            if (!new_ndef.empty()) {
+              if (new_ndef != prev_ndef) {
+                id(nfc_card_ndef).publish_state(new_ndef);
+              }
+            } else if (!same_card) {
+              id(nfc_card_ndef).publish_state("");
+            }
+            id(nfc_should_fire_scan) = (!same_card || got_new_ndef);
+            if (id(nfc_should_fire_scan) && id(nfc_scan_led_enabled).state) {
+              id(nfc_blink_scan).execute();
+            }
+        - if:
+            condition:
+              lambda: 'return id(nfc_should_fire_scan);'
+            then:
+              - delay: 50ms
+              - homeassistant.tag_scanned: !lambda 'return x;'
     on_tag_removed:
       then:
         - binary_sensor.template.publish:
             id: nfc_card_present
             state: false
-        - text_sensor.template.publish:
-            id: nfc_current_card
-            state: ""
-        - text_sensor.template.publish:
-            id: nfc_card_ndef
-            state: ""

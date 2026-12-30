@@ -138,6 +138,7 @@ def _domain_store(hass: HomeAssistant) -> dict[str, dict[str, Any]]:
     store = hass.data.setdefault(DOMAIN, {})
     store.setdefault("runtimes", {})
     store.setdefault("readers", {})
+    store.setdefault("uid_cache", {})
     return store
 
 
@@ -320,6 +321,7 @@ class RuneCastRuntime:
         self._video_sessions: dict[str, dict[str, Any]] = {}
         self._led_restore_cancels: dict[str, Any] = {}
         self._led_snapshots: dict[str, dict[str, Any]] = {}
+        self._uid_shard_cache: dict[str, ShardPayload] = {}
         self._unsubs: list[Any] = []
 
     @property
@@ -680,16 +682,34 @@ class RuneCastRuntime:
                 raw_uid = st.state
 
         shard = parse_shard_payload(raw_payload)
+        norm_uid = normalize_uid(raw_uid)
+        store = _domain_store(self.hass)
         matched_library_id: str | None = None
-        if shard is None and raw_uid:
-            library = _domain_store(self.hass).get("library")
-            if library is not None and (lib_item := library.find_by_uid(raw_uid)):
+        if shard is not None and norm_uid:
+            # Cache valid NDEF reads keyed by UID so partial RF polls still resolve cleanly
+            self._uid_shard_cache[norm_uid] = shard
+            store["uid_cache"][norm_uid] = {
+                "action_type": shard.type,
+                "media": shard.media,
+                "title": shard.media,
+            }
+        elif shard is None and norm_uid:
+            library = store.get("library")
+            if library is not None and (lib_item := library.find_by_uid(norm_uid)):
                 shard = shard_item_to_payload(lib_item)
                 matched_library_id = str(lib_item["id"])
                 _LOGGER.debug(
                     "Resolved read-only NFC UID %s via RuneShard Library (%s)",
-                    normalize_uid(raw_uid),
+                    norm_uid,
                     lib_item.get("title"),
+                )
+            elif (cached := self._uid_shard_cache.get(norm_uid)) is not None:
+                shard = cached
+                _LOGGER.debug(
+                    "Resolved partial RF read for NFC UID %s via UID cache (%s: %s)",
+                    norm_uid,
+                    cached.type,
+                    cached.media,
                 )
 
         if shard is None:
