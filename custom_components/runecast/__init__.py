@@ -691,24 +691,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # Clean up legacy unmerged separate device created in beta.7/beta.8
         dev_reg = dr.async_get(hass)
         source_dev = dev_reg.async_get(device_id)
-        if hasattr(dev_reg, "async_get_device_by_identifier"):
-            old_dev = dev_reg.async_get_device_by_identifier(
-                (DOMAIN, f"reader_{device_id}")
-            )
-        else:
-            old_dev = dev_reg.async_get_device(
-                identifiers={(DOMAIN, f"reader_{device_id}")}
-            )
-        if (
-            old_dev is not None
-            and source_dev is not None
-            and old_dev.id != source_dev.id
-            and source_dev.connections
-            and not er.async_entries_for_device(
-                ent_reg, old_dev.id, include_disabled_entities=True
-            )
-        ):
-            dev_reg.async_remove_device(old_dev.id)
+        legacy_ident = (DOMAIN, f"reader_{device_id}")
+        if source_dev is not None and source_dev.connections:
+            for dev in dr.async_entries_for_config_entry(dev_reg, entry.entry_id):
+                if (
+                    dev.id != source_dev.id
+                    and legacy_ident in dev.identifiers
+                    and not er.async_entries_for_device(
+                        ent_reg, dev.id, include_disabled_entities=True
+                    )
+                ):
+                    dev_reg.async_remove_device(dev.id)
 
         async_dispatcher_send(hass, SIGNAL_READERS_CHANGED)
         return True

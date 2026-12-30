@@ -12,6 +12,7 @@ from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 
 from .const import (
     ACTION_LABELS,
@@ -47,6 +48,7 @@ from .const import (
     PANEL_STATIC_URL,
     PANEL_URL_PATH,
     PANEL_VERSION,
+    SIGNAL_READERS_CHANGED,
 )
 from .discovery import group_discovered_devices
 from .ndef import parse_shard_payload
@@ -122,7 +124,14 @@ def _find_esphome_entry_id(hass: HomeAssistant, device_id: str) -> str | None:
     dev = dr.async_get(hass).async_get(device_id)
     if dev is None:
         return None
-    for ce_id in dev.config_entries:
+    candidate_ids: list[str] = []
+    for attr in ("config_entry_id", "primary_config_entry"):
+        val = getattr(dev, attr, None)
+        if val and val not in candidate_ids:
+            candidate_ids.append(val)
+    if not candidate_ids:
+        candidate_ids.extend(getattr(dev, "config_entries", ()) or ())
+    for ce_id in candidate_ids:
         entry = hass.config_entries.async_get_entry(ce_id)
         if entry is not None and entry.domain == "esphome":
             return entry.entry_id
@@ -490,7 +499,7 @@ async def ws_runecast_remove_reader(
     msg: dict[str, Any],
 ) -> None:
     """Remove a RuneCast reader entry (and optionally its ESPHome device)."""
-    from . import _prune_hub_reader_override
+    from . import _domain_store, _prune_hub_reader_override
 
     device_id: str = msg["device_id"]
     remove_esphome: bool = bool(msg.get("remove_esphome", False))
@@ -503,12 +512,15 @@ async def ws_runecast_remove_reader(
         await hass.config_entries.async_remove(reader_entries[device_id].entry_id)
         removed_reader = True
 
+    _domain_store(hass)["readers"].pop(device_id, None)
     _prune_hub_reader_override(hass, device_id)
 
     removed_esphome = False
     if remove_esphome and esphome_entry_id:
         await hass.config_entries.async_remove(esphome_entry_id)
         removed_esphome = True
+
+    async_dispatcher_send(hass, SIGNAL_READERS_CHANGED)
 
     connection.send_result(
         msg["id"],
