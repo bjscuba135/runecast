@@ -36,8 +36,8 @@ script:
 
 switch:
   - platform: template
-    name: "Yoto Mode"
-    id: nfc_yoto_mode
+    name: "Runebound Mode"
+    id: nfc_runebound_mode
     icon: mdi:nfc-tap
     entity_category: config
     optimistic: true

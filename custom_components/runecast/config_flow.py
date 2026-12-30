@@ -20,12 +20,12 @@ from .const import (
     CONF_PLEX_FILMS_LIBRARY,
     CONF_PLEX_SCAN_BUTTON,
     CONF_PLEX_TV_LIBRARY,
-    CONF_YOTO_MODE,
+    CONF_RUNEBOUND_MODE,
     DEFAULT_DEBOUNCE_SECONDS,
     DEFAULT_NAME,
     DEFAULT_PLEX_FILMS_LIBRARY,
     DEFAULT_PLEX_TV_LIBRARY,
-    DEFAULT_YOTO_MODE,
+    DEFAULT_RUNEBOUND_MODE,
     DOMAIN,
 )
 
@@ -53,8 +53,8 @@ def _build_schema(defaults: dict[str, Any], include_name: bool = True) -> vol.Sc
 
     fields[
         vol.Required(
-            CONF_YOTO_MODE,
-            default=defaults.get(CONF_YOTO_MODE, DEFAULT_YOTO_MODE),
+            CONF_RUNEBOUND_MODE,
+            default=defaults.get(CONF_RUNEBOUND_MODE, DEFAULT_RUNEBOUND_MODE),
         )
     ] = selector.BooleanSelector()
 

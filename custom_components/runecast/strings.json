@@ -8,7 +8,7 @@
           "name": "Hub name",
           "default_player": "Default media player",
           "led_light": "Optional RGB Rune Ring light",
-          "yoto_mode": "Enable Yoto Mode (pause when card is removed)",
+          "runebound_mode": "Enable Runebound Mode (pause when RuneShard is removed)",
           "debounce_seconds": "Duplicate scan debounce (seconds)",
           "plex_films_library": "Default Plex Films library",
           "plex_tv_library": "Default Plex TV library",
@@ -25,7 +25,7 @@
         "data": {
           "default_player": "Default media player",
           "led_light": "Optional RGB Rune Ring light",
-          "yoto_mode": "Enable Yoto Mode (pause when card is removed)",
+          "runebound_mode": "Enable Runebound Mode (pause when RuneShard is removed)",
           "debounce_seconds": "Duplicate scan debounce (seconds)",
           "plex_films_library": "Default Plex Films library",
           "plex_tv_library": "Default Plex TV library",

@@ -8,7 +8,7 @@ DOMAIN = "runecast"
 CONF_NAME = "name"
 CONF_DEFAULT_PLAYER = "default_player"
 CONF_LED_LIGHT = "led_light"
-CONF_YOTO_MODE = "yoto_mode"
+CONF_RUNEBOUND_MODE = "runebound_mode"
 CONF_DEBOUNCE_SECONDS = "debounce_seconds"
 CONF_PLEX_FILMS_LIBRARY = "plex_films_library"
 CONF_PLEX_TV_LIBRARY = "plex_tv_library"
@@ -19,7 +19,7 @@ CONF_CARD_UID_MAP = "card_uid_map"
 
 # Defaults
 DEFAULT_NAME = "RuneCast"
-DEFAULT_YOTO_MODE = False
+DEFAULT_RUNEBOUND_MODE = False
 DEFAULT_DEBOUNCE_SECONDS = 4
 DEFAULT_PLEX_FILMS_LIBRARY = "Films"
 DEFAULT_PLEX_TV_LIBRARY = "TV programmes"

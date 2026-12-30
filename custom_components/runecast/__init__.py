@@ -37,11 +37,11 @@ from .const import (
     CONF_PLEX_FILMS_LIBRARY,
     CONF_PLEX_SCAN_BUTTON,
     CONF_PLEX_TV_LIBRARY,
-    CONF_YOTO_MODE,
+    CONF_RUNEBOUND_MODE,
     DEFAULT_DEBOUNCE_SECONDS,
     DEFAULT_PLEX_FILMS_LIBRARY,
     DEFAULT_PLEX_TV_LIBRARY,
-    DEFAULT_YOTO_MODE,
+    DEFAULT_RUNEBOUND_MODE,
     DOMAIN,
     SERVICE_PLAY_SHARD,
     SERVICE_WRITE_SHARD,
@@ -184,7 +184,7 @@ class RuneCastRuntime:
         entity_id: str = event.data.get("entity_id", "")
         if not entity_id.endswith("_card_present"):
             return
-        if not self.config.get(CONF_YOTO_MODE, DEFAULT_YOTO_MODE):
+        if not self.config.get(CONF_RUNEBOUND_MODE, DEFAULT_RUNEBOUND_MODE):
             return
         old_state = event.data.get("old_state")
         new_state = event.data.get("new_state")
