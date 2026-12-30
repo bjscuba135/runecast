@@ -15,21 +15,27 @@ from .const import (
     CONF_READER_AUDIO_ENABLED,
     CONF_READER_CONTROLS_ENABLED,
     CONF_READER_LED,
+    CONF_READER_ON_VIDEO_END,
+    CONF_READER_ON_VIDEO_PAUSE,
     CONF_READER_PLAYER,
     CONF_READER_PLEX_FILMS_LIBRARY,
     CONF_READER_PLEX_TV_LIBRARY,
     CONF_READER_PRE_AUDIO_ACTION,
+    CONF_READER_PRE_TV_ACTION,
     CONF_READER_PRE_VIDEO_ACTION,
     CONF_READER_RUNEBOUND,
     CONF_READER_SCENES_ENABLED,
     CONF_READER_TESTING_MODE,
+    CONF_READER_TV_POWER,
     CONF_READER_VIDEO_ENABLED,
+    CONF_READER_VIDEO_END_TIMEOUT,
     CONF_READER_VIDEO_PLAYER,
     CONF_READER_VOLUME,
     CONF_READERS,
     CONF_RUNEBOUND_MODE,
     DEFAULT_READER_VOLUME,
     DEFAULT_RUNEBOUND_MODE,
+    DEFAULT_VIDEO_END_TIMEOUT,
 )
 
 _EMPTY_SENTINELS: frozenset[str] = frozenset({"", "unknown", "unavailable", "none"})
@@ -50,6 +56,43 @@ def shard_group_for_type(shard_type: str) -> str:
     return "audio"
 
 
+def _coerce_timeout(value: Any, default: int = DEFAULT_VIDEO_END_TIMEOUT) -> int:
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        num = int(float(value))
+    except (TypeError, ValueError):
+        return default
+    if num < 0:
+        return 0
+    if num > 180:
+        return 180
+    return num
+
+
+def action_service_for_entity(
+    entity_id: str | None, *, turn_off: bool = False
+) -> tuple[str, str] | None:
+    """Return ``(domain, service)`` to activate or turn off an entity action."""
+    clean = _clean_str(entity_id)
+    if not clean or "." not in clean:
+        return None
+    domain = clean.split(".", 1)[0].lower()
+    if domain in {"input_boolean", "switch", "light", "media_player"}:
+        return (domain, "turn_off" if turn_off else "turn_on")
+    if domain in {"script", "scene"}:
+        return None if turn_off else (domain, "turn_on")
+    return None
+
+
+def is_toggle_entity(entity_id: str | None) -> bool:
+    """Return True for stateful toggle entities that auto-turn-off on session end."""
+    clean = _clean_str(entity_id)
+    if not clean or "." not in clean:
+        return False
+    return clean.split(".", 1)[0].lower() in {"input_boolean", "switch"}
+
+
 @dataclass(frozen=True)
 class ReaderRoute:
     """Resolved routing defaults for a single NFC reader device."""
@@ -59,7 +102,12 @@ class ReaderRoute:
     runebound_mode: bool = DEFAULT_RUNEBOUND_MODE
     default_volume: int = DEFAULT_READER_VOLUME
     video_player: str | None = None
+    tv_power_entity: str | None = None
     pre_video_action: str | None = None
+    pre_tv_action: str | None = None
+    on_video_pause_action: str | None = None
+    on_video_end_action: str | None = None
+    video_end_timeout: int = DEFAULT_VIDEO_END_TIMEOUT
     audio_enabled: bool = True
     video_enabled: bool = True
     controls_enabled: bool = True
@@ -148,7 +196,12 @@ def resolve_reader_route(
         default_volume = DEFAULT_READER_VOLUME
 
     video_player = _clean_str(reader_cfg.get(CONF_READER_VIDEO_PLAYER))
+    tv_power_entity = _clean_str(reader_cfg.get(CONF_READER_TV_POWER))
     pre_video_action = _clean_str(reader_cfg.get(CONF_READER_PRE_VIDEO_ACTION))
+    pre_tv_action = _clean_str(reader_cfg.get(CONF_READER_PRE_TV_ACTION))
+    on_video_pause_action = _clean_str(reader_cfg.get(CONF_READER_ON_VIDEO_PAUSE))
+    on_video_end_action = _clean_str(reader_cfg.get(CONF_READER_ON_VIDEO_END))
+    video_end_timeout = _coerce_timeout(reader_cfg.get(CONF_READER_VIDEO_END_TIMEOUT))
     pre_audio_action = _clean_str(reader_cfg.get(CONF_READER_PRE_AUDIO_ACTION))
     plex_films_library = _clean_str(reader_cfg.get(CONF_READER_PLEX_FILMS_LIBRARY))
     plex_tv_library = _clean_str(reader_cfg.get(CONF_READER_PLEX_TV_LIBRARY))
@@ -163,7 +216,12 @@ def resolve_reader_route(
         runebound_mode=runebound_mode,
         default_volume=default_volume,
         video_player=video_player,
+        tv_power_entity=tv_power_entity,
         pre_video_action=pre_video_action,
+        pre_tv_action=pre_tv_action,
+        on_video_pause_action=on_video_pause_action,
+        on_video_end_action=on_video_end_action,
+        video_end_timeout=video_end_timeout,
         audio_enabled=_flag(CONF_READER_AUDIO_ENABLED, True),
         video_enabled=_flag(CONF_READER_VIDEO_ENABLED, True),
         controls_enabled=_flag(CONF_READER_CONTROLS_ENABLED, True),
@@ -225,8 +283,24 @@ def describe_dry_run_action(
         else:
             lib = route.plex_tv_library or tv_library
             title = media
-        prefix = f"Would run {route.pre_video_action} -> " if route.pre_video_action else "Would "
-        return f"{prefix}play {shard_type} '{title}' (library: {lib}) on {player_text}{extras}"
+        mode_action = (
+            route.pre_video_action if shard_type == "plex_film" else route.pre_tv_action
+        )
+        prep: list[str] = []
+        if route.tv_power_entity:
+            prep.append(f"power on {route.tv_power_entity}")
+        if mode_action:
+            prep.append(f"activate {mode_action}")
+        prefix = f"Would {' + '.join(prep)} -> " if prep else "Would "
+        lifecycle: list[str] = []
+        if route.on_video_pause_action:
+            lifecycle.append(f"on pause: {route.on_video_pause_action}")
+        if is_toggle_entity(mode_action) and route.video_end_timeout > 0:
+            lifecycle.append(f"auto-off {mode_action} after {route.video_end_timeout}m pause")
+        if route.on_video_end_action:
+            lifecycle.append(f"on end: {route.on_video_end_action}")
+        tail = f" [{'; '.join(lifecycle)}]" if lifecycle else ""
+        return f"{prefix}play {shard_type} '{title}' (library: {lib}) on {player_text}{extras}{tail}"
 
     prefix = f"Would run {route.pre_audio_action} -> " if route.pre_audio_action else "Would "
     return f"{prefix}play {shard_type} '{media}' on {player_text}{extras}"

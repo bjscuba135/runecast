@@ -31,17 +31,22 @@ from .const import (
     CONF_READER_DEVICE,
     CONF_READER_LED,
     CONF_READER_NAME,
+    CONF_READER_ON_VIDEO_END,
+    CONF_READER_ON_VIDEO_PAUSE,
     CONF_READER_PLAYER,
     CONF_READER_PLEX_FILMS_LIBRARY,
     CONF_READER_PLEX_TV_LIBRARY,
     CONF_READER_PRE_AUDIO_ACTION,
+    CONF_READER_PRE_TV_ACTION,
     CONF_READER_PRE_VIDEO_ACTION,
     CONF_READER_ROLE,
     CONF_READER_ROLE_LABEL,
     CONF_READER_RUNEBOUND,
     CONF_READER_SCENES_ENABLED,
     CONF_READER_TESTING_MODE,
+    CONF_READER_TV_POWER,
     CONF_READER_VIDEO_ENABLED,
+    CONF_READER_VIDEO_END_TIMEOUT,
     CONF_READER_VIDEO_PLAYER,
     CONF_READER_VOLUME,
     CONF_READERS,
@@ -51,6 +56,7 @@ from .const import (
     DEFAULT_PLEX_TV_LIBRARY,
     DEFAULT_READER_VOLUME,
     DEFAULT_RUNEBOUND_MODE,
+    DEFAULT_VIDEO_END_TIMEOUT,
     DOMAIN,
     ENTRY_TYPE_HUB,
     ENTRY_TYPE_READER,
@@ -179,7 +185,22 @@ def _find_last_shard_entity(
 
 def _list_pre_video_actions(hass: HomeAssistant) -> list[dict[str, str]]:
     items: list[dict[str, str]] = []
-    for domain, kind in (("script", "Script"), ("scene", "Scene")):
+    for domain, kind in (
+        ("input_boolean", "Toggle"),
+        ("switch", "Switch"),
+        ("script", "Script"),
+        ("scene", "Scene"),
+    ):
+        for st in hass.states.async_all(domain):
+            name = str(st.attributes.get("friendly_name") or st.entity_id)
+            items.append({"entity_id": st.entity_id, "name": name, "kind": kind})
+    items.sort(key=lambda item: (item["kind"], item["name"].lower(), item["entity_id"].lower()))
+    return items
+
+
+def _list_tv_power_entities(hass: HomeAssistant) -> list[dict[str, str]]:
+    items: list[dict[str, str]] = []
+    for domain, kind in (("media_player", "Media Player"), ("switch", "Switch")):
         for st in hass.states.async_all(domain):
             name = str(st.attributes.get("friendly_name") or st.entity_id)
             items.append({"entity_id": st.entity_id, "name": name, "kind": kind})
@@ -270,7 +291,16 @@ async def ws_runecast_overview(
             or "",
             "suggested_player": dev.suggested_player or "",
             "video_player": str(cfg.get(CONF_READER_VIDEO_PLAYER) or "").strip(),
+            "tv_power_entity": str(cfg.get(CONF_READER_TV_POWER) or "").strip(),
             "pre_video_action": str(cfg.get(CONF_READER_PRE_VIDEO_ACTION) or "").strip(),
+            "pre_tv_action": str(cfg.get(CONF_READER_PRE_TV_ACTION) or "").strip(),
+            "on_video_pause_action": str(cfg.get(CONF_READER_ON_VIDEO_PAUSE) or "").strip(),
+            "on_video_end_action": str(cfg.get(CONF_READER_ON_VIDEO_END) or "").strip(),
+            "video_end_timeout": int(
+                cfg.get(CONF_READER_VIDEO_END_TIMEOUT, DEFAULT_VIDEO_END_TIMEOUT)
+                if cfg.get(CONF_READER_VIDEO_END_TIMEOUT) is not None
+                else DEFAULT_VIDEO_END_TIMEOUT
+            ),
             "pre_audio_action": str(cfg.get(CONF_READER_PRE_AUDIO_ACTION) or "").strip(),
             "plex_films_library": str(cfg.get(CONF_READER_PLEX_FILMS_LIBRARY) or "").strip(),
             "plex_tv_library": str(cfg.get(CONF_READER_PLEX_TV_LIBRARY) or "").strip(),
@@ -335,7 +365,16 @@ async def ws_runecast_overview(
                 "target_player": cfg.get(CONF_READER_PLAYER) or "",
                 "suggested_player": "",
                 "video_player": str(cfg.get(CONF_READER_VIDEO_PLAYER) or "").strip(),
+                "tv_power_entity": str(cfg.get(CONF_READER_TV_POWER) or "").strip(),
                 "pre_video_action": str(cfg.get(CONF_READER_PRE_VIDEO_ACTION) or "").strip(),
+                "pre_tv_action": str(cfg.get(CONF_READER_PRE_TV_ACTION) or "").strip(),
+                "on_video_pause_action": str(cfg.get(CONF_READER_ON_VIDEO_PAUSE) or "").strip(),
+                "on_video_end_action": str(cfg.get(CONF_READER_ON_VIDEO_END) or "").strip(),
+                "video_end_timeout": int(
+                    cfg.get(CONF_READER_VIDEO_END_TIMEOUT, DEFAULT_VIDEO_END_TIMEOUT)
+                    if cfg.get(CONF_READER_VIDEO_END_TIMEOUT) is not None
+                    else DEFAULT_VIDEO_END_TIMEOUT
+                ),
                 "pre_audio_action": str(cfg.get(CONF_READER_PRE_AUDIO_ACTION) or "").strip(),
                 "plex_films_library": str(cfg.get(CONF_READER_PLEX_FILMS_LIBRARY) or "").strip(),
                 "plex_tv_library": str(cfg.get(CONF_READER_PLEX_TV_LIBRARY) or "").strip(),
@@ -409,6 +448,7 @@ async def ws_runecast_overview(
             "remotes": _list_entities_for_domain(hass, "remote"),
             "buttons": _list_entities_for_domain(hass, "button"),
             "pre_video_actions": _list_pre_video_actions(hass),
+            "tv_power_entities": _list_tv_power_entities(hass),
             "action_labels": [
                 {"label": lbl, "type": stype, "fixed_cmd": fixed}
                 for lbl, (stype, fixed) in ACTION_LABELS.items()
@@ -424,7 +464,14 @@ async def ws_runecast_overview(
         vol.Required("device_id"): str,
         vol.Required("target_player"): str,
         vol.Optional("video_player"): vol.Any(str, None),
+        vol.Optional("tv_power_entity"): vol.Any(str, None),
         vol.Optional("pre_video_action"): vol.Any(str, None),
+        vol.Optional("pre_tv_action"): vol.Any(str, None),
+        vol.Optional("on_video_pause_action"): vol.Any(str, None),
+        vol.Optional("on_video_end_action"): vol.Any(str, None),
+        vol.Optional("video_end_timeout"): vol.All(
+            vol.Coerce(int), vol.Range(min=0, max=180)
+        ),
         vol.Optional("pre_audio_action"): vol.Any(str, None),
         vol.Optional("plex_films_library"): vol.Any(str, None),
         vol.Optional("plex_tv_library"): vol.Any(str, None),
@@ -462,6 +509,19 @@ async def ws_runecast_save_reader(
     pre_action = msg.get("pre_video_action")
     reader_cfg[CONF_READER_PRE_VIDEO_ACTION] = (
         pre_action.strip() if isinstance(pre_action, str) else ""
+    )
+    tv_pwr = msg.get("tv_power_entity")
+    reader_cfg[CONF_READER_TV_POWER] = tv_pwr.strip() if isinstance(tv_pwr, str) else ""
+    pre_tv = msg.get("pre_tv_action")
+    reader_cfg[CONF_READER_PRE_TV_ACTION] = pre_tv.strip() if isinstance(pre_tv, str) else ""
+    on_pause = msg.get("on_video_pause_action")
+    reader_cfg[CONF_READER_ON_VIDEO_PAUSE] = (
+        on_pause.strip() if isinstance(on_pause, str) else ""
+    )
+    on_end = msg.get("on_video_end_action")
+    reader_cfg[CONF_READER_ON_VIDEO_END] = on_end.strip() if isinstance(on_end, str) else ""
+    reader_cfg[CONF_READER_VIDEO_END_TIMEOUT] = int(
+        msg.get("video_end_timeout", DEFAULT_VIDEO_END_TIMEOUT)
     )
     pre_audio = msg.get("pre_audio_action")
     reader_cfg[CONF_READER_PRE_AUDIO_ACTION] = (
@@ -596,7 +656,12 @@ async def ws_runecast_reset_reader(
     reset_cfg: dict[str, Any] = {
         CONF_READER_PLAYER: str(suggested_player),
         CONF_READER_VIDEO_PLAYER: "",
+        CONF_READER_TV_POWER: "",
         CONF_READER_PRE_VIDEO_ACTION: "",
+        CONF_READER_PRE_TV_ACTION: "",
+        CONF_READER_ON_VIDEO_PAUSE: "",
+        CONF_READER_ON_VIDEO_END: "",
+        CONF_READER_VIDEO_END_TIMEOUT: DEFAULT_VIDEO_END_TIMEOUT,
         CONF_READER_PRE_AUDIO_ACTION: "",
         CONF_READER_PLEX_FILMS_LIBRARY: "",
         CONF_READER_PLEX_TV_LIBRARY: "",

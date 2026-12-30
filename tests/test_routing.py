@@ -28,11 +28,13 @@ routing_mod = importlib.util.module_from_spec(routing_spec)
 sys.modules["runecast_routing_test_pkg.routing"] = routing_mod
 routing_spec.loader.exec_module(routing_mod)
 
+action_service_for_entity = routing_mod.action_service_for_entity
 build_player_option_map = routing_mod.build_player_option_map
 classify_media_player = routing_mod.classify_media_player
 describe_dry_run_action = routing_mod.describe_dry_run_action
 filter_media_players = routing_mod.filter_media_players
 is_shard_allowed = routing_mod.is_shard_allowed
+is_toggle_entity = routing_mod.is_toggle_entity
 merge_reader_maps = routing_mod.merge_reader_maps
 resolve_effective_volume = routing_mod.resolve_effective_volume
 resolve_reader_route = routing_mod.resolve_reader_route
@@ -383,7 +385,7 @@ class TestRuneCastRouting(unittest.TestCase):
                 route,
                 resolved_player="media_player.room_tv",
             ),
-            "Would run script.cinema_on -> play plex_film 'Paddington' (library: Kids Films) on media_player.room_tv",
+            "Would activate script.cinema_on -> play plex_film 'Paddington' (library: Kids Films) on media_player.room_tv",
         )
         self.assertEqual(
             describe_dry_run_action("cmd", "pause", route, resolved_player="media_player.room_speaker"),
@@ -393,6 +395,56 @@ class TestRuneCastRouting(unittest.TestCase):
             describe_dry_run_action("scene", "scene.bedtime", route),
             "Blocked: scenes shards are disabled on this device (scene: scene.bedtime)",
         )
+
+    def test_action_service_and_video_lifecycle_routing(self) -> None:
+        self.assertEqual(action_service_for_entity("input_boolean.cinema_mode"), ("input_boolean", "turn_on"))
+        self.assertEqual(action_service_for_entity("input_boolean.cinema_mode", turn_off=True), ("input_boolean", "turn_off"))
+        self.assertEqual(action_service_for_entity("switch.tv_plug", turn_off=True), ("switch", "turn_off"))
+        self.assertEqual(action_service_for_entity("media_player.room_tv"), ("media_player", "turn_on"))
+        self.assertEqual(action_service_for_entity("script.tv_mode"), ("script", "turn_on"))
+        self.assertIsNone(action_service_for_entity("script.tv_mode", turn_off=True))
+        self.assertEqual(action_service_for_entity("scene.movie"), ("scene", "turn_on"))
+        self.assertIsNone(action_service_for_entity("scene.movie", turn_off=True))
+        self.assertTrue(is_toggle_entity("input_boolean.cinema_mode"))
+        self.assertTrue(is_toggle_entity("switch.amp"))
+        self.assertFalse(is_toggle_entity("script.tv_mode"))
+
+        hub = {
+            "readers": {
+                "dev-lounge": {
+                    "target_player": "media_player.room_speaker",
+                    "video_player": "media_player.room_apple_tv",
+                    "tv_power_entity": "media_player.room_tv",
+                    "pre_video_action": "input_boolean.cinema_mode",
+                    "pre_tv_action": "input_boolean.tv_mode",
+                    "on_video_pause_action": "script.pause_lights",
+                    "on_video_end_action": "script.lights_normal",
+                    "video_end_timeout": 250,
+                }
+            }
+        }
+        route = resolve_reader_route(hub, "dev-lounge")
+        self.assertEqual(route.tv_power_entity, "media_player.room_tv")
+        self.assertEqual(route.pre_video_action, "input_boolean.cinema_mode")
+        self.assertEqual(route.pre_tv_action, "input_boolean.tv_mode")
+        self.assertEqual(route.on_video_pause_action, "script.pause_lights")
+        self.assertEqual(route.on_video_end_action, "script.lights_normal")
+        self.assertEqual(route.video_end_timeout, 180)
+
+        film_msg = describe_dry_run_action(
+            "plex_film", "Example Film", route, resolved_player="media_player.room_apple_tv"
+        )
+        self.assertIn("power on media_player.room_tv", film_msg)
+        self.assertIn("activate input_boolean.cinema_mode", film_msg)
+        self.assertIn("on pause: script.pause_lights", film_msg)
+        self.assertIn("auto-off input_boolean.cinema_mode after 180m pause", film_msg)
+        self.assertIn("on end: script.lights_normal", film_msg)
+
+        tv_msg = describe_dry_run_action(
+            "plex_show", "Example Show", route, resolved_player="media_player.room_apple_tv"
+        )
+        self.assertIn("activate input_boolean.tv_mode", tv_msg)
+        self.assertNotIn("input_boolean.cinema_mode", tv_msg)
 
 
 if __name__ == "__main__":

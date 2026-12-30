@@ -8,7 +8,7 @@ DOMAIN = "runecast"
 FLASHER_URL = "https://bjscuba135.github.io/runecast/"
 PANEL_URL_PATH = "runecast"
 PANEL_STATIC_URL = "/runecast-static/runecast-panel.js"
-PANEL_VERSION = "0.1.0-beta.16"
+PANEL_VERSION = "0.1.0-beta.17"
 
 # Config / Options keys
 CONF_NAME = "name"
@@ -33,7 +33,12 @@ CONF_READER_ROLE_LABEL = "reader_role_label"
 CONF_READER_AREA = "reader_area"
 CONF_READER_PLAYER = "target_player"
 CONF_READER_VIDEO_PLAYER = "video_player"
+CONF_READER_TV_POWER = "tv_power_entity"
 CONF_READER_PRE_VIDEO_ACTION = "pre_video_action"
+CONF_READER_PRE_TV_ACTION = "pre_tv_action"
+CONF_READER_ON_VIDEO_PAUSE = "on_video_pause_action"
+CONF_READER_ON_VIDEO_END = "on_video_end_action"
+CONF_READER_VIDEO_END_TIMEOUT = "video_end_timeout"
 CONF_READER_PRE_AUDIO_ACTION = "pre_audio_action"
 CONF_READER_AUDIO_ENABLED = "audio_enabled"
 CONF_READER_VIDEO_ENABLED = "video_enabled"
@@ -57,6 +62,7 @@ DEFAULT_NAME = "RuneCast"
 DEFAULT_RUNEBOUND_MODE = False
 DEFAULT_DEBOUNCE_SECONDS = 4
 DEFAULT_READER_VOLUME = 0
+DEFAULT_VIDEO_END_TIMEOUT = 10
 DEFAULT_PLEX_FILMS_LIBRARY = "Films"
 DEFAULT_PLEX_TV_LIBRARY = "TV programmes"
 
