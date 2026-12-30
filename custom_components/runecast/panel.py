@@ -30,6 +30,10 @@ from .const import (
     CONF_READER_CONTROLS_ENABLED,
     CONF_READER_DEVICE,
     CONF_READER_LED,
+    CONF_READER_LED_EFFECT,
+    CONF_READER_LED_FLASH_SECONDS,
+    CONF_READER_LED_IDLE_ACTION,
+    CONF_READER_LED_MODE,
     CONF_READER_NAME,
     CONF_READER_ON_VIDEO_END,
     CONF_READER_ON_VIDEO_PAUSE,
@@ -52,6 +56,9 @@ from .const import (
     CONF_READERS,
     CONF_RUNEBOUND_MODE,
     DEFAULT_DEBOUNCE_SECONDS,
+    DEFAULT_LED_FLASH_SECONDS,
+    DEFAULT_LED_IDLE_ACTION,
+    DEFAULT_LED_MODE,
     DEFAULT_PLEX_FILMS_LIBRARY,
     DEFAULT_PLEX_TV_LIBRARY,
     DEFAULT_READER_VOLUME,
@@ -69,6 +76,7 @@ from .const import (
 from .discovery import group_discovered_devices
 from .ndef import parse_shard_payload
 from .registry import discover_rune_devices, get_filtered_media_players
+from .routing import light_supports_rgb
 
 
 def _find_hub_entry(hass: HomeAssistant) -> ConfigEntry | None:
@@ -222,6 +230,26 @@ def _read_last_shard_meta(
     return False, None
 
 
+def _list_lights_with_meta(hass: HomeAssistant) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    for st in hass.states.async_all("light"):
+        attrs = st.attributes
+        supports_rgb = light_supports_rgb(attrs.get("supported_color_modes"))
+        raw_fx = attrs.get("effect_list")
+        effects = [str(fx) for fx in raw_fx if fx] if isinstance(raw_fx, (list, tuple)) else []
+        items.append(
+            {
+                "entity_id": st.entity_id,
+                "name": str(attrs.get("friendly_name") or st.entity_id),
+                "kind": "RGB" if supports_rgb else "Light",
+                "supports_rgb": supports_rgb,
+                "effect_list": effects,
+            }
+        )
+    items.sort(key=lambda item: (item["name"].lower(), item["entity_id"].lower()))
+    return items
+
+
 def _list_entities_for_domain(hass: HomeAssistant, domain: str) -> list[dict[str, str]]:
     items: list[dict[str, str]] = []
     for st in hass.states.async_all(domain):
@@ -310,6 +338,16 @@ async def ws_runecast_overview(
             "scenes_enabled": bool(cfg.get(CONF_READER_SCENES_ENABLED, True)),
             "testing_mode": bool(cfg.get(CONF_READER_TESTING_MODE, False)),
             "led_light": effective_led,
+            "led_mode": str(cfg.get(CONF_READER_LED_MODE) or DEFAULT_LED_MODE).strip(),
+            "led_flash_seconds": int(
+                cfg.get(CONF_READER_LED_FLASH_SECONDS, DEFAULT_LED_FLASH_SECONDS)
+                if cfg.get(CONF_READER_LED_FLASH_SECONDS) is not None
+                else DEFAULT_LED_FLASH_SECONDS
+            ),
+            "led_effect": str(cfg.get(CONF_READER_LED_EFFECT) or "").strip(),
+            "led_idle_action": str(
+                cfg.get(CONF_READER_LED_IDLE_ACTION) or DEFAULT_LED_IDLE_ACTION
+            ).strip(),
             "runebound_mode": bool(cfg[CONF_READER_RUNEBOUND])
             if has_runebound
             else bool(hub_merged.get(CONF_RUNEBOUND_MODE, DEFAULT_RUNEBOUND_MODE)),
@@ -384,6 +422,16 @@ async def ws_runecast_overview(
                 "scenes_enabled": bool(cfg.get(CONF_READER_SCENES_ENABLED, True)),
                 "testing_mode": bool(cfg.get(CONF_READER_TESTING_MODE, False)),
                 "led_light": cfg.get(CONF_READER_LED) or "",
+                "led_mode": str(cfg.get(CONF_READER_LED_MODE) or DEFAULT_LED_MODE).strip(),
+                "led_flash_seconds": int(
+                    cfg.get(CONF_READER_LED_FLASH_SECONDS, DEFAULT_LED_FLASH_SECONDS)
+                    if cfg.get(CONF_READER_LED_FLASH_SECONDS) is not None
+                    else DEFAULT_LED_FLASH_SECONDS
+                ),
+                "led_effect": str(cfg.get(CONF_READER_LED_EFFECT) or "").strip(),
+                "led_idle_action": str(
+                    cfg.get(CONF_READER_LED_IDLE_ACTION) or DEFAULT_LED_IDLE_ACTION
+                ).strip(),
                 "runebound_mode": bool(
                     cfg.get(
                         CONF_READER_RUNEBOUND,
@@ -444,7 +492,7 @@ async def ws_runecast_overview(
                 allowed_players=hub_merged.get(CONF_ALLOWED_PLAYERS),
             ),
             "all_media_players": _list_entities_for_domain(hass, "media_player"),
-            "lights": _list_entities_for_domain(hass, "light"),
+            "lights": _list_lights_with_meta(hass),
             "remotes": _list_entities_for_domain(hass, "remote"),
             "buttons": _list_entities_for_domain(hass, "button"),
             "pre_video_actions": _list_pre_video_actions(hass),
@@ -481,6 +529,12 @@ async def ws_runecast_overview(
         vol.Optional("scenes_enabled"): bool,
         vol.Optional("testing_mode"): bool,
         vol.Optional("led_light"): vol.Any(str, None),
+        vol.Optional("led_mode"): str,
+        vol.Optional("led_flash_seconds"): vol.All(
+            vol.Coerce(int), vol.Range(min=1, max=15)
+        ),
+        vol.Optional("led_effect"): vol.Any(str, None),
+        vol.Optional("led_idle_action"): str,
         vol.Required("runebound_mode"): bool,
         vol.Required("default_volume"): vol.All(
             vol.Coerce(int), vol.Range(min=0, max=100)
@@ -502,6 +556,17 @@ async def ws_runecast_save_reader(
     }
     led_light = msg.get("led_light")
     reader_cfg[CONF_READER_LED] = led_light.strip() if isinstance(led_light, str) else ""
+    reader_cfg[CONF_READER_LED_MODE] = str(
+        msg.get("led_mode") or DEFAULT_LED_MODE
+    ).strip()
+    reader_cfg[CONF_READER_LED_FLASH_SECONDS] = int(
+        msg.get("led_flash_seconds", DEFAULT_LED_FLASH_SECONDS)
+    )
+    fx_val = msg.get("led_effect")
+    reader_cfg[CONF_READER_LED_EFFECT] = fx_val.strip() if isinstance(fx_val, str) else ""
+    reader_cfg[CONF_READER_LED_IDLE_ACTION] = str(
+        msg.get("led_idle_action") or DEFAULT_LED_IDLE_ACTION
+    ).strip()
     vid_player = msg.get("video_player")
     reader_cfg[CONF_READER_VIDEO_PLAYER] = (
         vid_player.strip() if isinstance(vid_player, str) else ""
@@ -571,6 +636,12 @@ async def ws_runecast_save_reader(
         vol.Required("default_player"): str,
         vol.Optional("allowed_players", default=[]): [str],
         vol.Optional("led_light"): vol.Any(str, None),
+        vol.Optional("led_mode"): str,
+        vol.Optional("led_flash_seconds"): vol.All(
+            vol.Coerce(int), vol.Range(min=1, max=15)
+        ),
+        vol.Optional("led_effect"): vol.Any(str, None),
+        vol.Optional("led_idle_action"): str,
         vol.Required("runebound_mode"): bool,
         vol.Required("debounce_seconds"): vol.All(
             vol.Coerce(int), vol.Range(min=0, max=30)
@@ -671,6 +742,10 @@ async def ws_runecast_reset_reader(
         CONF_READER_SCENES_ENABLED: True,
         CONF_READER_TESTING_MODE: False,
         CONF_READER_LED: "",
+        CONF_READER_LED_MODE: DEFAULT_LED_MODE,
+        CONF_READER_LED_FLASH_SECONDS: DEFAULT_LED_FLASH_SECONDS,
+        CONF_READER_LED_EFFECT: "",
+        CONF_READER_LED_IDLE_ACTION: DEFAULT_LED_IDLE_ACTION,
         CONF_READER_RUNEBOUND: bool(
             hub_merged.get(CONF_RUNEBOUND_MODE, DEFAULT_RUNEBOUND_MODE)
         ),

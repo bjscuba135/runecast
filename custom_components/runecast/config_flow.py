@@ -29,6 +29,10 @@ from .const import (
     CONF_READER_CONTROLS_ENABLED,
     CONF_READER_DEVICE,
     CONF_READER_LED,
+    CONF_READER_LED_EFFECT,
+    CONF_READER_LED_FLASH_SECONDS,
+    CONF_READER_LED_IDLE_ACTION,
+    CONF_READER_LED_MODE,
     CONF_READER_NAME,
     CONF_READER_ON_VIDEO_END,
     CONF_READER_ON_VIDEO_PAUSE,
@@ -51,6 +55,9 @@ from .const import (
     CONF_READERS,
     CONF_RUNEBOUND_MODE,
     DEFAULT_DEBOUNCE_SECONDS,
+    DEFAULT_LED_FLASH_SECONDS,
+    DEFAULT_LED_IDLE_ACTION,
+    DEFAULT_LED_MODE,
     DEFAULT_NAME,
     DEFAULT_PLEX_FILMS_LIBRARY,
     DEFAULT_PLEX_TV_LIBRARY,
@@ -220,6 +227,16 @@ def _normalize_reader_options(
     return {
         CONF_READER_PLAYER: str(user_input[CONF_READER_PLAYER]),
         CONF_READER_LED: str(user_input.get(CONF_READER_LED) or "").strip(),
+        CONF_READER_LED_MODE: str(base.get(CONF_READER_LED_MODE) or DEFAULT_LED_MODE).strip(),
+        CONF_READER_LED_FLASH_SECONDS: int(
+            base.get(CONF_READER_LED_FLASH_SECONDS, DEFAULT_LED_FLASH_SECONDS)
+            if base.get(CONF_READER_LED_FLASH_SECONDS) is not None
+            else DEFAULT_LED_FLASH_SECONDS
+        ),
+        CONF_READER_LED_EFFECT: str(base.get(CONF_READER_LED_EFFECT) or "").strip(),
+        CONF_READER_LED_IDLE_ACTION: str(
+            base.get(CONF_READER_LED_IDLE_ACTION) or DEFAULT_LED_IDLE_ACTION
+        ).strip(),
         CONF_READER_VIDEO_PLAYER: str(user_input.get(CONF_READER_VIDEO_PLAYER) or "").strip(),
         CONF_READER_TV_POWER: str(base.get(CONF_READER_TV_POWER) or "").strip(),
         CONF_READER_PRE_VIDEO_ACTION: str(user_input.get(CONF_READER_PRE_VIDEO_ACTION) or "").strip(),

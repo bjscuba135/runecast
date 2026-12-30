@@ -50,6 +50,10 @@ from .const import (
     CONF_READER_CONTROLS_ENABLED,
     CONF_READER_DEVICE,
     CONF_READER_LED,
+    CONF_READER_LED_EFFECT,
+    CONF_READER_LED_FLASH_SECONDS,
+    CONF_READER_LED_IDLE_ACTION,
+    CONF_READER_LED_MODE,
     CONF_READER_NAME,
     CONF_READER_ON_VIDEO_END,
     CONF_READER_ON_VIDEO_PAUSE,
@@ -72,15 +76,23 @@ from .const import (
     CONF_READERS,
     CONF_RUNEBOUND_MODE,
     DEFAULT_DEBOUNCE_SECONDS,
+    DEFAULT_LED_FLASH_SECONDS,
+    DEFAULT_LED_IDLE_ACTION,
+    DEFAULT_LED_MODE,
     DEFAULT_PLEX_FILMS_LIBRARY,
     DEFAULT_PLEX_TV_LIBRARY,
     DEFAULT_READER_VOLUME,
+    DEFAULT_RGB,
     DEFAULT_RUNEBOUND_MODE,
     DEFAULT_VIDEO_END_TIMEOUT,
     DOMAIN,
     ENTRY_TYPE_HUB,
     ENTRY_TYPE_READER,
     EVENT_SHARD_SCANNED,
+    LED_IDLE_DIM_AMBER,
+    LED_IDLE_OFF,
+    LED_MODE_FLASH_RESTORE,
+    LED_MODE_PERSISTENT,
     SERVICE_PLAY_SHARD,
     SERVICE_WRITE_SHARD,
     SIGNAL_READERS_CHANGED,
@@ -92,6 +104,8 @@ from .registry import discover_rune_devices
 from .routing import (
     ReaderRoute,
     action_service_for_entity,
+    build_light_restore_call,
+    build_light_turn_on_data,
     describe_dry_run_action,
     is_shard_allowed,
     is_toggle_entity,
@@ -162,6 +176,21 @@ def _sync_reader_store(hass: HomeAssistant, entry: ConfigEntry) -> str:
     }
     led_val = merged.get(CONF_READER_LED)
     reader_cfg[CONF_READER_LED] = led_val.strip() if isinstance(led_val, str) else ""
+    reader_cfg[CONF_READER_LED_MODE] = str(
+        merged.get(CONF_READER_LED_MODE) or DEFAULT_LED_MODE
+    ).strip()
+    raw_fs = merged.get(CONF_READER_LED_FLASH_SECONDS, DEFAULT_LED_FLASH_SECONDS)
+    try:
+        reader_cfg[CONF_READER_LED_FLASH_SECONDS] = max(
+            1, min(15, int(DEFAULT_LED_FLASH_SECONDS if raw_fs is None else raw_fs))
+        )
+    except (TypeError, ValueError):
+        reader_cfg[CONF_READER_LED_FLASH_SECONDS] = DEFAULT_LED_FLASH_SECONDS
+    fx_val = merged.get(CONF_READER_LED_EFFECT)
+    reader_cfg[CONF_READER_LED_EFFECT] = fx_val.strip() if isinstance(fx_val, str) else ""
+    reader_cfg[CONF_READER_LED_IDLE_ACTION] = str(
+        merged.get(CONF_READER_LED_IDLE_ACTION) or DEFAULT_LED_IDLE_ACTION
+    ).strip()
     vid_val = merged.get(CONF_READER_VIDEO_PLAYER)
     reader_cfg[CONF_READER_VIDEO_PLAYER] = vid_val.strip() if isinstance(vid_val, str) else ""
     pre_val = merged.get(CONF_READER_PRE_VIDEO_ACTION)
@@ -227,6 +256,21 @@ def async_update_reader_settings(
     }
     led_val = merged.get(CONF_READER_LED)
     new_opts[CONF_READER_LED] = led_val.strip() if isinstance(led_val, str) else ""
+    new_opts[CONF_READER_LED_MODE] = str(
+        merged.get(CONF_READER_LED_MODE) or DEFAULT_LED_MODE
+    ).strip()
+    raw_fs = merged.get(CONF_READER_LED_FLASH_SECONDS, DEFAULT_LED_FLASH_SECONDS)
+    try:
+        new_opts[CONF_READER_LED_FLASH_SECONDS] = max(
+            1, min(15, int(DEFAULT_LED_FLASH_SECONDS if raw_fs is None else raw_fs))
+        )
+    except (TypeError, ValueError):
+        new_opts[CONF_READER_LED_FLASH_SECONDS] = DEFAULT_LED_FLASH_SECONDS
+    fx_val = merged.get(CONF_READER_LED_EFFECT)
+    new_opts[CONF_READER_LED_EFFECT] = fx_val.strip() if isinstance(fx_val, str) else ""
+    new_opts[CONF_READER_LED_IDLE_ACTION] = str(
+        merged.get(CONF_READER_LED_IDLE_ACTION) or DEFAULT_LED_IDLE_ACTION
+    ).strip()
     vid_val = merged.get(CONF_READER_VIDEO_PLAYER)
     new_opts[CONF_READER_VIDEO_PLAYER] = vid_val.strip() if isinstance(vid_val, str) else ""
     pre_val = merged.get(CONF_READER_PRE_VIDEO_ACTION)
@@ -272,6 +316,8 @@ class RuneCastRuntime:
         self._sleep_cancel = None
         self._sleep_player: str | None = None
         self._video_sessions: dict[str, dict[str, Any]] = {}
+        self._led_restore_cancels: dict[str, Any] = {}
+        self._led_snapshots: dict[str, dict[str, Any]] = {}
         self._unsubs: list[Any] = []
 
     @property
@@ -354,6 +400,10 @@ class RuneCastRuntime:
         for dev_id in list(self._video_sessions):
             self._cancel_video_end_timer(dev_id)
         self._video_sessions.clear()
+        for cancel in list(self._led_restore_cancels.values()):
+            cancel()
+        self._led_restore_cancels.clear()
+        self._led_snapshots.clear()
 
     async def _invoke_entity_action(
         self, entity_id: str | None, *, turn_off: bool = False
@@ -520,17 +570,77 @@ class RuneCastRuntime:
         )
 
     async def _set_led_for_shard(
-        self, shard_type: str, led_light: str | None = None
+        self,
+        shard_type: str,
+        route: ReaderRoute | None = None,
+        led_light: str | None = None,
     ) -> None:
-        light_entity = led_light or self.config.get(CONF_LED_LIGHT)
+        if route is not None:
+            light_entity = route.led_light
+        else:
+            light_entity = led_light or self.config.get(CONF_LED_LIGHT)
         if not light_entity:
             return
+
+        st = self.hass.states.get(light_entity)
+        attrs = dict(st.attributes) if st is not None else {}
         rgb = category_rgb(shard_type)
+        mode = route.led_mode if route is not None else DEFAULT_LED_MODE
+        effect = route.led_effect if route is not None else None
+        turn_on_data = build_light_turn_on_data(
+            light_entity,
+            rgb,
+            supported_color_modes=attrs.get("supported_color_modes"),
+            effect=effect,
+            effect_list=attrs.get("effect_list"),
+        )
+
+        if mode == LED_MODE_FLASH_RESTORE:
+            if light_entity not in self._led_snapshots:
+                self._led_snapshots[light_entity] = {
+                    "state": st.state if st is not None else "off",
+                    "brightness": attrs.get("brightness"),
+                    "rgb_color": attrs.get("rgb_color"),
+                    "hs_color": attrs.get("hs_color"),
+                    "xy_color": attrs.get("xy_color"),
+                    "color_temp_kelvin": attrs.get("color_temp_kelvin"),
+                    "color_mode": attrs.get("color_mode"),
+                    "effect": attrs.get("effect"),
+                }
+            old_cancel = self._led_restore_cancels.pop(light_entity, None)
+            if old_cancel is not None:
+                old_cancel()
+
+            await self.hass.services.async_call(
+                "light", "turn_on", turn_on_data, blocking=False
+            )
+
+            flash_s = (
+                route.led_flash_seconds
+                if route is not None
+                else DEFAULT_LED_FLASH_SECONDS
+            )
+
+            @callback
+            def _restore(_now: Any) -> None:
+                self._led_restore_cancels.pop(light_entity, None)
+                snap = self._led_snapshots.pop(light_entity, None)
+                if snap is None:
+                    return
+                svc, svc_data = build_light_restore_call(light_entity, snap)
+                self.hass.async_create_task(
+                    self.hass.services.async_call(
+                        "light", svc, svc_data, blocking=False
+                    )
+                )
+
+            self._led_restore_cancels[light_entity] = async_call_later(
+                self.hass, timedelta(seconds=flash_s), _restore
+            )
+            return
+
         await self.hass.services.async_call(
-            "light",
-            "turn_on",
-            {"entity_id": light_entity, "rgb_color": list(rgb)},
-            blocking=False,
+            "light", "turn_on", turn_on_data, blocking=False
         )
 
     async def _resolve_player(
@@ -684,6 +794,27 @@ class RuneCastRuntime:
         ent = er.async_get(self.hass).async_get(entity_id)
         device_id = ent.device_id if ent is not None else None
         route = self._resolve_device_route(device_id)
+        if (
+            not route.testing_mode
+            and route.led_light
+            and route.led_mode == LED_MODE_PERSISTENT
+        ):
+            if route.led_idle_action == LED_IDLE_OFF:
+                await self.hass.services.async_call(
+                    "light", "turn_off", {"entity_id": route.led_light}, blocking=False
+                )
+            elif route.led_idle_action == LED_IDLE_DIM_AMBER:
+                st = self.hass.states.get(route.led_light)
+                attrs = dict(st.attributes) if st is not None else {}
+                idle_data = build_light_turn_on_data(
+                    route.led_light,
+                    DEFAULT_RGB,
+                    supported_color_modes=attrs.get("supported_color_modes"),
+                    brightness_pct=15,
+                )
+                await self.hass.services.async_call(
+                    "light", "turn_on", idle_data, blocking=False
+                )
         if not route.runebound_mode or route.testing_mode:
             return
         if device_id and device_id in self._video_sessions:
@@ -785,7 +916,7 @@ class RuneCastRuntime:
             default_player = self.config.get(CONF_DEFAULT_PLAYER)
         reader_volume = route.default_volume if route is not None else 0
 
-        await self._set_led_for_shard(shard.type, led_light=effective_led)
+        await self._set_led_for_shard(shard.type, route=route)
 
         if shard.type == "scene":
             await self.hass.services.async_call(

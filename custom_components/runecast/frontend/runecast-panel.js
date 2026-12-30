@@ -403,6 +403,10 @@ class RuneCastPanel extends HTMLElement {
       scenes_enabled: dev.scenes_enabled !== false,
       testing_mode: Boolean(dev.testing_mode),
       led_light: dev.led_light || "",
+      led_mode: dev.led_mode || "persistent",
+      led_flash_seconds: Number(dev.led_flash_seconds || 3),
+      led_effect: dev.led_effect || "",
+      led_idle_action: dev.led_idle_action || "off",
       default_volume: Number(dev.default_volume || 0),
       runebound_mode: Boolean(dev.runebound_mode),
     };
@@ -1348,6 +1352,7 @@ class RuneCastPanel extends HTMLElement {
       { id: "audio", label: "Audio", dot: d.audio_enabled },
       { id: "video", label: "Video & Cinema", dot: d.video_enabled },
       { id: "controls", label: "Controls & Scenes", dot: d.controls_enabled || d.scenes_enabled },
+      { id: "lighting", label: "Lighting", dot: Boolean(d.led_light) },
     ];
 
     let bodyHtml = "";
@@ -1381,10 +1386,6 @@ class RuneCastPanel extends HTMLElement {
           <span>Runebound Mode <span style="color:var(--rc-muted);font-size:11px">(pause playback when card is lifted)</span></span>
           <span class="toggle-switch"><input type="checkbox" data-draft-bool="runebound_mode" ${d.runebound_mode ? "checked" : ""} /><span class="toggle-track"></span></span>
         </label>
-        <div class="field" style="max-width:460px">
-          <label>RGB Rune Ring</label>
-          <select data-draft-str="led_light">${this._buildOptions(lights, d.led_light, "None (no Rune Ring)")}</select>
-        </div>
         <h3 class="settings-heading" style="margin-top:4px">Device Lifecycle</h3>
         <div class="btn-row">
           <button class="btn" type="button" data-reset-id="${escapeHtml(dev.device_id)}" data-device-name="${escapeHtml(dev.name)}">Reset Defaults</button>
@@ -1492,6 +1493,82 @@ class RuneCastPanel extends HTMLElement {
             </div>
           </div>
         </div>
+      `;
+    } else if (this._settingsSubTab === "lighting") {
+      const selectedLightObj = lights.find((l) => l.entity_id === d.led_light) || null;
+      const effectList = Array.isArray(selectedLightObj?.effect_list)
+        ? selectedLightObj.effect_list
+        : [];
+      const nonRgb = Boolean(selectedLightObj && selectedLightObj.supports_rgb === false);
+      const isFlash = d.led_mode === "flash_restore";
+
+      bodyHtml = `
+        <div class="field" style="max-width:480px">
+          <label>Status Light (Rune Ring, WLED Strip, or Room Lamp)</label>
+          <select data-draft-str="led_light" data-draft-rerender="1">${this._buildOptions(lights, d.led_light, "None (no status light)")}</select>
+        </div>
+        ${
+          d.led_light
+            ? `
+          ${
+            nonRgb
+              ? `<div class="test-readout-box"><span class="hint" style="color:#fcd34d">This light doesn't report RGB colour support — RuneCast will flash/toggle it safely without sending colour values.</span></div>`
+              : ""
+          }
+          <div class="field" style="max-width:480px">
+            <label>Lighting Mode</label>
+            <select data-draft-str="led_mode" data-draft-rerender="1">
+              <option value="persistent"${!isFlash ? " selected" : ""}>Persistent (stays lit while shard is inserted — best for Rune Rings)</option>
+              <option value="flash_restore"${isFlash ? " selected" : ""}>Flash &amp; Restore (pulses colour then restores exact previous state — best for WLED &amp; lamps)</option>
+            </select>
+          </div>
+          <div class="form-grid">
+            ${
+              isFlash
+                ? `
+              <div class="field">
+                <label>Flash Duration (seconds, 1–15)</label>
+                <input type="number" min="1" max="15" step="1" data-draft-num="led_flash_seconds" value="${escapeHtml(d.led_flash_seconds)}" />
+              </div>
+            `
+                : `
+              <div class="field">
+                <label>When Card is Removed</label>
+                <select data-draft-str="led_idle_action">
+                  <option value="off"${d.led_idle_action === "off" ? " selected" : ""}>Turn off</option>
+                  <option value="dim_amber"${d.led_idle_action === "dim_amber" ? " selected" : ""}>Dim warm amber glow</option>
+                  <option value="keep"${d.led_idle_action === "keep" ? " selected" : ""}>Leave unchanged</option>
+                </select>
+              </div>
+            `
+            }
+            ${
+              effectList.length
+                ? `
+              <div class="field">
+                <label>Optional Light / WLED Effect</label>
+                <select data-draft-str="led_effect">
+                  <option value=""${!d.led_effect ? " selected" : ""}>None (solid colour)</option>
+                  ${effectList
+                    .map(
+                      (fx) =>
+                        `<option value="${escapeHtml(fx)}"${d.led_effect === fx ? " selected" : ""}>${escapeHtml(fx)}</option>`
+                    )
+                    .join("")}
+                </select>
+              </div>
+            `
+                : ""
+            }
+          </div>
+          <span class="hint">${
+            isFlash
+              ? "In <strong>Flash &amp; Restore</strong> mode, RuneCast snapshots brightness, colour, power state, and WLED effect before pulsing — then restores everything exactly how it was."
+              : "In <strong>Persistent</strong> mode, the light glows in each RuneShard's category colour (Amber Music, Emerald Audiobook, Crimson Film, Violet TV, Cyan Control, Magenta Scene)."
+          }</span>
+        `
+            : `<span class="hint">Pick a dedicated Rune Ring, WLED strip, or room lamp to give visual scan feedback.</span>`
+        }
       `;
     } else {
       bodyHtml = `
@@ -1854,6 +1931,10 @@ class RuneCastPanel extends HTMLElement {
         if (!this._settingsDraft) return;
         this._settingsDraft[el.dataset.draftStr] = el.value;
         this._settingsDirty = true;
+        if (el.dataset.draftRerender) {
+          this._renderBody();
+          return;
+        }
         const bar = this.shadowRoot.querySelector(".save-bar > div:first-child");
         if (bar) bar.innerHTML = `<span class="chip chip-dirty">Unsaved changes</span>`;
       });
@@ -1913,6 +1994,10 @@ class RuneCastPanel extends HTMLElement {
             scenes_enabled: Boolean(d.scenes_enabled),
             testing_mode: Boolean(d.testing_mode),
             led_light: d.led_light || null,
+            led_mode: d.led_mode || "persistent",
+            led_flash_seconds: Number(d.led_flash_seconds || 3),
+            led_effect: d.led_effect || null,
+            led_idle_action: d.led_idle_action || "off",
             default_volume: Number(d.default_volume || 0),
             runebound_mode: Boolean(d.runebound_mode),
           });

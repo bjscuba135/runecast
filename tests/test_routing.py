@@ -29,12 +29,15 @@ sys.modules["runecast_routing_test_pkg.routing"] = routing_mod
 routing_spec.loader.exec_module(routing_mod)
 
 action_service_for_entity = routing_mod.action_service_for_entity
+build_light_restore_call = routing_mod.build_light_restore_call
+build_light_turn_on_data = routing_mod.build_light_turn_on_data
 build_player_option_map = routing_mod.build_player_option_map
 classify_media_player = routing_mod.classify_media_player
 describe_dry_run_action = routing_mod.describe_dry_run_action
 filter_media_players = routing_mod.filter_media_players
 is_shard_allowed = routing_mod.is_shard_allowed
 is_toggle_entity = routing_mod.is_toggle_entity
+light_supports_rgb = routing_mod.light_supports_rgb
 merge_reader_maps = routing_mod.merge_reader_maps
 resolve_effective_volume = routing_mod.resolve_effective_volume
 resolve_reader_route = routing_mod.resolve_reader_route
@@ -445,6 +448,121 @@ class TestRuneCastRouting(unittest.TestCase):
         )
         self.assertIn("activate input_boolean.tv_mode", tv_msg)
         self.assertNotIn("input_boolean.cinema_mode", tv_msg)
+
+    def test_smart_lighting_helpers_and_route(self) -> None:
+        self.assertTrue(light_supports_rgb(["rgb"]))
+        self.assertTrue(light_supports_rgb(["color_temp", "hs"]))
+        self.assertFalse(light_supports_rgb(["color_temp"]))
+        self.assertFalse(light_supports_rgb(["onoff"]))
+        self.assertFalse(light_supports_rgb(None))
+
+        rgb_call = build_light_turn_on_data(
+            "light.wled_strip",
+            (245, 158, 11),
+            supported_color_modes=["rgb"],
+            effect="Scan",
+            effect_list=["Solid", "Scan"],
+        )
+        self.assertEqual(
+            rgb_call,
+            {"entity_id": "light.wled_strip", "rgb_color": [245, 158, 11], "effect": "Scan"},
+        )
+
+        # Non-RGB light omits rgb_color and invalid effect
+        white_call = build_light_turn_on_data(
+            "light.hall_bulb",
+            (245, 158, 11),
+            supported_color_modes=["color_temp"],
+            effect="Scan",
+            effect_list=["Solid"],
+            brightness_pct=15,
+        )
+        self.assertEqual(
+            white_call,
+            {"entity_id": "light.hall_bulb", "brightness_pct": 15},
+        )
+
+        # onoff-only light omits brightness_pct too
+        onoff_call = build_light_turn_on_data(
+            "light.lamp_plug",
+            (245, 158, 11),
+            supported_color_modes=["onoff"],
+            brightness_pct=15,
+        )
+        self.assertEqual(onoff_call, {"entity_id": "light.lamp_plug"})
+
+        # Restore calls: off vs rgb+effect vs color_temp (no conflicting color keys)
+        self.assertEqual(
+            build_light_restore_call("light.wled_strip", {"state": "off"}),
+            ("turn_off", {"entity_id": "light.wled_strip"}),
+        )
+        self.assertEqual(
+            build_light_restore_call(
+                "light.wled_strip",
+                {
+                    "state": "on",
+                    "brightness": 180,
+                    "color_mode": "rgb",
+                    "rgb_color": [10, 20, 30],
+                    "color_temp_kelvin": 2700,
+                    "effect": "Fireplace",
+                },
+            ),
+            (
+                "turn_on",
+                {
+                    "entity_id": "light.wled_strip",
+                    "brightness": 180,
+                    "rgb_color": [10, 20, 30],
+                    "effect": "Fireplace",
+                },
+            ),
+        )
+        self.assertEqual(
+            build_light_restore_call(
+                "light.hall_bulb",
+                {
+                    "state": "on",
+                    "brightness": 200,
+                    "color_mode": "color_temp",
+                    "color_temp_kelvin": 3000,
+                    "rgb_color": [255, 255, 255],
+                },
+            ),
+            (
+                "turn_on",
+                {
+                    "entity_id": "light.hall_bulb",
+                    "brightness": 200,
+                    "color_temp_kelvin": 3000,
+                },
+            ),
+        )
+
+        # Route normalization & dry-run LED hint
+        route = resolve_reader_route(
+            {
+                "readers": {
+                    "dev-wled": {
+                        "target_player": "media_player.sp",
+                        "led_light": "light.wled_strip",
+                        "led_mode": "flash_restore",
+                        "led_flash_seconds": 30,
+                        "led_effect": "Breath",
+                        "led_idle_action": "dim_amber",
+                    }
+                }
+            },
+            "dev-wled",
+        )
+        self.assertEqual(route.led_mode, "flash_restore")
+        self.assertEqual(route.led_flash_seconds, 15)
+        self.assertEqual(route.led_effect, "Breath")
+        self.assertEqual(route.led_idle_action, "dim_amber")
+        self.assertIn(
+            "[flash light.wled_strip (Breath) for 15s & restore]",
+            describe_dry_run_action("album", "Test", route, resolved_player="media_player.sp"),
+        )
 
 
 if __name__ == "__main__":

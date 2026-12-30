@@ -15,6 +15,10 @@ from .const import (
     CONF_READER_AUDIO_ENABLED,
     CONF_READER_CONTROLS_ENABLED,
     CONF_READER_LED,
+    CONF_READER_LED_EFFECT,
+    CONF_READER_LED_FLASH_SECONDS,
+    CONF_READER_LED_IDLE_ACTION,
+    CONF_READER_LED_MODE,
     CONF_READER_ON_VIDEO_END,
     CONF_READER_ON_VIDEO_PAUSE,
     CONF_READER_PLAYER,
@@ -33,9 +37,17 @@ from .const import (
     CONF_READER_VOLUME,
     CONF_READERS,
     CONF_RUNEBOUND_MODE,
+    DEFAULT_LED_FLASH_SECONDS,
+    DEFAULT_LED_IDLE_ACTION,
+    DEFAULT_LED_MODE,
     DEFAULT_READER_VOLUME,
     DEFAULT_RUNEBOUND_MODE,
     DEFAULT_VIDEO_END_TIMEOUT,
+    LED_IDLE_DIM_AMBER,
+    LED_IDLE_KEEP,
+    LED_IDLE_OFF,
+    LED_MODE_FLASH_RESTORE,
+    LED_MODE_PERSISTENT,
 )
 
 _EMPTY_SENTINELS: frozenset[str] = frozenset({"", "unknown", "unavailable", "none"})
@@ -70,6 +82,98 @@ def _coerce_timeout(value: Any, default: int = DEFAULT_VIDEO_END_TIMEOUT) -> int
     return num
 
 
+_RGB_COLOR_MODES: frozenset[str] = frozenset({"rgb", "rgbw", "rgbww", "hs", "xy"})
+_VALID_LED_MODES: frozenset[str] = frozenset({LED_MODE_PERSISTENT, LED_MODE_FLASH_RESTORE})
+_VALID_IDLE_ACTIONS: frozenset[str] = frozenset({LED_IDLE_OFF, LED_IDLE_DIM_AMBER, LED_IDLE_KEEP})
+
+
+def _coerce_flash_seconds(value: Any, default: int = DEFAULT_LED_FLASH_SECONDS) -> int:
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        num = int(float(value))
+    except (TypeError, ValueError):
+        return default
+    if num < 1:
+        return 1
+    if num > 15:
+        return 15
+    return num
+
+
+def light_supports_rgb(supported_color_modes: Any) -> bool:
+    """Return True if a light reports any colour mode supporting RGB feedback."""
+    if not supported_color_modes:
+        return False
+    try:
+        modes = {str(m).strip().lower() for m in supported_color_modes}
+    except TypeError:
+        return False
+    return bool(modes & _RGB_COLOR_MODES)
+
+
+def build_light_turn_on_data(
+    entity_id: str,
+    rgb: tuple[int, int, int],
+    *,
+    supported_color_modes: Any = None,
+    effect: str | None = None,
+    effect_list: Any = None,
+    brightness_pct: int | None = None,
+) -> dict[str, Any]:
+    """Build a safe ``light.turn_on`` payload respecting light capabilities."""
+    data: dict[str, Any] = {"entity_id": entity_id}
+    if supported_color_modes is None or light_supports_rgb(supported_color_modes):
+        data["rgb_color"] = list(rgb)
+    if brightness_pct is not None:
+        only_onoff = False
+        if supported_color_modes is not None:
+            try:
+                modes = {str(m).strip().lower() for m in supported_color_modes}
+                only_onoff = modes == {"onoff"}
+            except TypeError:
+                only_onoff = False
+        if not only_onoff:
+            data["brightness_pct"] = max(1, min(100, int(brightness_pct)))
+    clean_effect = _clean_str(effect)
+    if clean_effect and (effect_list is None or clean_effect in effect_list):
+        data["effect"] = clean_effect
+    return data
+
+
+def build_light_restore_call(
+    entity_id: str, snapshot: dict[str, Any]
+) -> tuple[str, dict[str, Any]]:
+    """Build ``(service, service_data)`` to restore a light's pre-flash state."""
+    if snapshot.get("state") != "on":
+        return ("turn_off", {"entity_id": entity_id})
+
+    data: dict[str, Any] = {"entity_id": entity_id}
+    brightness = snapshot.get("brightness")
+    if isinstance(brightness, (int, float)) and not isinstance(brightness, bool):
+        data["brightness"] = int(brightness)
+
+    color_mode = str(snapshot.get("color_mode") or "").strip().lower()
+    if color_mode in {"rgb", "rgbw", "rgbww"} and snapshot.get("rgb_color"):
+        data["rgb_color"] = list(snapshot["rgb_color"])
+    elif color_mode == "hs" and snapshot.get("hs_color"):
+        data["hs_color"] = list(snapshot["hs_color"])
+    elif color_mode == "xy" and snapshot.get("xy_color"):
+        data["xy_color"] = list(snapshot["xy_color"])
+    elif color_mode == "color_temp" and snapshot.get("color_temp_kelvin"):
+        data["color_temp_kelvin"] = int(snapshot["color_temp_kelvin"])
+    elif snapshot.get("rgb_color"):
+        data["rgb_color"] = list(snapshot["rgb_color"])
+    elif snapshot.get("color_temp_kelvin"):
+        data["color_temp_kelvin"] = int(snapshot["color_temp_kelvin"])
+
+    effect = snapshot.get("effect")
+    if isinstance(effect, str) and effect.strip():
+        data["effect"] = effect.strip()
+
+    return ("turn_on", data)
+
+
 def action_service_for_entity(
     entity_id: str | None, *, turn_off: bool = False
 ) -> tuple[str, str] | None:
@@ -99,6 +203,10 @@ class ReaderRoute:
 
     target_player: str | None = None
     led_light: str | None = None
+    led_mode: str = DEFAULT_LED_MODE
+    led_flash_seconds: int = DEFAULT_LED_FLASH_SECONDS
+    led_effect: str | None = None
+    led_idle_action: str = DEFAULT_LED_IDLE_ACTION
     runebound_mode: bool = DEFAULT_RUNEBOUND_MODE
     default_volume: int = DEFAULT_READER_VOLUME
     video_player: str | None = None
@@ -196,6 +304,12 @@ def resolve_reader_route(
         default_volume = DEFAULT_READER_VOLUME
 
     video_player = _clean_str(reader_cfg.get(CONF_READER_VIDEO_PLAYER))
+    raw_led_mode = str(reader_cfg.get(CONF_READER_LED_MODE) or "").strip().lower()
+    led_mode = raw_led_mode if raw_led_mode in _VALID_LED_MODES else DEFAULT_LED_MODE
+    led_flash_seconds = _coerce_flash_seconds(reader_cfg.get(CONF_READER_LED_FLASH_SECONDS))
+    led_effect = _clean_str(reader_cfg.get(CONF_READER_LED_EFFECT))
+    raw_idle = str(reader_cfg.get(CONF_READER_LED_IDLE_ACTION) or "").strip().lower()
+    led_idle_action = raw_idle if raw_idle in _VALID_IDLE_ACTIONS else DEFAULT_LED_IDLE_ACTION
     tv_power_entity = _clean_str(reader_cfg.get(CONF_READER_TV_POWER))
     pre_video_action = _clean_str(reader_cfg.get(CONF_READER_PRE_VIDEO_ACTION))
     pre_tv_action = _clean_str(reader_cfg.get(CONF_READER_PRE_TV_ACTION))
@@ -213,6 +327,10 @@ def resolve_reader_route(
     return ReaderRoute(
         target_player=target_player,
         led_light=led_light,
+        led_mode=led_mode,
+        led_flash_seconds=led_flash_seconds,
+        led_effect=led_effect,
+        led_idle_action=led_idle_action,
         runebound_mode=runebound_mode,
         default_volume=default_volume,
         video_player=video_player,
@@ -261,8 +379,16 @@ def describe_dry_run_action(
     if not is_shard_allowed(route, shard_type):
         return f"Blocked: {group} shards are disabled on this device ({shard_type}: {media})"
 
+    led_note = ""
+    if route.led_light:
+        fx = f" ({route.led_effect})" if route.led_effect else ""
+        if route.led_mode == LED_MODE_FLASH_RESTORE:
+            led_note = f" [flash {route.led_light}{fx} for {route.led_flash_seconds}s & restore]"
+        else:
+            led_note = f" [light {route.led_light}{fx}]"
+
     if shard_type == "scene":
-        return f"Would activate scene {media}"
+        return f"Would activate scene {media}{led_note}"
 
     player_text = resolved_player or "unassigned player"
     extras = ""
@@ -272,7 +398,7 @@ def describe_dry_run_action(
         extras += f" · Sleep {sleep_minutes}m"
 
     if shard_type == "cmd":
-        return f"Would run control '{media}' on {player_text}{extras}"
+        return f"Would run control '{media}' on {player_text}{extras}{led_note}"
 
     if group == "video":
         if "|" in media:
@@ -300,10 +426,10 @@ def describe_dry_run_action(
         if route.on_video_end_action:
             lifecycle.append(f"on end: {route.on_video_end_action}")
         tail = f" [{'; '.join(lifecycle)}]" if lifecycle else ""
-        return f"{prefix}play {shard_type} '{title}' (library: {lib}) on {player_text}{extras}{tail}"
+        return f"{prefix}play {shard_type} '{title}' (library: {lib}) on {player_text}{extras}{tail}{led_note}"
 
     prefix = f"Would run {route.pre_audio_action} -> " if route.pre_audio_action else "Would "
-    return f"{prefix}play {shard_type} '{media}' on {player_text}{extras}"
+    return f"{prefix}play {shard_type} '{media}' on {player_text}{extras}{led_note}"
 
 
 def resolve_effective_volume(

@@ -8,7 +8,7 @@ DOMAIN = "runecast"
 FLASHER_URL = "https://bjscuba135.github.io/runecast/"
 PANEL_URL_PATH = "runecast"
 PANEL_STATIC_URL = "/runecast-static/runecast-panel.js"
-PANEL_VERSION = "0.1.0-beta.17"
+PANEL_VERSION = "0.1.0-beta.18"
 
 # Config / Options keys
 CONF_NAME = "name"
@@ -48,6 +48,18 @@ CONF_READER_PLEX_FILMS_LIBRARY = "plex_films_library"
 CONF_READER_PLEX_TV_LIBRARY = "plex_tv_library"
 CONF_READER_TESTING_MODE = "testing_mode"
 CONF_READER_LED = "led_light"
+CONF_READER_LED_MODE = "led_mode"
+CONF_READER_LED_FLASH_SECONDS = "led_flash_seconds"
+CONF_READER_LED_EFFECT = "led_effect"
+CONF_READER_LED_IDLE_ACTION = "led_idle_action"
+LED_MODE_PERSISTENT = "persistent"
+LED_MODE_FLASH_RESTORE = "flash_restore"
+LED_IDLE_OFF = "off"
+LED_IDLE_DIM_AMBER = "dim_amber"
+LED_IDLE_KEEP = "keep"
+DEFAULT_LED_MODE = LED_MODE_PERSISTENT
+DEFAULT_LED_FLASH_SECONDS = 3
+DEFAULT_LED_IDLE_ACTION = LED_IDLE_OFF
 CONF_READER_RUNEBOUND = "runebound_mode"
 CONF_READER_VOLUME = "default_volume"
 CONF_READER_SPEAKER_MAP = "reader_speaker_map"
