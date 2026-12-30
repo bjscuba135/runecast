@@ -75,6 +75,7 @@ from .const import (
     ENTRY_TYPE_HUB,
     ENTRY_TYPE_READER,
     FLASHER_URL,
+    PANEL_ICONS_URL,
     PANEL_STATIC_URL,
     PANEL_URL_PATH,
     PANEL_VERSION,
@@ -479,6 +480,7 @@ async def ws_runecast_overview(
         {
             "version": PANEL_VERSION,
             "flasher_url": FLASHER_URL,
+            "icons_url": PANEL_ICONS_URL,
             "library_count": len(library.list_items()),
             "hub": {
                 "entry_id": hub_entry.entry_id if hub_entry else None,
@@ -1449,6 +1451,13 @@ async def async_register_panel_and_ws(hass: HomeAssistant) -> None:
             [StaticPathConfig(PANEL_STATIC_URL, str(js_path), cache_headers=False)]
         )
         store["static_registered"] = True
+
+    if not store.get("icons_static_registered"):
+        icons_dir = Path(__file__).parent / "frontend" / "icons"
+        await hass.http.async_register_static_paths(
+            [StaticPathConfig(PANEL_ICONS_URL, str(icons_dir), cache_headers=True)]
+        )
+        store["icons_static_registered"] = True
 
     if not store.get("panel_registered"):
         await panel_custom.async_register_panel(

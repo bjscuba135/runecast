@@ -454,154 +454,32 @@ function hexToGlow(hex, alpha = 0.24) {
 }
 
 let _ringSeq = 0;
-let _hwSeq = 0;
 
-function rawShardIconPaths(type) {
-  const key = CATEGORY_META[type]?.icon || "music";
-  const map = {
-    music: `<path d="M9 17V6l10-2v11"/><circle cx="6.5" cy="17" r="2.5"/><circle cx="16.5" cy="15" r="2.5"/>`,
-    audiobook: `<path d="M12 12L5 10v8l7 2 7-2v-8l-7 2z"/><path d="M12 12v8"/><path d="M8.5 7.5a5 5 0 0 1 7 0"/>`,
-    film: `<rect x="3.5" y="6" width="17" height="13" rx="2"/><path d="M3.5 10h17M8.5 6l-1.5 4M13.5 6l-1.5 4"/><path d="M10.5 12.8l4 2.2-4 2.2z"/>`,
-    tv: `<rect x="3.5" y="8" width="17" height="11.5" rx="2.5"/><path d="M12 8L8 4M12 8l4-4"/><path d="M10.5 11.8l4 2.2-4 2.2z"/>`,
-    controls: `<path d="M5.5 6.5l7.5 5.5-7.5 5.5z"/><path d="M15.5 7v10M19 7v10"/>`,
-    scene: `<path d="M12 3l1.9 6.6L20.5 12l-6.6 2.4L12 21l-1.9-6.6L3.5 12l6.6-2.4z"/>`,
-  };
-  return map[key] || map.music;
-}
+// Verified CSS hue-rotate + saturate filters mapping the amber catalog crystal to each RuneShard category
+const SHARD_GLOW_FILTERS = {
+  music: "none",
+  audiobook: "hue-rotate(116deg) saturate(1.15)",
+  film: "hue-rotate(-32deg) saturate(1.45)",
+  tv: "hue-rotate(234deg) saturate(1.2)",
+  controls: "hue-rotate(165deg) saturate(1.15)",
+  scene: "hue-rotate(288deg) saturate(1.25)",
+};
 
-function hardwareCardSvg(role, shard, isPlaying) {
-  const id = `hw${++_hwSeq}`;
-  const inserted = Boolean(shard.cardPresent);
-  const accent = inserted
-    ? shard.color
-    : role === "runeforge"
-    ? "#FB923C"
-    : role === "runetap"
-    ? "#38BDF8"
-    : "#F59E0B";
-  const shardColor = shard.color || accent;
-  const glowOpacity = inserted ? (isPlaying ? "0.55" : "0.4") : "0.18";
-  const iconMarkup = rawShardIconPaths(shard.type);
-
-  const defs = `
-    <defs>
-      <radialGradient id="${id}sp" cx="50%" cy="48%" r="54%">
-        <stop offset="0%" stop-color="${accent}" stop-opacity="${glowOpacity}"/>
-        <stop offset="100%" stop-color="${accent}" stop-opacity="0"/>
-      </radialGradient>
-      <linearGradient id="${id}top" x1="0" y1="0" x2="1" y2="1">
-        <stop offset="0%" stop-color="#2c3548"/>
-        <stop offset="100%" stop-color="#1a2130"/>
-      </linearGradient>
-      <linearGradient id="${id}left" x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0%" stop-color="#1c2434"/>
-        <stop offset="100%" stop-color="#0f141e"/>
-      </linearGradient>
-      <linearGradient id="${id}right" x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0%" stop-color="#151b27"/>
-        <stop offset="100%" stop-color="#0b0f17"/>
-      </linearGradient>
-      <linearGradient id="${id}card" x1="0" y1="0" x2="1" y2="1">
-        <stop offset="0%" stop-color="${shardColor}"/>
-        <stop offset="100%" stop-color="#131822"/>
-      </linearGradient>
-      <filter id="${id}glow" x="-30%" y="-30%" width="160%" height="160%">
-        <feGaussianBlur stdDeviation="3.5" result="b"/>
-        <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
-      </filter>
-    </defs>
-  `;
-
-  if (role === "runeforge") {
-    const shardOnAltar = inserted
-      ? `
-        <g filter="url(#${id}glow)">
-          <polygon points="98,56 144,36 186,58 140,78" fill="${shardColor}" fill-opacity="0.22"/>
-        </g>
-        <g transform="translate(140, 56) scale(1, 0.56) rotate(-42)">
-          <rect x="-26" y="-34" width="52" height="68" rx="6" fill="url(#${id}card)" stroke="${shardColor}" stroke-width="2.6"/>
-          <rect x="-20" y="-28" width="40" height="56" rx="4" fill="#0d121c" fill-opacity="0.6"/>
-          <g transform="translate(-14,-14) scale(1.16)" fill="none" stroke="${shardColor}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${iconMarkup}</g>
-        </g>
-      `
-      : `
-        <polygon points="122,55 140,47 158,55 158,69 140,77 122,69" fill="none" stroke="${accent}" stroke-opacity="0.42" stroke-width="1.5"/>
-        <text x="140" y="66" text-anchor="middle" fill="${accent}" fill-opacity="0.5" font-size="11" font-weight="800" letter-spacing="1">R</text>
-      `;
-
-    return `
-      <svg class="hw-render" viewBox="0 0 280 144" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-        ${defs}
-        <ellipse cx="140" cy="76" rx="115" ry="62" fill="url(#${id}sp)"/>
-        <ellipse cx="140" cy="116" rx="76" ry="12" fill="${accent}" fill-opacity="${inserted ? "0.26" : "0.1"}" filter="url(#${id}glow)"/>
-        <polygon points="74,108 140,130 206,108 140,86" fill="#0e131d" stroke="${accent}" stroke-opacity="0.28" stroke-width="1"/>
-        <polygon points="84,96 140,115 196,96 196,106 140,125 84,106" fill="url(#${id}left)"/>
-        <polygon points="140,115 196,96 196,106 140,125" fill="url(#${id}right)"/>
-        <polygon points="88,72 140,94 192,72 192,98 140,118 88,98" fill="url(#${id}left)" stroke="rgba(255,255,255,0.08)" stroke-width="0.8"/>
-        <polygon points="140,94 192,72 192,98 140,118" fill="url(#${id}right)"/>
-        <polygon points="76,60 140,34 204,60 140,86" fill="url(#${id}top)" stroke="${inserted ? shardColor : "rgba(255,255,255,0.16)"}" stroke-opacity="${inserted ? "0.7" : "1"}" stroke-width="1.4"/>
-        ${shardOnAltar}
-      </svg>
-    `;
-  }
-
-  if (role === "runetap") {
-    const shardOnSlope = inserted
-      ? `
-        <g transform="translate(140, 62) rotate(-12)">
-          <rect x="-24" y="-34" width="48" height="68" rx="6" fill="url(#${id}card)" stroke="${shardColor}" stroke-width="2.2" filter="url(#${id}glow)"/>
-          <rect x="-18" y="-28" width="36" height="56" rx="4" fill="#0b0f18" fill-opacity="0.58"/>
-          <g transform="translate(-13,-13) scale(1.08)" fill="none" stroke="${shardColor}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${iconMarkup}</g>
-        </g>
-      `
-      : `
-        <polygon points="129,48 140,42 151,48 151,64 140,70 129,64" fill="none" stroke="${accent}" stroke-opacity="0.38" stroke-width="1.4"/>
-        <circle cx="140" cy="56" r="3" fill="${accent}" fill-opacity="0.4"/>
-      `;
-
-    return `
-      <svg class="hw-render" viewBox="0 0 280 144" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-        ${defs}
-        <ellipse cx="140" cy="78" rx="112" ry="60" fill="url(#${id}sp)"/>
-        <ellipse cx="140" cy="118" rx="70" ry="11" fill="${accent}" fill-opacity="${inserted ? "0.28" : "0.1"}" filter="url(#${id}glow)"/>
-        <polygon points="92,102 188,102 174,34 106,34" fill="url(#${id}top)" stroke="${inserted ? shardColor : "rgba(255,255,255,0.16)"}" stroke-opacity="${inserted ? "0.7" : "1"}" stroke-width="1.4"/>
-        <polygon points="84,102 196,102 196,114 84,114" fill="url(#${id}left)" stroke="rgba(255,255,255,0.1)" stroke-width="1"/>
-        <rect x="92" y="100" width="96" height="4" rx="2" fill="${inserted ? shardColor : accent}" fill-opacity="${inserted ? "0.75" : "0.28"}"/>
-        ${shardOnSlope}
-      </svg>
-    `;
-  }
-
-  // Default: RuneBox isometric monolith with top card slot
-  const shardInSlot = inserted
-    ? `
-      <g filter="url(#${id}glow)">
-        <line x1="112" y1="62" x2="168" y2="52" stroke="${shardColor}" stroke-width="4" stroke-linecap="round" opacity="0.65"/>
-      </g>
-      <g>
-        <polygon points="116,61 116,12 164,4 164,53" fill="url(#${id}card)" stroke="${shardColor}" stroke-width="2"/>
-        <polygon points="121,55 121,17 159,10 159,48" fill="#0c111b" fill-opacity="0.58"/>
-        <polygon points="116,12 128,8 128,22 116,24" fill="${shardColor}" fill-opacity="0.92"/>
-        <g transform="translate(128,20) skewY(-9) scale(0.96)" fill="none" stroke="${shardColor}" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">${iconMarkup}</g>
-      </g>
-    `
-    : `
-      <line x1="114" y1="60" x2="166" y2="51" stroke="${accent}" stroke-opacity="0.45" stroke-width="2.5" stroke-linecap="round"/>
-    `;
-
+function catalogProductIconHtml(role, shard, isPlaying, { iconsUrl = "/runecast-static/icons", version = "", size = 132 } = {}) {
+  const key =
+    role === "runebox" || role === "runetap" || role === "runeforge"
+      ? role
+      : "runeshard";
+  const inserted = Boolean(shard?.cardPresent);
+  const iconKey = CATEGORY_META[shard?.type]?.icon || "music";
+  const filter = SHARD_GLOW_FILTERS[iconKey] || "none";
+  const q = version ? `?v=${encodeURIComponent(version)}` : "";
+  const glowColor = inserted ? shard?.color || "#F59E0B" : "transparent";
   return `
-    <svg class="hw-render" viewBox="0 0 280 144" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-      ${defs}
-      <ellipse cx="140" cy="72" rx="116" ry="64" fill="url(#${id}sp)"/>
-      <ellipse cx="140" cy="122" rx="66" ry="12" fill="${accent}" fill-opacity="${inserted ? "0.3" : "0.1"}" filter="url(#${id}glow)"/>
-      <polygon points="88,62 140,42 192,62 140,82" fill="url(#${id}top)" stroke="rgba(255,255,255,0.16)" stroke-width="1.2"/>
-      ${shardInSlot}
-      <polygon points="88,62 140,82 140,126 88,106" fill="url(#${id}left)" stroke="rgba(255,255,255,0.08)" stroke-width="1"/>
-      <polygon points="140,82 192,62 192,106 140,126" fill="url(#${id}right)" stroke="rgba(255,255,255,0.06)" stroke-width="1"/>
-      <polygon points="94,109 136,125 136,128 94,112" fill="${accent}" fill-opacity="${inserted ? "0.6" : "0.2"}"/>
-      <polygon points="144,125 186,109 186,112 144,128" fill="${accent}" fill-opacity="${inserted ? "0.45" : "0.15"}"/>
-      <path d="M114 96 l6 -4 l6 4 v9 l-6 4 l-6 -4 z" fill="none" stroke="${accent}" stroke-opacity="${inserted ? "0.7" : "0.3"}" stroke-width="1.2"/>
-    </svg>
+    <div class="product-icon-stage${inserted ? " is-lit" : ""}${isPlaying ? " is-playing" : ""}" style="--icon-size:${size}px;--icon-glow:${hexToGlow(glowColor, isPlaying ? 0.42 : 0.28)}" aria-hidden="true">
+      <img class="product-icon-base" src="${escapeHtml(iconsUrl)}/${key}_empty.png${q}" alt="" draggable="false" />
+      <img class="product-icon-shard${inserted ? " is-lit" : ""}" src="${escapeHtml(iconsUrl)}/${key}_shard.png${q}" style="filter:${filter}" alt="" draggable="false" />
+    </div>
   `;
 }
 
@@ -1090,7 +968,7 @@ class RuneCastPanel extends HTMLElement {
           align-items: center;
           justify-content: space-between;
           gap: 8px;
-          margin-bottom: -6px;
+          margin-bottom: 2px;
           position: relative;
           z-index: 2;
         }
@@ -1108,7 +986,42 @@ class RuneCastPanel extends HTMLElement {
           border: 1px solid rgba(255,255,255,0.12);
           color: var(--rc-amber-hi);
         }
-        .hw-render { width: 100%; height: 132px; display: block; }
+        .product-icon-wrap { display: flex; align-items: center; justify-content: center; padding: 12px 0 10px; }
+        .product-icon-stage {
+          position: relative;
+          width: var(--icon-size, 132px);
+          height: var(--icon-size, 132px);
+          border-radius: 22%;
+          flex-shrink: 0;
+          box-shadow: 0 12px 26px rgba(0, 0, 0, 0.44);
+          transition: box-shadow 0.25s ease, transform 0.2s ease;
+        }
+        .product-icon-stage.is-lit {
+          box-shadow: 0 14px 28px rgba(0, 0, 0, 0.48), 0 0 28px var(--icon-glow, rgba(245, 158, 11, 0.3));
+        }
+        .product-icon-stage.is-playing {
+          animation: iconGlowPulse 2.6s ease-in-out infinite;
+        }
+        @keyframes iconGlowPulse {
+          0%, 100% { box-shadow: 0 14px 28px rgba(0, 0, 0, 0.48), 0 0 20px var(--icon-glow, rgba(245, 158, 11, 0.24)); }
+          50% { box-shadow: 0 14px 32px rgba(0, 0, 0, 0.52), 0 0 38px var(--icon-glow, rgba(245, 158, 11, 0.46)); }
+        }
+        .product-icon-base,
+        .product-icon-shard {
+          position: absolute;
+          inset: 0;
+          width: 100%;
+          height: 100%;
+          object-fit: contain;
+          display: block;
+          user-select: none;
+          pointer-events: none;
+        }
+        .product-icon-shard {
+          opacity: 0;
+          transition: opacity 0.28s ease, filter 0.28s ease;
+        }
+        .product-icon-shard.is-lit { opacity: 1; }
         .tile-body { padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 11px; }
         .tile-head-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
         .tile-area { font-size: 11px; color: var(--rc-muted); white-space: nowrap; }
@@ -1781,7 +1694,13 @@ class RuneCastPanel extends HTMLElement {
             <span class="role-pill">${escapeHtml(dev.role_label)}</span>
             ${this._statusChip(pState, shard.cardPresent, dev.testing_mode)}
           </div>
-          ${hardwareCardSvg(dev.role, shard, pState === "playing")}
+          <div class="product-icon-wrap">
+            ${catalogProductIconHtml(dev.role, shard, pState === "playing", {
+              iconsUrl: this._data?.icons_url || "/runecast-static/icons",
+              version: this._data?.version || "",
+              size: 134,
+            })}
+          </div>
         </div>
         <div class="tile-body">
           <div class="tile-head-row">
@@ -2330,10 +2249,16 @@ class RuneCastPanel extends HTMLElement {
 
     const shard = this._liveShardForDevice(dev);
     const active = this._resolveActivePlayer(dev, shard, this._activePlayerSlot);
-    const accent = dev.role === "runeforge" ? "#FB923C" : dev.role === "runetap" ? "#38BDF8" : "#F59E0B";
-    const visualHtml = dev.led_light
-      ? ledRingSvg(shard.hasShardData ? shard.color : accent, shard.cardPresent || active.stateObj?.state === "playing", 48)
-      : roleBadgeHtml(dev.role, shard.hasShardData ? shard.color : accent, shard.cardPresent || active.stateObj?.state === "playing", 48);
+    const visualHtml = catalogProductIconHtml(
+      dev.role,
+      shard,
+      active.stateObj?.state === "playing",
+      {
+        iconsUrl: this._data?.icons_url || "/runecast-static/icons",
+        version: this._data?.version || "",
+        size: 56,
+      }
+    );
 
     const tabs = [
       { id: "now_playing", label: "Now Playing" },
