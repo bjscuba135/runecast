@@ -29,9 +29,11 @@ from .const import (
     CONF_READER_LED,
     CONF_READER_NAME,
     CONF_READER_PLAYER,
+    CONF_READER_PRE_VIDEO_ACTION,
     CONF_READER_ROLE,
     CONF_READER_ROLE_LABEL,
     CONF_READER_RUNEBOUND,
+    CONF_READER_VIDEO_PLAYER,
     CONF_READER_VOLUME,
     CONF_READERS,
     CONF_RUNEBOUND_MODE,
@@ -148,6 +150,14 @@ def _build_reader_schema(
                 CONF_READER_LED,
                 description={"suggested_value": led_suggested or None},
             ): selector.EntitySelector(selector.EntitySelectorConfig(domain="light")),
+            vol.Optional(
+                CONF_READER_VIDEO_PLAYER,
+                description={"suggested_value": defaults.get(CONF_READER_VIDEO_PLAYER) or None},
+            ): selector.EntitySelector(selector.EntitySelectorConfig(domain="media_player")),
+            vol.Optional(
+                CONF_READER_PRE_VIDEO_ACTION,
+                description={"suggested_value": defaults.get(CONF_READER_PRE_VIDEO_ACTION) or None},
+            ): selector.EntitySelector(selector.EntitySelectorConfig(domain=["script", "scene"])),
             vol.Required(
                 CONF_READER_RUNEBOUND,
                 default=bool(defaults.get(CONF_READER_RUNEBOUND, DEFAULT_RUNEBOUND_MODE)),
@@ -192,6 +202,8 @@ def _normalize_reader_options(user_input: dict[str, Any]) -> dict[str, Any]:
     return {
         CONF_READER_PLAYER: str(user_input[CONF_READER_PLAYER]),
         CONF_READER_LED: str(user_input.get(CONF_READER_LED) or "").strip(),
+        CONF_READER_VIDEO_PLAYER: str(user_input.get(CONF_READER_VIDEO_PLAYER) or "").strip(),
+        CONF_READER_PRE_VIDEO_ACTION: str(user_input.get(CONF_READER_PRE_VIDEO_ACTION) or "").strip(),
         CONF_READER_RUNEBOUND: bool(
             user_input.get(CONF_READER_RUNEBOUND, DEFAULT_RUNEBOUND_MODE)
         ),

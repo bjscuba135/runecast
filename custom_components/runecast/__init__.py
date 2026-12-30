@@ -50,9 +50,11 @@ from .const import (
     CONF_READER_LED,
     CONF_READER_NAME,
     CONF_READER_PLAYER,
+    CONF_READER_PRE_VIDEO_ACTION,
     CONF_READER_ROLE,
     CONF_READER_ROLE_LABEL,
     CONF_READER_RUNEBOUND,
+    CONF_READER_VIDEO_PLAYER,
     CONF_READER_VOLUME,
     CONF_READERS,
     CONF_RUNEBOUND_MODE,
@@ -64,6 +66,7 @@ from .const import (
     DOMAIN,
     ENTRY_TYPE_HUB,
     ENTRY_TYPE_READER,
+    EVENT_SHARD_SCANNED,
     SERVICE_PLAY_SHARD,
     SERVICE_WRITE_SHARD,
     SIGNAL_READERS_CHANGED,
@@ -140,6 +143,10 @@ def _sync_reader_store(hass: HomeAssistant, entry: ConfigEntry) -> str:
     }
     led_val = merged.get(CONF_READER_LED)
     reader_cfg[CONF_READER_LED] = led_val.strip() if isinstance(led_val, str) else ""
+    vid_val = merged.get(CONF_READER_VIDEO_PLAYER)
+    reader_cfg[CONF_READER_VIDEO_PLAYER] = vid_val.strip() if isinstance(vid_val, str) else ""
+    pre_val = merged.get(CONF_READER_PRE_VIDEO_ACTION)
+    reader_cfg[CONF_READER_PRE_VIDEO_ACTION] = pre_val.strip() if isinstance(pre_val, str) else ""
     store["readers"][device_id] = reader_cfg
     return device_id
 
@@ -177,6 +184,10 @@ def async_update_reader_settings(
     }
     led_val = merged.get(CONF_READER_LED)
     new_opts[CONF_READER_LED] = led_val.strip() if isinstance(led_val, str) else ""
+    vid_val = merged.get(CONF_READER_VIDEO_PLAYER)
+    new_opts[CONF_READER_VIDEO_PLAYER] = vid_val.strip() if isinstance(vid_val, str) else ""
+    pre_val = merged.get(CONF_READER_PRE_VIDEO_ACTION)
+    new_opts[CONF_READER_PRE_VIDEO_ACTION] = pre_val.strip() if isinstance(pre_val, str) else ""
     hass.config_entries.async_update_entry(entry, options=new_opts)
     device_id = merged.get(CONF_READER_DEVICE)
     if device_id:
@@ -425,6 +436,28 @@ class RuneCastRuntime:
 
         route = self._resolve_device_route(device_id)
         await self.async_execute_shard(shard, route=route)
+        is_video = shard.type in {"plex_film", "plex_show", "plex_shuffle"}
+        effective_target = (
+            shard.speaker
+            or (route.video_player if is_video and route.video_player else route.target_player)
+        )
+        dev_name: str | None = None
+        if device_id:
+            dev = dr.async_get(self.hass).async_get(device_id)
+            if dev is not None:
+                dev_name = dev.name_by_user or dev.name
+        self.hass.bus.async_fire(
+            EVENT_SHARD_SCANNED,
+            {
+                "device_id": device_id,
+                "device_name": dev_name,
+                "type": shard.type,
+                "media": shard.media,
+                "target_player": effective_target,
+                "volume": shard.volume or route.default_volume,
+                "sleep_minutes": shard.sleep_minutes,
+            },
+        )
         if device_id:
             async_dispatcher_send(
                 self.hass,
@@ -433,7 +466,7 @@ class RuneCastRuntime:
                     "type": shard.type,
                     "media": shard.media,
                     "payload": f"{shard.type}: {shard.media}",
-                    "target_player": route.target_player,
+                    "target_player": effective_target,
                     "volume": shard.volume or route.default_volume,
                     "sleep_minutes": shard.sleep_minutes,
                 },
@@ -457,7 +490,12 @@ class RuneCastRuntime:
         route = self._resolve_device_route(device_id)
         if not route.runebound_mode:
             return
-        player = await self._resolve_player(None, fallback=route.target_player)
+        pause_candidate = route.target_player
+        if route.video_player:
+            vid_state = self.hass.states.get(route.video_player)
+            if vid_state is not None and vid_state.state == "playing":
+                pause_candidate = route.video_player
+        player = await self._resolve_player(None, fallback=pause_candidate)
         if player:
             await self.hass.services.async_call(
                 "media_player",
@@ -480,11 +518,18 @@ class RuneCastRuntime:
             await self.hass.services.async_call(
                 "remote", "turn_on", {"entity_id": remote_entity}, blocking=False
             )
+            atv_mp = remote_entity.replace("remote.", "media_player.")
+            atv_state = self.hass.states.get(atv_mp)
+            if atv_state is not None and atv_state.state in {"off", "standby"}:
+                await self.hass.services.async_call(
+                    "media_player", "turn_on", {"entity_id": atv_mp}, blocking=False
+                )
+            await asyncio.sleep(2.0)
             await self.hass.services.async_call(
                 "media_player",
                 "select_source",
                 {
-                    "entity_id": remote_entity.replace("remote.", "media_player."),
+                    "entity_id": atv_mp,
                     "source": "Plex",
                 },
                 blocking=False,
@@ -518,11 +563,23 @@ class RuneCastRuntime:
         effective_led = (
             route.led_light if route is not None else self.config.get(CONF_LED_LIGHT)
         )
-        default_player = (
-            route.target_player
-            if route is not None
-            else self.config.get(CONF_DEFAULT_PLAYER)
-        )
+        is_video = shard.type in {"plex_film", "plex_show", "plex_shuffle"}
+        if is_video and route is not None and route.pre_video_action:
+            pre_action = route.pre_video_action
+            if pre_action.startswith("scene."):
+                await self.hass.services.async_call(
+                    "scene", "turn_on", {"entity_id": pre_action}, blocking=False
+                )
+            elif pre_action.startswith("script."):
+                await self.hass.services.async_call(
+                    "script", "turn_on", {"entity_id": pre_action}, blocking=False
+                )
+        if is_video and route is not None:
+            default_player = route.video_player or route.target_player
+        elif route is not None:
+            default_player = route.target_player
+        else:
+            default_player = self.config.get(CONF_DEFAULT_PLAYER)
         reader_volume = route.default_volume if route is not None else 0
 
         await self._set_led_for_shard(shard.type, led_light=effective_led)

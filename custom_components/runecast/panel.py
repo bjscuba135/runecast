@@ -30,9 +30,11 @@ from .const import (
     CONF_READER_LED,
     CONF_READER_NAME,
     CONF_READER_PLAYER,
+    CONF_READER_PRE_VIDEO_ACTION,
     CONF_READER_ROLE,
     CONF_READER_ROLE_LABEL,
     CONF_READER_RUNEBOUND,
+    CONF_READER_VIDEO_PLAYER,
     CONF_READER_VOLUME,
     CONF_READERS,
     CONF_RUNEBOUND_MODE,
@@ -138,6 +140,45 @@ def _find_esphome_entry_id(hass: HomeAssistant, device_id: str) -> str | None:
     return None
 
 
+def _find_device_entity(
+    hass: HomeAssistant, device_id: str, domain: str, suffix: str
+) -> str | None:
+    ent_reg = er.async_get(hass)
+    for ent in er.async_entries_for_device(ent_reg, device_id):
+        if ent.entity_id.startswith(f"{domain}.") and ent.entity_id.endswith(suffix):
+            return ent.entity_id
+    return None
+
+
+def _find_last_shard_entity(
+    hass: HomeAssistant, reader_entry: ConfigEntry | None
+) -> str | None:
+    if reader_entry is None:
+        return None
+    ent_reg = er.async_get(hass)
+    last_ent_id = ent_reg.async_get_entity_id(
+        "sensor", DOMAIN, f"{reader_entry.entry_id}_last_shard"
+    )
+    if last_ent_id:
+        return last_ent_id
+    for ent in er.async_entries_for_config_entry(ent_reg, reader_entry.entry_id):
+        if ent.entity_id.startswith("sensor.") and ent.entity_id.endswith(
+            "_last_runeshard"
+        ):
+            return ent.entity_id
+    return None
+
+
+def _list_pre_video_actions(hass: HomeAssistant) -> list[dict[str, str]]:
+    items: list[dict[str, str]] = []
+    for domain, kind in (("script", "Script"), ("scene", "Scene")):
+        for st in hass.states.async_all(domain):
+            name = str(st.attributes.get("friendly_name") or st.entity_id)
+            items.append({"entity_id": st.entity_id, "name": name, "kind": kind})
+    items.sort(key=lambda item: (item["kind"], item["name"].lower(), item["entity_id"].lower()))
+    return items
+
+
 def _list_entities_for_domain(hass: HomeAssistant, domain: str) -> list[dict[str, str]]:
     items: list[dict[str, str]] = []
     for st in hass.states.async_all(domain):
@@ -205,6 +246,8 @@ async def ws_runecast_overview(
             or hub_merged.get(CONF_DEFAULT_PLAYER)
             or "",
             "suggested_player": dev.suggested_player or "",
+            "video_player": str(cfg.get(CONF_READER_VIDEO_PLAYER) or "").strip(),
+            "pre_video_action": str(cfg.get(CONF_READER_PRE_VIDEO_ACTION) or "").strip(),
             "led_light": effective_led,
             "runebound_mode": bool(cfg[CONF_READER_RUNEBOUND])
             if has_runebound
@@ -214,6 +257,13 @@ async def ws_runecast_overview(
             ),
             "last_shard": last_shard,
             "last_shard_type": last_shard_type,
+            "card_present_entity": _find_device_entity(
+                hass, dev.device_id, "binary_sensor", "_card_present"
+            ),
+            "card_ndef_entity": _find_device_entity(
+                hass, dev.device_id, "sensor", "_card_ndef"
+            ),
+            "last_shard_entity": _find_last_shard_entity(hass, reader_entry),
         }
 
     other_devices: list[dict[str, Any]] = []
@@ -250,6 +300,8 @@ async def ws_runecast_overview(
                 "configured": True,
                 "target_player": cfg.get(CONF_READER_PLAYER) or "",
                 "suggested_player": "",
+                "video_player": str(cfg.get(CONF_READER_VIDEO_PLAYER) or "").strip(),
+                "pre_video_action": str(cfg.get(CONF_READER_PRE_VIDEO_ACTION) or "").strip(),
                 "led_light": cfg.get(CONF_READER_LED) or "",
                 "runebound_mode": bool(
                     cfg.get(
@@ -262,6 +314,13 @@ async def ws_runecast_overview(
                 ),
                 "last_shard": last_shard,
                 "last_shard_type": last_shard_type,
+                "card_present_entity": _find_device_entity(
+                    hass, dev_id, "binary_sensor", "_card_present"
+                ),
+                "card_ndef_entity": _find_device_entity(
+                    hass, dev_id, "sensor", "_card_ndef"
+                ),
+                "last_shard_entity": _find_last_shard_entity(hass, reader_entry),
             }
         )
 
@@ -305,6 +364,7 @@ async def ws_runecast_overview(
             "lights": _list_entities_for_domain(hass, "light"),
             "remotes": _list_entities_for_domain(hass, "remote"),
             "buttons": _list_entities_for_domain(hass, "button"),
+            "pre_video_actions": _list_pre_video_actions(hass),
             "action_labels": [
                 {"label": lbl, "type": stype, "fixed_cmd": fixed}
                 for lbl, (stype, fixed) in ACTION_LABELS.items()
@@ -319,6 +379,8 @@ async def ws_runecast_overview(
         vol.Required("type"): "runecast/save_reader",
         vol.Required("device_id"): str,
         vol.Required("target_player"): str,
+        vol.Optional("video_player"): vol.Any(str, None),
+        vol.Optional("pre_video_action"): vol.Any(str, None),
         vol.Optional("led_light"): vol.Any(str, None),
         vol.Required("runebound_mode"): bool,
         vol.Required("default_volume"): vol.All(
@@ -341,6 +403,14 @@ async def ws_runecast_save_reader(
     }
     led_light = msg.get("led_light")
     reader_cfg[CONF_READER_LED] = led_light.strip() if isinstance(led_light, str) else ""
+    vid_player = msg.get("video_player")
+    reader_cfg[CONF_READER_VIDEO_PLAYER] = (
+        vid_player.strip() if isinstance(vid_player, str) else ""
+    )
+    pre_action = msg.get("pre_video_action")
+    reader_cfg[CONF_READER_PRE_VIDEO_ACTION] = (
+        pre_action.strip() if isinstance(pre_action, str) else ""
+    )
 
     reader_entries = _reader_entries_by_device(hass)
     if device_id in reader_entries:
@@ -456,6 +526,8 @@ async def ws_runecast_reset_reader(
     )
     reset_cfg: dict[str, Any] = {
         CONF_READER_PLAYER: str(suggested_player),
+        CONF_READER_VIDEO_PLAYER: "",
+        CONF_READER_PRE_VIDEO_ACTION: "",
         CONF_READER_LED: "",
         CONF_READER_RUNEBOUND: bool(
             hub_merged.get(CONF_RUNEBOUND_MODE, DEFAULT_RUNEBOUND_MODE)

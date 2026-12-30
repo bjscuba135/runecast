@@ -14,7 +14,9 @@ from .const import (
     CONF_LED_LIGHT,
     CONF_READER_LED,
     CONF_READER_PLAYER,
+    CONF_READER_PRE_VIDEO_ACTION,
     CONF_READER_RUNEBOUND,
+    CONF_READER_VIDEO_PLAYER,
     CONF_READER_VOLUME,
     CONF_READERS,
     CONF_RUNEBOUND_MODE,
@@ -33,6 +35,8 @@ class ReaderRoute:
     led_light: str | None = None
     runebound_mode: bool = DEFAULT_RUNEBOUND_MODE
     default_volume: int = DEFAULT_READER_VOLUME
+    video_player: str | None = None
+    pre_video_action: str | None = None
 
 
 def _clean_str(value: Any) -> str | None:
@@ -112,11 +116,16 @@ def resolve_reader_route(
     else:
         default_volume = DEFAULT_READER_VOLUME
 
+    video_player = _clean_str(reader_cfg.get(CONF_READER_VIDEO_PLAYER))
+    pre_video_action = _clean_str(reader_cfg.get(CONF_READER_PRE_VIDEO_ACTION))
+
     return ReaderRoute(
         target_player=target_player,
         led_light=led_light,
         runebound_mode=runebound_mode,
         default_volume=default_volume,
+        video_player=video_player,
+        pre_video_action=pre_video_action,
     )
 
 

@@ -160,6 +160,35 @@ class TestRuneCastRouting(unittest.TestCase):
         self.assertEqual(route.target_player, "media_player.lounge")
         self.assertIsNone(route.led_light)
 
+    def test_video_player_and_pre_video_action_resolution(self) -> None:
+        hub = {
+            "default_player": "media_player.speaker",
+            "readers": {
+                "dev-cinema": {
+                    "target_player": "media_player.room_speaker",
+                    "video_player": "media_player.room_apple_tv",
+                    "pre_video_action": "script.room_cinema_tv",
+                },
+                "dev-blank": {
+                    "target_player": "media_player.room_speaker",
+                    "video_player": "",
+                    "pre_video_action": "  ",
+                },
+            },
+        }
+        cinema = resolve_reader_route(hub, "dev-cinema")
+        self.assertEqual(cinema.target_player, "media_player.room_speaker")
+        self.assertEqual(cinema.video_player, "media_player.room_apple_tv")
+        self.assertEqual(cinema.pre_video_action, "script.room_cinema_tv")
+
+        blank = resolve_reader_route(hub, "dev-blank")
+        self.assertIsNone(blank.video_player)
+        self.assertIsNone(blank.pre_video_action)
+
+        missing = resolve_reader_route(hub, "dev-other")
+        self.assertIsNone(missing.video_player)
+        self.assertIsNone(missing.pre_video_action)
+
     def test_volume_priority_explicit_then_card_then_reader(self) -> None:
         self.assertEqual(resolve_effective_volume(40, 25, explicit_override=60), 60)
         self.assertEqual(resolve_effective_volume(40, 25, explicit_override=0), 0)

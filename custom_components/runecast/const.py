@@ -8,7 +8,7 @@ DOMAIN = "runecast"
 FLASHER_URL = "https://bjscuba135.github.io/runecast/"
 PANEL_URL_PATH = "runecast"
 PANEL_STATIC_URL = "/runecast-static/runecast-panel.js"
-PANEL_VERSION = "0.1.0-beta.14"
+PANEL_VERSION = "0.1.0-beta.15"
 
 # Config / Options keys
 CONF_NAME = "name"
@@ -32,6 +32,8 @@ CONF_READER_ROLE = "reader_role"
 CONF_READER_ROLE_LABEL = "reader_role_label"
 CONF_READER_AREA = "reader_area"
 CONF_READER_PLAYER = "target_player"
+CONF_READER_VIDEO_PLAYER = "video_player"
+CONF_READER_PRE_VIDEO_ACTION = "pre_video_action"
 CONF_READER_LED = "led_light"
 CONF_READER_RUNEBOUND = "runebound_mode"
 CONF_READER_VOLUME = "default_volume"
@@ -40,6 +42,7 @@ CONF_CARD_UID_MAP = "card_uid_map"
 
 SIGNAL_SHARD_SCANNED = f"{DOMAIN}_shard_scanned"
 SIGNAL_READERS_CHANGED = f"{DOMAIN}_readers_changed"
+EVENT_SHARD_SCANNED = "runecast_shard_scanned"
 
 # Defaults
 DEFAULT_NAME = "RuneCast"

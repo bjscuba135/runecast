@@ -35,9 +35,11 @@
       },
       "reconfigure_reader": {
         "title": "Reconfigure {device_name} ({device_role})",
-        "description": "Update the speaker, RGB Rune Ring, Runebound Mode, and default volume for this RuneCast device.",
+        "description": "Update the speaker, video/TV player, before-film action, RGB Rune Ring, Runebound Mode, and default volume for this RuneCast device.",
         "data": {
           "target_player": "Target media player",
+          "video_player": "Optional Video / TV player (for Plex films & TV)",
+          "pre_video_action": "Optional before-film action (script or scene)",
           "led_light": "Optional RGB Rune Ring light",
           "runebound_mode": "Enable Runebound Mode (pause when RuneShard is removed)",
           "default_volume": "Default volume (%, 0 = leave unchanged)"
@@ -48,6 +50,8 @@
         "description": "RuneCast detected **{device_name}** as a **{device_role}** (Area: **{area_name}**). Room defaults are pre-filled below — confirm to add it as a RuneCast device.",
         "data": {
           "target_player": "Target media player",
+          "video_player": "Optional Video / TV player (for Plex films & TV)",
+          "pre_video_action": "Optional before-film action (script or scene)",
           "led_light": "Optional RGB Rune Ring light",
           "runebound_mode": "Enable Runebound Mode (pause when RuneShard is removed)",
           "default_volume": "Default volume (%, 0 = leave unchanged)"
@@ -78,9 +82,11 @@
       },
       "reader_options": {
         "title": "Reader routing options",
-        "description": "Update the speaker, RGB Rune Ring, Runebound Mode, and default volume for this RuneCast device.",
+        "description": "Update the speaker, video/TV player, before-film action, RGB Rune Ring, Runebound Mode, and default volume for this RuneCast device.",
         "data": {
           "target_player": "Target media player",
+          "video_player": "Optional Video / TV player (for Plex films & TV)",
+          "pre_video_action": "Optional before-film action (script or scene)",
           "led_light": "Optional RGB Rune Ring light",
           "runebound_mode": "Enable Runebound Mode (pause when RuneShard is removed)",
           "default_volume": "Default volume (%, 0 = leave unchanged)"
