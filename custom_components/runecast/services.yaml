@@ -4,7 +4,7 @@ play_shard:
   fields:
     payload:
       name: Payload
-      description: Plain string (e.g. 'album: Kind of Blue') or compact JSON payload.
+      description: "Plain string (e.g. 'album: Kind of Blue') or compact JSON payload."
       required: true
       example: "playlist_shuffle: Morning Mix"
       selector:

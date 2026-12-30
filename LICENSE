@@ -19,10 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
----
-
-Note on upcoming 3D hardware files:
-Future CAD enclosures, STEP maker cutouts, STLs, and .3mf print profiles under
-`hardware/` will be released separately under Creative Commons Attribution 4.0
-(CC BY 4.0) so makers can freely remix and share custom RuneShells.
