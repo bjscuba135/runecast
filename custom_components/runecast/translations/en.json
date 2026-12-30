@@ -22,6 +22,15 @@
     "step": {
       "init": {
         "title": "RuneCast Options",
+        "description": "Manage hub defaults or configure per-reader room routing overrides.",
+        "menu_options": {
+          "hub_settings": "Hub defaults",
+          "add_reader": "Add or update reader routing",
+          "remove_reader": "Remove reader routing"
+        }
+      },
+      "hub_settings": {
+        "title": "Hub defaults",
         "data": {
           "default_player": "Default media player",
           "led_light": "Optional RGB Rune Ring light",
@@ -32,7 +41,28 @@
           "apple_tv_remote": "Optional Apple TV remote entity",
           "plex_scan_button": "Optional Plex scan-clients button entity"
         }
+      },
+      "add_reader": {
+        "title": "Add or update reader routing",
+        "description": "Route a specific NFC reader device to its own speaker, RGB Rune Ring, Runebound Mode, and default volume. These overrides take priority over ESPHome sibling entities and hub defaults.",
+        "data": {
+          "device_id": "NFC reader device",
+          "target_player": "Target media player",
+          "led_light": "Optional RGB Rune Ring light",
+          "runebound_mode": "Enable Runebound Mode (pause when RuneShard is removed)",
+          "default_volume": "Default volume (%, 0 = leave unchanged)"
+        }
+      },
+      "remove_reader": {
+        "title": "Remove reader routing",
+        "description": "Remove a saved per-reader override so the reader falls back to its sibling entities or hub defaults.",
+        "data": {
+          "device_id": "Reader routing to remove"
+        }
       }
+    },
+    "abort": {
+      "no_readers": "No per-reader routing overrides are configured."
     }
   },
   "services": {

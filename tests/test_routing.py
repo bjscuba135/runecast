@@ -1,0 +1,150 @@
+"""Unit tests for pure-Python RuneCast per-reader room routing."""
+
+from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
+import sys
+import types
+import unittest
+
+# Load `const.py` and `routing.py` directly without triggering HA runtime imports in `__init__.py`
+PKG_DIR = Path(__file__).resolve().parents[1] / "custom_components" / "runecast"
+fake_pkg = types.ModuleType("runecast_routing_test_pkg")
+fake_pkg.__path__ = [str(PKG_DIR)]
+sys.modules["runecast_routing_test_pkg"] = fake_pkg
+
+const_spec = importlib.util.spec_from_file_location(
+    "runecast_routing_test_pkg.const", PKG_DIR / "const.py"
+)
+const_mod = importlib.util.module_from_spec(const_spec)
+sys.modules["runecast_routing_test_pkg.const"] = const_mod
+const_spec.loader.exec_module(const_mod)
+
+routing_spec = importlib.util.spec_from_file_location(
+    "runecast_routing_test_pkg.routing", PKG_DIR / "routing.py"
+)
+routing_mod = importlib.util.module_from_spec(routing_spec)
+sys.modules["runecast_routing_test_pkg.routing"] = routing_mod
+routing_spec.loader.exec_module(routing_mod)
+
+resolve_effective_volume = routing_mod.resolve_effective_volume
+resolve_reader_route = routing_mod.resolve_reader_route
+
+
+class TestRuneCastRouting(unittest.TestCase):
+    def test_hub_defaults_when_no_override_or_siblings(self) -> None:
+        hub = {
+            "default_player": "media_player.lounge",
+            "led_light": "light.hub_ring",
+            "runebound_mode": True,
+        }
+        route = resolve_reader_route(hub, "dev-unknown")
+        self.assertEqual(route.target_player, "media_player.lounge")
+        self.assertEqual(route.led_light, "light.hub_ring")
+        self.assertTrue(route.runebound_mode)
+        self.assertEqual(route.default_volume, 0)
+
+    def test_sibling_entities_override_hub_defaults(self) -> None:
+        hub = {
+            "default_player": "media_player.lounge",
+            "led_light": "light.hub_ring",
+            "runebound_mode": False,
+        }
+        route = resolve_reader_route(
+            hub,
+            "dev-kitchen",
+            sibling_speaker="media_player.kitchen",
+            sibling_led="light.kitchen_rune_ring",
+            sibling_runebound=True,
+            sibling_volume=35,
+        )
+        self.assertEqual(route.target_player, "media_player.kitchen")
+        self.assertEqual(route.led_light, "light.kitchen_rune_ring")
+        self.assertTrue(route.runebound_mode)
+        self.assertEqual(route.default_volume, 35)
+
+    def test_ui_reader_override_beats_siblings_and_hub(self) -> None:
+        hub = {
+            "default_player": "media_player.lounge",
+            "led_light": "light.hub_ring",
+            "runebound_mode": True,
+            "readers": {
+                "dev-office": {
+                    "target_player": "media_player.office",
+                    "led_light": "light.office_ring",
+                    "runebound_mode": False,
+                    "default_volume": 45,
+                }
+            },
+        }
+        route = resolve_reader_route(
+            hub,
+            "dev-office",
+            sibling_speaker="media_player.kitchen",
+            sibling_led="light.kitchen_ring",
+            sibling_runebound=True,
+            sibling_volume=20,
+        )
+        self.assertEqual(route.target_player, "media_player.office")
+        self.assertEqual(route.led_light, "light.office_ring")
+        # Explicit False on reader must override both sibling True and hub True
+        self.assertFalse(route.runebound_mode)
+        self.assertEqual(route.default_volume, 45)
+
+    def test_ui_partial_override_falls_back_to_siblings_then_hub(self) -> None:
+        hub = {
+            "default_player": "media_player.lounge",
+            "led_light": "light.hub_ring",
+            "runebound_mode": True,
+            "readers": {
+                "dev-bedroom": {
+                    "target_player": "media_player.bedroom",
+                    "default_volume": 0,
+                }
+            },
+        }
+        route = resolve_reader_route(
+            hub,
+            "dev-bedroom",
+            sibling_speaker="media_player.other",
+            sibling_led="light.bedroom_rune_ring",
+            sibling_runebound=False,
+            sibling_volume=25,
+        )
+        self.assertEqual(route.target_player, "media_player.bedroom")
+        self.assertEqual(route.led_light, "light.bedroom_rune_ring")
+        self.assertFalse(route.runebound_mode)
+        self.assertEqual(route.default_volume, 25)
+
+    def test_empty_sentinels_ignored(self) -> None:
+        hub = {
+            "default_player": "media_player.lounge",
+            "led_light": "light.hub_ring",
+            "readers": {
+                "dev-hall": {
+                    "target_player": "  ",
+                    "led_light": "unavailable",
+                }
+            },
+        }
+        route = resolve_reader_route(
+            hub,
+            "dev-hall",
+            sibling_speaker="unknown",
+            sibling_led="none",
+        )
+        self.assertEqual(route.target_player, "media_player.lounge")
+        self.assertEqual(route.led_light, "light.hub_ring")
+
+    def test_volume_priority_explicit_then_card_then_reader(self) -> None:
+        self.assertEqual(resolve_effective_volume(40, 25, explicit_override=60), 60)
+        self.assertEqual(resolve_effective_volume(40, 25, explicit_override=0), 0)
+        self.assertEqual(resolve_effective_volume(40, 25), 40)
+        self.assertEqual(resolve_effective_volume(0, 25), 25)
+        self.assertEqual(resolve_effective_volume(None, None), 0)
+        self.assertEqual(resolve_effective_volume(150, 25), 100)
+
+
+if __name__ == "__main__":
+    unittest.main()

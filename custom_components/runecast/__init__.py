@@ -47,6 +47,7 @@ from .const import (
     SERVICE_WRITE_SHARD,
 )
 from .ndef import ShardPayload, category_rgb, encode_shard_payload, parse_shard_payload
+from .routing import ReaderRoute, resolve_effective_volume, resolve_reader_route
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -130,8 +131,60 @@ class RuneCastRuntime:
                 return ent.entity_id
         return None
 
-    async def _set_led_for_shard(self, shard_type: str) -> None:
-        light_entity = self.config.get(CONF_LED_LIGHT)
+    def _find_device_light_entity(self, device_id: str | None) -> str | None:
+        if not device_id:
+            return None
+        ent_reg = er.async_get(self.hass)
+        fallback_light: str | None = None
+        for ent in er.async_entries_for_device(ent_reg, device_id):
+            if ent.domain != "light":
+                continue
+            if "_rune_ring" in ent.entity_id:
+                return ent.entity_id
+            if fallback_light is None:
+                fallback_light = ent.entity_id
+        return fallback_light
+
+    def _resolve_device_route(self, device_id: str | None) -> ReaderRoute:
+        sibling_speaker: str | None = None
+        sibling_led: str | None = None
+        sibling_runebound: bool | None = None
+        sibling_volume: int | None = None
+
+        if device_id:
+            spk_ent = self._find_sibling_entity(device_id, "_target_speaker")
+            if spk_ent and (st := self.hass.states.get(spk_ent)):
+                sibling_speaker = st.state
+
+            sibling_led = self._find_device_light_entity(device_id)
+
+            rb_ent = self._find_sibling_entity(device_id, "_runebound_mode")
+            if rb_ent and (st := self.hass.states.get(rb_ent)):
+                if st.state == "on":
+                    sibling_runebound = True
+                elif st.state == "off":
+                    sibling_runebound = False
+
+            vol_ent = self._find_sibling_entity(device_id, "_default_volume")
+            if vol_ent and (st := self.hass.states.get(vol_ent)):
+                try:
+                    sibling_volume = int(float(st.state))
+                except (TypeError, ValueError):
+                    sibling_volume = None
+
+        return resolve_reader_route(
+            self.config,
+            device_id,
+            sibling_speaker=sibling_speaker,
+            sibling_led=sibling_led,
+            sibling_runebound=sibling_runebound,
+            sibling_volume=sibling_volume,
+        )
+
+    async def _set_led_for_shard(
+        self, shard_type: str, led_light: str | None = None
+    ) -> None:
+        light_entity = led_light or self.config.get(CONF_LED_LIGHT)
         if not light_entity:
             return
         rgb = category_rgb(shard_type)
@@ -142,7 +195,9 @@ class RuneCastRuntime:
             blocking=False,
         )
 
-    async def _resolve_player(self, override: str | None) -> str | None:
+    async def _resolve_player(
+        self, override: str | None, fallback: str | None = None
+    ) -> str | None:
         if override:
             if override.startswith("media_player.") and self.hass.states.get(override):
                 return override
@@ -151,6 +206,10 @@ class RuneCastRuntime:
                 fname = str(st.attributes.get("friendly_name", "")).lower()
                 if fname == lower or st.entity_id.lower() == lower:
                     return st.entity_id
+        if fallback:
+            return await self._resolve_player(fallback, fallback=None) if not (
+                fallback.startswith("media_player.") and self.hass.states.get(fallback)
+            ) else fallback
         return self.config.get(CONF_DEFAULT_PLAYER)
 
     async def _handle_tag_scanned(self, event: Event) -> None:
@@ -178,30 +237,35 @@ class RuneCastRuntime:
         self._last_scan_key = scan_key
         self._last_scan_ts = now
 
-        await self.async_execute_shard(shard)
+        route = self._resolve_device_route(device_id)
+        await self.async_execute_shard(shard, route=route)
 
     async def _handle_state_changed(self, event: Event) -> None:
         entity_id: str = event.data.get("entity_id", "")
         if not entity_id.endswith("_card_present"):
             return
-        if not self.config.get(CONF_RUNEBOUND_MODE, DEFAULT_RUNEBOUND_MODE):
-            return
         old_state = event.data.get("old_state")
         new_state = event.data.get("new_state")
         if (
-            old_state is not None
-            and new_state is not None
-            and old_state.state == "on"
-            and new_state.state == "off"
+            old_state is None
+            or new_state is None
+            or old_state.state != "on"
+            or new_state.state != "off"
         ):
-            player = await self._resolve_player(None)
-            if player:
-                await self.hass.services.async_call(
-                    "media_player",
-                    "media_pause",
-                    {"entity_id": player},
-                    blocking=False,
-                )
+            return
+        ent = er.async_get(self.hass).async_get(entity_id)
+        device_id = ent.device_id if ent is not None else None
+        route = self._resolve_device_route(device_id)
+        if not route.runebound_mode:
+            return
+        player = await self._resolve_player(None, fallback=route.target_player)
+        if player:
+            await self.hass.services.async_call(
+                "media_player",
+                "media_pause",
+                {"entity_id": player},
+                blocking=False,
+            )
 
     async def _wait_for_apple_tv_plex(self) -> str | None:
         for st in self.hass.states.async_all("media_player"):
@@ -249,9 +313,20 @@ class RuneCastRuntime:
         player_override: str | None = None,
         volume_override: int | None = None,
         sleep_override: int | None = None,
+        route: ReaderRoute | None = None,
     ) -> None:
         """Execute a parsed RuneShard payload."""
-        await self._set_led_for_shard(shard.type)
+        effective_led = (
+            route.led_light if route is not None else self.config.get(CONF_LED_LIGHT)
+        )
+        default_player = (
+            route.target_player
+            if route is not None
+            else self.config.get(CONF_DEFAULT_PLAYER)
+        )
+        reader_volume = route.default_volume if route is not None else 0
+
+        await self._set_led_for_shard(shard.type, led_light=effective_led)
 
         if shard.type == "scene":
             await self.hass.services.async_call(
@@ -259,13 +334,17 @@ class RuneCastRuntime:
             )
             return
 
-        target = await self._resolve_player(player_override or shard.speaker)
+        target = await self._resolve_player(
+            player_override or shard.speaker, fallback=default_player
+        )
         if not target:
             _LOGGER.warning("RuneCast has no target media_player configured")
             return
 
-        vol_pct = volume_override if volume_override is not None else shard.volume
-        if vol_pct and vol_pct > 0:
+        vol_pct = resolve_effective_volume(
+            shard.volume, reader_volume, volume_override
+        )
+        if vol_pct > 0:
             await self.hass.services.async_call(
                 "media_player",
                 "volume_set",

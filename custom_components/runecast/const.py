@@ -14,6 +14,12 @@ CONF_PLEX_FILMS_LIBRARY = "plex_films_library"
 CONF_PLEX_TV_LIBRARY = "plex_tv_library"
 CONF_APPLE_TV_REMOTE = "apple_tv_remote"
 CONF_PLEX_SCAN_BUTTON = "plex_scan_button"
+CONF_READERS = "readers"
+CONF_READER_DEVICE = "device_id"
+CONF_READER_PLAYER = "target_player"
+CONF_READER_LED = "led_light"
+CONF_READER_RUNEBOUND = "runebound_mode"
+CONF_READER_VOLUME = "default_volume"
 CONF_READER_SPEAKER_MAP = "reader_speaker_map"
 CONF_CARD_UID_MAP = "card_uid_map"
 
@@ -21,6 +27,7 @@ CONF_CARD_UID_MAP = "card_uid_map"
 DEFAULT_NAME = "RuneCast"
 DEFAULT_RUNEBOUND_MODE = False
 DEFAULT_DEBOUNCE_SECONDS = 4
+DEFAULT_READER_VOLUME = 0
 DEFAULT_PLEX_FILMS_LIBRARY = "Films"
 DEFAULT_PLEX_TV_LIBRARY = "TV programmes"
 
