@@ -13,7 +13,7 @@ from typing import Any
 import voluptuous as vol
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import EVENT_STATE_CHANGED
+from homeassistant.const import EVENT_STATE_CHANGED, Platform
 from homeassistant.core import Event, HomeAssistant, ServiceCall, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_call_later
@@ -52,6 +52,7 @@ from .routing import ReaderRoute, resolve_effective_volume, resolve_reader_route
 _LOGGER = logging.getLogger(__name__)
 
 EVENT_TAG_SCANNED = "tag_scanned"
+PLATFORMS: list[Platform] = [Platform.SENSOR]
 _PLEX_APPLE_TV_RE = re.compile(r"^media_player\.plex_.*apple_tv.*$", re.IGNORECASE)
 
 
@@ -563,11 +564,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if not hass.services.has_service(DOMAIN, SERVICE_WRITE_SHARD):
         hass.services.async_register(DOMAIN, SERVICE_WRITE_SHARD, _handle_write_shard)
 
+    entry.async_on_unload(entry.add_update_listener(_async_reload_entry))
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+
     return True
+
+
+async def _async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Reload RuneCast when options are updated."""
+    await hass.config_entries.async_reload(entry.entry_id)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a RuneCast config entry."""
+    unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     runtime: RuneCastRuntime | None = hass.data.get(DOMAIN, {}).pop(
         entry.entry_id, None
     )
@@ -576,4 +586,4 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if not hass.data.get(DOMAIN):
         hass.services.async_remove(DOMAIN, SERVICE_PLAY_SHARD)
         hass.services.async_remove(DOMAIN, SERVICE_WRITE_SHARD)
-    return True
+    return unload_ok

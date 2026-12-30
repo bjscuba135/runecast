@@ -6,6 +6,9 @@ substitutions:
 esphome:
   name: ${name}
   friendly_name: ${friendly_name}
+  project:
+    name: "runecast.runebox"
+    version: "0.1.0"
 
 esp32:
   board: esp32dev

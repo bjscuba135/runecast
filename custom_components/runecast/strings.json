@@ -16,6 +16,9 @@
           "plex_scan_button": "Optional Plex scan-clients button entity"
         }
       }
+    },
+    "abort": {
+      "already_configured": "RuneCast is already set up. Open Configure to route newly discovered readers."
     }
   },
   "options": {
@@ -25,7 +28,8 @@
         "description": "Manage hub defaults or configure per-reader room routing overrides.",
         "menu_options": {
           "hub_settings": "Hub defaults",
-          "add_reader": "Add or update reader routing",
+          "add_reader": "Route detected RuneCast device",
+          "add_custom_reader": "Add custom reader device",
           "remove_reader": "Remove reader routing"
         }
       },
@@ -43,8 +47,25 @@
         }
       },
       "add_reader": {
-        "title": "Add or update reader routing",
-        "description": "Route a specific NFC reader device to its own speaker, RGB Rune Ring, Runebound Mode, and default volume. These overrides take priority over ESPHome sibling entities and hub defaults.",
+        "title": "Select detected RuneCast device",
+        "description": "Choose a detected RuneForge, RuneBox, or RuneTap device to configure its room routing. Matching room speakers and RGB Rune Rings are pre-filled on the next screen.",
+        "data": {
+          "device_id": "Detected RuneCast device"
+        }
+      },
+      "configure_reader": {
+        "title": "Configure {device_name}",
+        "description": "Detected as **{device_role}** (Area: **{area_name}**). Room defaults are pre-filled where available and take priority over sibling entities and hub defaults.",
+        "data": {
+          "target_player": "Target media player",
+          "led_light": "Optional RGB Rune Ring light",
+          "runebound_mode": "Enable Runebound Mode (pause when RuneShard is removed)",
+          "default_volume": "Default volume (%, 0 = leave unchanged)"
+        }
+      },
+      "add_custom_reader": {
+        "title": "Add custom reader device",
+        "description": "Route any Home Assistant device (for example a phone or custom tag reader) to its own speaker, RGB Rune Ring, Runebound Mode, and default volume.",
         "data": {
           "device_id": "NFC reader device",
           "target_player": "Target media player",
@@ -62,7 +83,15 @@
       }
     },
     "abort": {
-      "no_readers": "No per-reader routing overrides are configured."
+      "no_readers": "No per-reader routing overrides are configured.",
+      "no_detected_devices": "No RuneCast devices were automatically detected in Home Assistant."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "detected_devices": {
+        "name": "Detected RuneCast devices"
+      }
     }
   },
   "services": {

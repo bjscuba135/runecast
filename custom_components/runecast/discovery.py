@@ -1,0 +1,119 @@
+"""Pure-Python RuneCast device classification and room-area matching.
+
+Kept free of Home Assistant runtime imports so unit tests can run cleanly
+in any standard Python environment.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from dataclasses import dataclass
+
+ROLE_RUNEFORGE = "runeforge"
+ROLE_RUNEBOX = "runebox"
+ROLE_RUNETAP = "runetap"
+
+ROLE_LABELS: dict[str, str] = {
+    ROLE_RUNEFORGE: "RuneForge",
+    ROLE_RUNEBOX: "RuneBox",
+    ROLE_RUNETAP: "RuneTap",
+}
+
+
+@dataclass(frozen=True)
+class DiscoveredRuneDevice:
+    """A RuneCast NFC reader or writer discovered in Home Assistant."""
+
+    device_id: str
+    name: str
+    role: str
+    role_label: str
+    area_id: str | None = None
+    area_name: str | None = None
+    suggested_player: str | None = None
+    detected_led: str | None = None
+    has_writer: bool = False
+    is_configured: bool = False
+    configured_player: str | None = None
+
+    @property
+    def display_label(self) -> str:
+        """Human-readable label for Home Assistant option pickers."""
+        label = f"{self.name} — {self.role_label}"
+        if self.area_name:
+            label = f"{label} ({self.area_name})"
+        if self.is_configured:
+            if self.configured_player:
+                label = f"{label} [routed -> {self.configured_player}]"
+            else:
+                label = f"{label} [routed]"
+        return label
+
+
+def classify_rune_device(
+    entity_ids: Iterable[str],
+    model: str | None = None,
+    sw_version: str | None = None,
+    project_name: str | None = None,
+) -> str | None:
+    """Classify a device as RuneForge, RuneBox, RuneTap, or None.
+
+    Checks explicit ``runecast.*`` metadata first (from ``esphome.project``),
+    then falls back to ESPHome entity fingerprints so existing devices are
+    identified automatically without reflashing.
+    """
+    ents = [str(e).lower() for e in entity_ids if e]
+    has_card_ndef = any(e.endswith("_card_ndef") for e in ents)
+    has_card_present = any(e.endswith("_card_present") for e in ents)
+    has_writer = any(
+        e.endswith("_write_next_card") or e.endswith("_writer_status") for e in ents
+    )
+
+    meta = " ".join(
+        part.strip().lower()
+        for part in (project_name, model, sw_version)
+        if part
+    )
+    if "runecast.runeforge" in meta:
+        return ROLE_RUNEFORGE
+    if "runecast.runetap" in meta:
+        return ROLE_RUNETAP
+    if "runecast.runebox" in meta:
+        return ROLE_RUNEBOX
+    if "runecast." in meta:
+        return ROLE_RUNEFORGE if has_writer else ROLE_RUNEBOX
+
+    # Zero-reflash fallback based on ESPHome entity signatures
+    if has_card_ndef or (has_card_present and has_writer):
+        return ROLE_RUNEFORGE if has_writer else ROLE_RUNEBOX
+
+    return None
+
+
+def detect_device_led(entity_ids: Iterable[str]) -> str | None:
+    """Return the preferred RGB Rune Ring light entity on a device, if any."""
+    lights = sorted(
+        e for e in entity_ids if isinstance(e, str) and e.startswith("light.")
+    )
+    for ent_id in lights:
+        if "_rune_ring" in ent_id.lower():
+            return ent_id
+    return lights[0] if lights else None
+
+
+def suggest_area_player(
+    area_id: str | None,
+    area_players: dict[str, list[str]],
+    fallback_player: str | None = None,
+) -> str | None:
+    """Suggest the best media_player entity for a device's Home Assistant area."""
+    if area_id:
+        candidates = [p for p in area_players.get(area_id, []) if p]
+        if candidates:
+            # Prefer room speakers over transient Plex client entities
+            ranked = sorted(
+                candidates,
+                key=lambda eid: (eid.lower().startswith("media_player.plex_"), eid.lower()),
+            )
+            return ranked[0]
+    return fallback_player

@@ -2,6 +2,12 @@
 # Speaker routing lives inside the RuneCast Home Assistant integration — no
 # hardcoded room/speaker lists needed in firmware.
 #
+# Optional `esphome.project` in your device YAML enables mDNS/Zeroconf
+# auto-discovery in Home Assistant (omit if your board already defines one):
+#   project:
+#     name: "runecast.runebox"   # or "runecast.runetap" / "runecast.runeforge"
+#     version: "0.1.0"
+#
 # Optional overrides in your device YAML `substitutions:` block:
 #   nfc_sda_pin: GPIO21
 #   nfc_scl_pin: GPIO22
