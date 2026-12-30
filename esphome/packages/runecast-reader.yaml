@@ -1,6 +1,8 @@
 # Generic RuneCast NFC Reader package (PN532 over I2C).
-# Speaker routing lives inside the RuneCast Home Assistant integration — no
-# hardcoded room/speaker lists needed in firmware.
+# Handles pure hardware only (`Card Present`, `Current Card`, `Card NDEF`,
+# and onboard `Scan LED`). Room routing (`Target Speaker`, `Runebound Mode`,
+# `Default Volume`) is managed directly on the unified device by the RuneCast
+# Home Assistant integration — no duplicate config entities in firmware.
 #
 # Optional `esphome.project` in your device YAML enables mDNS/Zeroconf
 # auto-discovery in Home Assistant (omit if your board already defines one):
@@ -42,35 +44,12 @@ script:
 
 switch:
   - platform: template
-    name: "Runebound Mode"
-    id: nfc_runebound_mode
-    icon: mdi:nfc-tap
-    entity_category: config
-    optimistic: true
-    restore_mode: RESTORE_DEFAULT_OFF
-
-  - platform: template
     name: "Scan LED"
     id: nfc_scan_led_enabled
     icon: mdi:led-on
     entity_category: config
     optimistic: true
     restore_mode: RESTORE_DEFAULT_ON
-
-number:
-  - platform: template
-    name: "Default Volume"
-    id: nfc_default_volume
-    icon: mdi:volume-medium
-    entity_category: config
-    optimistic: true
-    restore_value: true
-    initial_value: 0
-    min_value: 0
-    max_value: 100
-    step: 5
-    unit_of_measurement: "%"
-    mode: slider
 
 binary_sensor:
   - platform: template

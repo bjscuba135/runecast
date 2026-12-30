@@ -1,4 +1,4 @@
-"""Sensor platform for RuneCast hub discovery and per-reader devices."""
+"""Sensor platform for RuneCast hub discovery and per-reader scan history."""
 
 from __future__ import annotations
 
@@ -15,17 +15,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from .const import (
     CONF_DEFAULT_PLAYER,
     CONF_ENTRY_TYPE,
-    CONF_HUB_ENTRY_ID,
-    CONF_READER_AREA,
     CONF_READER_DEVICE,
-    CONF_READER_LED,
-    CONF_READER_PLAYER,
-    CONF_READER_ROLE,
-    CONF_READER_ROLE_LABEL,
-    CONF_READER_RUNEBOUND,
-    CONF_READER_VOLUME,
-    DEFAULT_READER_VOLUME,
-    DEFAULT_RUNEBOUND_MODE,
     DOMAIN,
     ENTRY_TYPE_HUB,
     ENTRY_TYPE_READER,
@@ -38,20 +28,7 @@ from .discovery import (
     ROLE_RUNETAP,
     DiscoveredRuneDevice,
 )
-from .registry import discover_rune_devices
-
-
-def _reader_device_info(entry: ConfigEntry) -> DeviceInfo:
-    source_device_id = str(entry.data[CONF_READER_DEVICE])
-    hub_entry_id = entry.data.get(CONF_HUB_ENTRY_ID)
-    role_label = str(entry.data.get(CONF_READER_ROLE_LABEL, "RuneBox"))
-    return DeviceInfo(
-        identifiers={(DOMAIN, f"reader_{source_device_id}")},
-        name=entry.title,
-        manufacturer="RuneCast",
-        model=role_label,
-        via_device=(DOMAIN, str(hub_entry_id)) if hub_entry_id else None,
-    )
+from .registry import build_reader_device_info, discover_rune_devices
 
 
 async def async_setup_entry(
@@ -61,12 +38,7 @@ async def async_setup_entry(
 ) -> None:
     """Set up RuneCast hub or per-reader sensor entities."""
     if entry.data.get(CONF_ENTRY_TYPE, ENTRY_TYPE_HUB) == ENTRY_TYPE_READER:
-        async_add_entities(
-            [
-                RuneCastReaderLastShardSensor(hass, entry),
-                RuneCastReaderTargetSpeakerSensor(hass, entry),
-            ]
-        )
+        async_add_entities([RuneCastReaderLastShardSensor(hass, entry)])
         return
 
     async_add_entities([RuneCastDetectedDevicesSensor(hass, entry)])
@@ -162,7 +134,7 @@ class RuneCastDetectedDevicesSensor(SensorEntity):
 
 
 class RuneCastReaderLastShardSensor(SensorEntity):
-    """Shows the last RuneShard scanned on a specific RuneCast reader."""
+    """Shows the last RuneShard scanned on a unified RuneCast/ESPHome device."""
 
     _attr_has_entity_name = True
     _attr_translation_key = "last_shard"
@@ -174,7 +146,7 @@ class RuneCastReaderLastShardSensor(SensorEntity):
         self._entry = entry
         self._source_device_id = str(entry.data[CONF_READER_DEVICE])
         self._attr_unique_id = f"{entry.entry_id}_last_shard"
-        self._attr_device_info = _reader_device_info(entry)
+        self._attr_device_info = build_reader_device_info(hass, entry)
         self._attr_native_value = None
         self._attr_extra_state_attributes = {}
 
@@ -201,39 +173,3 @@ class RuneCastReaderLastShardSensor(SensorEntity):
                 _handle_shard,
             )
         )
-
-
-class RuneCastReaderTargetSpeakerSensor(SensorEntity):
-    """Displays the active speaker routing for a RuneCast reader."""
-
-    _attr_has_entity_name = True
-    _attr_translation_key = "routed_speaker"
-    _attr_icon = "mdi:speaker"
-    _attr_should_poll = False
-
-    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
-        self.hass = hass
-        self._entry = entry
-        self._attr_unique_id = f"{entry.entry_id}_routed_speaker"
-        self._attr_device_info = _reader_device_info(entry)
-
-    @property
-    def native_value(self) -> str:
-        merged: dict[str, Any] = {**self._entry.data, **self._entry.options}
-        return str(merged.get(CONF_READER_PLAYER) or "unassigned")
-
-    @property
-    def extra_state_attributes(self) -> dict[str, Any]:
-        merged: dict[str, Any] = {**self._entry.data, **self._entry.options}
-        return {
-            "runebound_mode": bool(
-                merged.get(CONF_READER_RUNEBOUND, DEFAULT_RUNEBOUND_MODE)
-            ),
-            "default_volume": int(
-                merged.get(CONF_READER_VOLUME, DEFAULT_READER_VOLUME) or 0
-            ),
-            "led_light": merged.get(CONF_READER_LED),
-            "role": self._entry.data.get(CONF_READER_ROLE),
-            "area": self._entry.data.get(CONF_READER_AREA),
-            "source_device_id": self._entry.data.get(CONF_READER_DEVICE),
-        }

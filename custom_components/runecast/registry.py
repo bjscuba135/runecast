@@ -4,14 +4,22 @@ from __future__ import annotations
 
 from typing import Any
 
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import (
     area_registry as ar,
     device_registry as dr,
     entity_registry as er,
 )
+from homeassistant.helpers.device_registry import DeviceInfo
 
-from .const import CONF_READER_PLAYER
+from .const import (
+    CONF_HUB_ENTRY_ID,
+    CONF_READER_DEVICE,
+    CONF_READER_PLAYER,
+    CONF_READER_ROLE_LABEL,
+    DOMAIN,
+)
 from .discovery import (
     ROLE_LABELS,
     ROLE_RUNEFORGE,
@@ -108,3 +116,26 @@ def discover_rune_devices(
 
     discovered.sort(key=lambda item: item.name.lower())
     return discovered
+
+
+def build_reader_device_info(hass: HomeAssistant, entry: ConfigEntry) -> DeviceInfo:
+    """Attach RuneCast reader entities directly to the matching physical device.
+
+    When the source device exposes network connections (e.g. ESPHome Wi-Fi MAC),
+    Home Assistant merges RuneCast's entities into that single unified device.
+    """
+    source_device_id = str(entry.data[CONF_READER_DEVICE])
+    dev_reg = dr.async_get(hass)
+    source_dev = dev_reg.async_get(source_device_id)
+    if source_dev is not None and source_dev.connections:
+        return DeviceInfo(connections=set(source_dev.connections))
+
+    hub_entry_id = entry.data.get(CONF_HUB_ENTRY_ID)
+    role_label = str(entry.data.get(CONF_READER_ROLE_LABEL, "RuneBox"))
+    return DeviceInfo(
+        identifiers={(DOMAIN, f"reader_{source_device_id}")},
+        name=entry.title,
+        manufacturer="RuneCast",
+        model=role_label,
+        via_device=(DOMAIN, str(hub_entry_id)) if hub_entry_id else None,
+    )

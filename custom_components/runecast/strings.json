@@ -131,9 +131,21 @@
       },
       "last_shard": {
         "name": "Last RuneShard"
-      },
-      "routed_speaker": {
-        "name": "Routed speaker"
+      }
+    },
+    "select": {
+      "target_speaker": {
+        "name": "Target speaker"
+      }
+    },
+    "switch": {
+      "runebound_mode": {
+        "name": "Runebound mode"
+      }
+    },
+    "number": {
+      "default_volume": {
+        "name": "Default volume"
       }
     }
   },

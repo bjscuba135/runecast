@@ -81,7 +81,13 @@ from .routing import (
 _LOGGER = logging.getLogger(__name__)
 
 EVENT_TAG_SCANNED = "tag_scanned"
-PLATFORMS: list[Platform] = [Platform.SENSOR]
+HUB_PLATFORMS: list[Platform] = [Platform.SENSOR]
+READER_PLATFORMS: list[Platform] = [
+    Platform.SENSOR,
+    Platform.SELECT,
+    Platform.SWITCH,
+    Platform.NUMBER,
+]
 _PLEX_APPLE_TV_RE = re.compile(r"^media_player\.plex_.*apple_tv.*$", re.IGNORECASE)
 
 
@@ -104,6 +110,48 @@ def get_all_configured_readers(
     store = _domain_store(hass)
     hub_readers = hub_entry.options.get(CONF_READERS) if hub_entry is not None else None
     return merge_reader_maps(hub_readers, store["readers"])
+
+
+def _sync_reader_store(hass: HomeAssistant, entry: ConfigEntry) -> str:
+    """Copy a Reader ConfigEntry's effective settings into runtime memory."""
+    store = _domain_store(hass)
+    merged = _entry_config(entry)
+    device_id = str(merged[CONF_READER_DEVICE])
+    reader_cfg: dict[str, Any] = {
+        CONF_READER_PLAYER: merged.get(CONF_READER_PLAYER),
+        CONF_READER_RUNEBOUND: bool(
+            merged.get(CONF_READER_RUNEBOUND, DEFAULT_RUNEBOUND_MODE)
+        ),
+        CONF_READER_VOLUME: int(
+            merged.get(CONF_READER_VOLUME, DEFAULT_READER_VOLUME) or 0
+        ),
+    }
+    if merged.get(CONF_READER_LED):
+        reader_cfg[CONF_READER_LED] = merged.get(CONF_READER_LED)
+    store["readers"][device_id] = reader_cfg
+    return device_id
+
+
+def async_update_reader_settings(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    updates: dict[str, Any],
+) -> None:
+    """Persist partial updates to a Reader ConfigEntry's options."""
+    merged = {**_entry_config(entry), **updates}
+    new_opts: dict[str, Any] = {
+        CONF_READER_PLAYER: merged.get(CONF_READER_PLAYER, ""),
+        CONF_READER_RUNEBOUND: bool(
+            merged.get(CONF_READER_RUNEBOUND, DEFAULT_RUNEBOUND_MODE)
+        ),
+        CONF_READER_VOLUME: int(
+            merged.get(CONF_READER_VOLUME, DEFAULT_READER_VOLUME) or 0
+        ),
+    }
+    led_val = merged.get(CONF_READER_LED)
+    if isinstance(led_val, str) and led_val.strip():
+        new_opts[CONF_READER_LED] = led_val.strip()
+    hass.config_entries.async_update_entry(entry, options=new_opts)
 
 
 class RuneCastRuntime:
@@ -222,6 +270,8 @@ class RuneCastRuntime:
             return None
         ent_reg = er.async_get(self.hass)
         for ent in er.async_entries_for_device(ent_reg, device_id):
+            if ent.platform == DOMAIN:
+                continue
             if ent.entity_id.endswith(suffix):
                 return ent.entity_id
         return None
@@ -585,23 +635,32 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     entry_type = entry.data.get(CONF_ENTRY_TYPE, ENTRY_TYPE_HUB)
 
     if entry_type == ENTRY_TYPE_READER:
-        merged = _entry_config(entry)
-        device_id = str(merged[CONF_READER_DEVICE])
-        reader_cfg: dict[str, Any] = {
-            CONF_READER_PLAYER: merged.get(CONF_READER_PLAYER),
-            CONF_READER_RUNEBOUND: bool(
-                merged.get(CONF_READER_RUNEBOUND, DEFAULT_RUNEBOUND_MODE)
-            ),
-            CONF_READER_VOLUME: int(
-                merged.get(CONF_READER_VOLUME, DEFAULT_READER_VOLUME) or 0
-            ),
-        }
-        if merged.get(CONF_READER_LED):
-            reader_cfg[CONF_READER_LED] = merged.get(CONF_READER_LED)
-        store["readers"][device_id] = reader_cfg
+        device_id = _sync_reader_store(hass, entry)
+        ent_reg = er.async_get(hass)
+        old_speaker_ent = ent_reg.async_get_entity_id(
+            "sensor", DOMAIN, f"{entry.entry_id}_routed_speaker"
+        )
+        if old_speaker_ent:
+            ent_reg.async_remove(old_speaker_ent)
 
         entry.async_on_unload(entry.add_update_listener(_async_reload_entry))
-        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+        await hass.config_entries.async_forward_entry_setups(entry, READER_PLATFORMS)
+
+        # Clean up legacy unmerged separate device created in beta.7/beta.8
+        dev_reg = dr.async_get(hass)
+        source_dev = dev_reg.async_get(device_id)
+        old_dev = dev_reg.async_get_device(identifiers={(DOMAIN, f"reader_{device_id}")})
+        if (
+            old_dev is not None
+            and source_dev is not None
+            and old_dev.id != source_dev.id
+            and source_dev.connections
+            and not er.async_entries_for_device(
+                ent_reg, old_dev.id, include_disabled_entities=True
+            )
+        ):
+            dev_reg.async_remove_device(old_dev.id)
+
         async_dispatcher_send(hass, SIGNAL_READERS_CHANGED)
         return True
 
@@ -695,22 +754,27 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass.services.async_register(DOMAIN, SERVICE_WRITE_SHARD, _handle_write_shard)
 
     entry.async_on_unload(entry.add_update_listener(_async_reload_entry))
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    await hass.config_entries.async_forward_entry_setups(entry, HUB_PLATFORMS)
     await async_register_panel_and_ws(hass)
 
     return True
 
 
 async def _async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Reload RuneCast when options are updated."""
+    """Apply live updates for Reader entries or reload the Hub entry."""
+    if entry.data.get(CONF_ENTRY_TYPE, ENTRY_TYPE_HUB) == ENTRY_TYPE_READER:
+        _sync_reader_store(hass, entry)
+        async_dispatcher_send(hass, SIGNAL_READERS_CHANGED)
+        return
     await hass.config_entries.async_reload(entry.entry_id)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a RuneCast hub or Reader config entry."""
-    unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     store = _domain_store(hass)
     entry_type = entry.data.get(CONF_ENTRY_TYPE, ENTRY_TYPE_HUB)
+    platforms = READER_PLATFORMS if entry_type == ENTRY_TYPE_READER else HUB_PLATFORMS
+    unload_ok = await hass.config_entries.async_unload_platforms(entry, platforms)
 
     if entry_type == ENTRY_TYPE_READER:
         device_id = entry.data.get(CONF_READER_DEVICE)
