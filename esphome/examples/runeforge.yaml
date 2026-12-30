@@ -1,0 +1,33 @@
+# Example RuneForge desk card writer configuration (reader + writer + RGB Rune Ring)
+substitutions:
+  name: desk-runeforge
+  friendly_name: Desk RuneForge
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf
+
+logger:
+
+api:
+
+ota:
+  - platform: esphome
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: "RuneForge Fallback Hotspot"
+
+captive_portal:
+
+packages:
+  runecast_reader: !include ../packages/runecast-reader.yaml
+  runecast_writer: !include ../packages/runecast-writer.yaml
+  runecast_led: !include ../packages/runecast-led.yaml

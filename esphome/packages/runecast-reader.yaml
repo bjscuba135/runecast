@@ -1,0 +1,129 @@
+# Generic RuneCast NFC Reader package (PN532 over I2C).
+# Speaker routing lives inside the RuneCast Home Assistant integration — no
+# hardcoded room/speaker lists needed in firmware.
+#
+# Optional overrides in your device YAML `substitutions:` block:
+#   nfc_sda_pin: GPIO21
+#   nfc_scl_pin: GPIO22
+#   nfc_led_pin: GPIO2
+
+substitutions:
+  nfc_sda_pin: GPIO21
+  nfc_scl_pin: GPIO22
+  nfc_led_pin: GPIO2
+
+i2c:
+  sda: ${nfc_sda_pin}
+  scl: ${nfc_scl_pin}
+  scan: true
+
+output:
+  - platform: gpio
+    id: nfc_onboard_led
+    pin: ${nfc_led_pin}
+
+script:
+  - id: nfc_blink_scan
+    mode: restart
+    then:
+      - output.turn_on: nfc_onboard_led
+      - delay: 80ms
+      - output.turn_off: nfc_onboard_led
+      - delay: 80ms
+      - output.turn_on: nfc_onboard_led
+      - delay: 120ms
+      - output.turn_off: nfc_onboard_led
+
+switch:
+  - platform: template
+    name: "Yoto Mode"
+    id: nfc_yoto_mode
+    icon: mdi:nfc-tap
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+
+  - platform: template
+    name: "Scan LED"
+    id: nfc_scan_led_enabled
+    icon: mdi:led-on
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+
+number:
+  - platform: template
+    name: "Default Volume"
+    id: nfc_default_volume
+    icon: mdi:volume-medium
+    entity_category: config
+    optimistic: true
+    restore_value: true
+    initial_value: 0
+    min_value: 0
+    max_value: 100
+    step: 5
+    unit_of_measurement: "%"
+    mode: slider
+
+binary_sensor:
+  - platform: template
+    name: "Card Present"
+    id: nfc_card_present
+    icon: mdi:nfc-tap
+    filters:
+      - delayed_off: 3s
+
+text_sensor:
+  - platform: template
+    name: "Current Card"
+    id: nfc_current_card
+    icon: mdi:card-text-outline
+
+  - platform: template
+    name: "Card NDEF"
+    id: nfc_card_ndef
+    icon: mdi:nfc-variant-outline
+
+pn532_i2c:
+  - id: nfc_pn532
+    update_interval: 500ms
+    on_tag:
+      then:
+        - if:
+            condition:
+              switch.is_on: nfc_scan_led_enabled
+            then:
+              - script.execute: nfc_blink_scan
+        - binary_sensor.template.publish:
+            id: nfc_card_present
+            state: true
+        - text_sensor.template.publish:
+            id: nfc_current_card
+            state: !lambda 'return x;'
+        - text_sensor.template.publish:
+            id: nfc_card_ndef
+            state: !lambda |-
+              if (tag.has_ndef_message()) {
+                auto message = tag.get_ndef_message();
+                for (const auto &record : message->get_records()) {
+                  std::string payload = record->get_payload();
+                  if (!payload.empty()) {
+                    return payload;
+                  }
+                }
+              }
+              return std::string("");
+        - delay: 50ms
+        - homeassistant.tag_scanned: !lambda 'return x;'
+    on_tag_removed:
+      then:
+        - binary_sensor.template.publish:
+            id: nfc_card_present
+            state: false
+        - text_sensor.template.publish:
+            id: nfc_current_card
+            state: ""
+        - text_sensor.template.publish:
+            id: nfc_card_ndef
+            state: ""

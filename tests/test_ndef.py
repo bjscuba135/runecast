@@ -1,0 +1,98 @@
+"""Unit tests for the pure-Python RuneCast NDEF parser and encoder."""
+
+from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
+import sys
+import types
+import unittest
+
+# Load `const.py` and `ndef.py` directly without triggering HA runtime imports in `__init__.py`
+PKG_DIR = Path(__file__).resolve().parents[1] / "custom_components" / "runecast"
+fake_pkg = types.ModuleType("runecast_test_pkg")
+fake_pkg.__path__ = [str(PKG_DIR)]
+sys.modules["runecast_test_pkg"] = fake_pkg
+
+const_spec = importlib.util.spec_from_file_location("runecast_test_pkg.const", PKG_DIR / "const.py")
+const_mod = importlib.util.module_from_spec(const_spec)
+sys.modules["runecast_test_pkg.const"] = const_mod
+const_spec.loader.exec_module(const_mod)
+
+ndef_spec = importlib.util.spec_from_file_location("runecast_test_pkg.ndef", PKG_DIR / "ndef.py")
+ndef_mod = importlib.util.module_from_spec(ndef_spec)
+sys.modules["runecast_test_pkg.ndef"] = ndef_mod
+ndef_spec.loader.exec_module(ndef_mod)
+
+category_rgb = ndef_mod.category_rgb
+encode_shard_payload = ndef_mod.encode_shard_payload
+parse_shard_payload = ndef_mod.parse_shard_payload
+
+
+class TestRuneShardNdef(unittest.TestCase):
+    def test_plain_string(self) -> None:
+        shard = parse_shard_payload("album: Kind of Blue")
+        self.assertIsNotNone(shard)
+        self.assertEqual(shard.type, "album")
+        self.assertEqual(shard.media, "Kind of Blue")
+        self.assertEqual(shard.volume, 0)
+        self.assertEqual(shard.sleep_minutes, 0)
+        self.assertIsNone(shard.speaker)
+
+    def test_json_string(self) -> None:
+        shard = parse_shard_payload(
+            '{"t":"playlist_shuffle","m":"Morning Mix","v":40,"sl":15,"sp":"Kitchen"}'
+        )
+        self.assertIsNotNone(shard)
+        self.assertEqual(shard.type, "playlist_shuffle")
+        self.assertEqual(shard.media, "Morning Mix")
+        self.assertEqual(shard.volume, 40)
+        self.assertEqual(shard.sleep_minutes, 15)
+        self.assertEqual(shard.speaker, "Kitchen")
+
+    def test_pre_parsed_dict_ha_native_types(self) -> None:
+        # Home Assistant Native Types automatically parses JSON text sensors into dicts
+        shard = parse_shard_payload({"t": "plex_show", "m": "Bluey", "sl": 30})
+        self.assertIsNotNone(shard)
+        self.assertEqual(shard.type, "plex_show")
+        self.assertEqual(shard.media, "Bluey")
+        self.assertEqual(shard.sleep_minutes, 30)
+
+    def test_round_trip_encode_plain_and_json(self) -> None:
+        plain = encode_shard_payload("audiobook", "The Hobbit")
+        self.assertEqual(plain, "audiobook: The Hobbit")
+        self.assertEqual(parse_shard_payload(plain).media, "The Hobbit")
+
+        rich = encode_shard_payload(
+            "playlist", "Evening Jazz", volume=35, sleep_minutes=20, speaker="Bedroom"
+        )
+        self.assertTrue(rich.startswith("{"))
+        decoded = parse_shard_payload(rich)
+        self.assertEqual(decoded.type, "playlist")
+        self.assertEqual(decoded.volume, 35)
+        self.assertEqual(decoded.sleep_minutes, 20)
+        self.assertEqual(decoded.speaker, "Bedroom")
+
+    def test_rejects_invalid_and_oversized(self) -> None:
+        self.assertIsNone(parse_shard_payload(""))
+        self.assertIsNone(parse_shard_payload("unavailable"))
+        self.assertIsNone(parse_shard_payload("bogus_type: hello"))
+        self.assertIsNone(parse_shard_payload("{not-json"))
+        with self.assertRaises(ValueError):
+            encode_shard_payload("album", "x" * 230)
+        with self.assertRaises(ValueError):
+            encode_shard_payload("invalid", "Test")
+        with self.assertRaises(ValueError):
+            encode_shard_payload("album", "   ")
+
+    def test_category_rgb_palette(self) -> None:
+        self.assertEqual(category_rgb("album"), (245, 158, 11))
+        self.assertEqual(category_rgb("audiobook"), (16, 185, 129))
+        self.assertEqual(category_rgb("plex_film"), (239, 68, 68))
+        self.assertEqual(category_rgb("plex_show"), (139, 92, 246))
+        self.assertEqual(category_rgb("cmd"), (56, 189, 248))
+        self.assertEqual(category_rgb("scene"), (236, 72, 153))
+
+
+if __name__ == "__main__":
+    unittest.main()

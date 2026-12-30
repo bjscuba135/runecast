@@ -1,0 +1,14 @@
+{
+  "domain": "runecast",
+  "name": "RuneCast",
+  "after_dependencies": ["esphome", "music_assistant", "plex"],
+  "codeowners": ["@bjscuba135"],
+  "config_flow": true,
+  "dependencies": ["tag"],
+  "documentation": "https://github.com/bjscuba135/runecast",
+  "integration_type": "service",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/bjscuba135/runecast/issues",
+  "requirements": [],
+  "version": "0.1.0-beta.1"
+}

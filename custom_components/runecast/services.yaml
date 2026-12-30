@@ -1,0 +1,107 @@
+play_shard:
+  name: Play RuneShard
+  description: Parse and execute a RuneShard NDEF payload (plain string or JSON).
+  fields:
+    payload:
+      name: Payload
+      description: Plain string (e.g. 'album: Kind of Blue') or compact JSON payload.
+      required: true
+      example: "playlist_shuffle: Morning Mix"
+      selector:
+        text:
+    target_player:
+      name: Target media player
+      description: Override the configured default media player for this scan only.
+      required: false
+      selector:
+        entity:
+          domain: media_player
+    volume:
+      name: Volume override
+      description: Optional volume level (1–100%).
+      required: false
+      selector:
+        number:
+          min: 0
+          max: 100
+          step: 5
+          unit_of_measurement: "%"
+    sleep_minutes:
+      name: Sleep timer override
+      description: Optional sleep timer in minutes (1–120).
+      required: false
+      selector:
+        number:
+          min: 0
+          max: 120
+          step: 5
+          unit_of_measurement: "min"
+
+write_shard:
+  name: Write RuneShard
+  description: Arm a RuneForge ESPHome writer device to write a RuneShard payload to the next tapped card.
+  fields:
+    device_prefix:
+      name: Writer device entity prefix
+      description: Optional ESPHome entity prefix (e.g. 'study_runeforge').
+      required: false
+      example: "study_runeforge"
+      selector:
+        text:
+    action_type:
+      name: Action type
+      description: Shard action type to encode.
+      required: true
+      example: "album"
+      selector:
+        select:
+          options:
+            - "album"
+            - "playlist"
+            - "playlist_shuffle"
+            - "audiobook"
+            - "artist"
+            - "track"
+            - "podcast"
+            - "radio"
+            - "uri"
+            - "plex_film"
+            - "plex_show"
+            - "plex_shuffle"
+            - "scene"
+            - "cmd"
+    media:
+      name: Media / title / command
+      description: Title, URI, or command value to write to the card.
+      required: true
+      example: "Kind of Blue"
+      selector:
+        text:
+    volume:
+      name: Volume override
+      description: Optional one-off volume level (0 = use reader default).
+      required: false
+      default: 0
+      selector:
+        number:
+          min: 0
+          max: 100
+          step: 5
+          unit_of_measurement: "%"
+    sleep_minutes:
+      name: Sleep timer override
+      description: Optional one-off sleep timer in minutes (0 = disabled).
+      required: false
+      default: 0
+      selector:
+        number:
+          min: 0
+          max: 120
+          step: 5
+          unit_of_measurement: "min"
+    speaker_override:
+      name: Speaker override
+      description: Optional target media_player entity ID or friendly name.
+      required: false
+      selector:
+        text:

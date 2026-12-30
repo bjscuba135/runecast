@@ -1,0 +1,133 @@
+"""Constants for the RuneCast integration."""
+
+from __future__ import annotations
+
+DOMAIN = "runecast"
+
+# Config / Options keys
+CONF_NAME = "name"
+CONF_DEFAULT_PLAYER = "default_player"
+CONF_LED_LIGHT = "led_light"
+CONF_YOTO_MODE = "yoto_mode"
+CONF_DEBOUNCE_SECONDS = "debounce_seconds"
+CONF_PLEX_FILMS_LIBRARY = "plex_films_library"
+CONF_PLEX_TV_LIBRARY = "plex_tv_library"
+CONF_APPLE_TV_REMOTE = "apple_tv_remote"
+CONF_PLEX_SCAN_BUTTON = "plex_scan_button"
+CONF_READER_SPEAKER_MAP = "reader_speaker_map"
+CONF_CARD_UID_MAP = "card_uid_map"
+
+# Defaults
+DEFAULT_NAME = "RuneCast"
+DEFAULT_YOTO_MODE = False
+DEFAULT_DEBOUNCE_SECONDS = 4
+DEFAULT_PLEX_FILMS_LIBRARY = "Films"
+DEFAULT_PLEX_TV_LIBRARY = "TV programmes"
+
+MAX_NDEF_BYTES = 220
+APPLE_TV_WAIT_SECONDS = 90
+APPLE_TV_POLL_SECONDS = 2
+
+# Service names
+SERVICE_PLAY_SHARD = "play_shard"
+SERVICE_WRITE_SHARD = "write_shard"
+
+ATTR_PAYLOAD = "payload"
+ATTR_TARGET_PLAYER = "target_player"
+ATTR_VOLUME = "volume"
+ATTR_SLEEP_MINUTES = "sleep_minutes"
+ATTR_DEVICE_PREFIX = "device_prefix"
+ATTR_ACTION_TYPE = "action_type"
+ATTR_MEDIA = "media"
+ATTR_SPEAKER_OVERRIDE = "speaker_override"
+
+# Supported NDEF shard payload types
+VALID_TYPES: frozenset[str] = frozenset(
+    {
+        "album",
+        "playlist",
+        "playlist_shuffle",
+        "audiobook",
+        "artist",
+        "track",
+        "podcast",
+        "radio",
+        "folder",
+        "uri",
+        "plex_film",
+        "plex_show",
+        "plex_shuffle",
+        "scene",
+        "cmd",
+    }
+)
+
+# Valid playback & utility commands for `cmd:` shards
+VALID_COMMANDS: frozenset[str] = frozenset(
+    {
+        "pause",
+        "stop",
+        "play_pause",
+        "next",
+        "previous",
+        "vol_up",
+        "vol_down",
+        "sleep_15",
+        "sleep_30",
+        "transfer",
+    }
+)
+
+# RuneShard brand category RGB colours (matched to design system tokens)
+CATEGORY_RGB: dict[str, tuple[int, int, int]] = {
+    # Music — Amber (#F59E0B)
+    "album": (245, 158, 11),
+    "playlist": (245, 158, 11),
+    "playlist_shuffle": (245, 158, 11),
+    "artist": (245, 158, 11),
+    "track": (245, 158, 11),
+    "radio": (245, 158, 11),
+    "folder": (245, 158, 11),
+    "uri": (245, 158, 11),
+    # Audiobooks & Podcasts — Emerald (#10B981)
+    "audiobook": (16, 185, 129),
+    "podcast": (16, 185, 129),
+    # Films — Crimson (#EF4444)
+    "plex_film": (239, 68, 68),
+    # TV Series — Violet (#8B5CF6)
+    "plex_show": (139, 92, 246),
+    "plex_shuffle": (139, 92, 246),
+    # Controls & Timers — Cyan (#38BDF8)
+    "cmd": (56, 189, 248),
+    # Smart Scenes — Magenta (#EC4899)
+    "scene": (236, 72, 153),
+}
+
+DEFAULT_RGB: tuple[int, int, int] = (245, 158, 11)
+
+# Mapping from human-readable writer action label -> (shard_type, fixed_cmd_or_none)
+ACTION_LABELS: dict[str, tuple[str, str | None]] = {
+    "Play Album": ("album", None),
+    "Play Playlist": ("playlist", None),
+    "Play Playlist (Shuffle)": ("playlist_shuffle", None),
+    "Play Audiobook": ("audiobook", None),
+    "Play Artist": ("artist", None),
+    "Play Track": ("track", None),
+    "Play Podcast": ("podcast", None),
+    "Play Radio": ("radio", None),
+    "Play Exact URI": ("uri", None),
+    "Plex: Play Film": ("plex_film", None),
+    "Plex: Next Episode": ("plex_show", None),
+    "Plex: Random Episode": ("plex_shuffle", None),
+    "Smart Scene": ("scene", None),
+    "Control: Pause": ("cmd", "pause"),
+    "Control: Stop": ("cmd", "stop"),
+    "Control: Play / Pause": ("cmd", "play_pause"),
+    "Control: Next Track": ("cmd", "next"),
+    "Control: Previous Track": ("cmd", "previous"),
+    "Control: Volume Up": ("cmd", "vol_up"),
+    "Control: Volume Down": ("cmd", "vol_down"),
+    "Control: Sleep 15 min": ("cmd", "sleep_15"),
+    "Control: Sleep 30 min": ("cmd", "sleep_30"),
+    "Control: Bring Music Here": ("cmd", "transfer"),
+}

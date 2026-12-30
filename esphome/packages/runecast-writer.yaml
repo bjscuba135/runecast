@@ -1,0 +1,266 @@
+# Generic RuneForge Dedicated NFC Card Writer add-on package.
+# Pair with `packages/runecast-reader.yaml` on your chosen desk board.
+#
+# Requires `nfc_pn532` and `nfc_onboard_led` from `runecast-reader.yaml`.
+# LED feedback:
+#   - Solid ON  = Armed (waiting for card tap to write or erase)
+#   - 3 blinks  = Card written or erased cleanly (back in Read Mode)
+#   - 2 blinks  = Normal card read
+
+globals:
+  - id: nfc_writer_cancelled
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+
+script:
+  - id: nfc_blink_write_ok
+    mode: restart
+    then:
+      - output.turn_on: nfc_onboard_led
+      - delay: 70ms
+      - output.turn_off: nfc_onboard_led
+      - delay: 70ms
+      - output.turn_on: nfc_onboard_led
+      - delay: 70ms
+      - output.turn_off: nfc_onboard_led
+      - delay: 70ms
+      - output.turn_on: nfc_onboard_led
+      - delay: 70ms
+      - output.turn_off: nfc_onboard_led
+
+  - id: nfc_wait_erase_done
+    mode: restart
+    then:
+      - wait_until:
+          condition:
+            lambda: 'return !id(nfc_pn532).is_writing();'
+      - if:
+          condition:
+            lambda: 'return !id(nfc_writer_cancelled);'
+          then:
+            - output.turn_off: nfc_onboard_led
+            - script.execute: nfc_blink_write_ok
+            - text_sensor.template.publish:
+                id: nfc_writer_status
+                state: "DONE — Card erased (Read Mode)"
+
+select:
+  - platform: template
+    name: "Card Action"
+    id: nfc_writer_action
+    icon: mdi:playlist-edit
+    optimistic: true
+    initial_option: "Play Album"
+    options:
+      - "Play Album"
+      - "Play Playlist"
+      - "Play Playlist (Shuffle)"
+      - "Play Audiobook"
+      - "Play Artist"
+      - "Play Track"
+      - "Play Podcast"
+      - "Play Radio"
+      - "Play Exact URI"
+      - "Plex: Play Film"
+      - "Plex: Next Episode"
+      - "Plex: Random Episode"
+      - "Smart Scene"
+      - "Control: Pause"
+      - "Control: Stop"
+      - "Control: Play / Pause"
+      - "Control: Next Track"
+      - "Control: Previous Track"
+      - "Control: Volume Up"
+      - "Control: Volume Down"
+      - "Control: Sleep 15 min"
+      - "Control: Sleep 30 min"
+      - "Control: Bring Music Here"
+
+text:
+  - platform: template
+    name: "Card Media / Title"
+    id: nfc_writer_media
+    icon: mdi:music-note-plus
+    mode: text
+    optimistic: true
+    min_length: 0
+    max_length: 200
+    initial_value: ""
+
+  - platform: template
+    name: "Card Speaker Override"
+    id: nfc_writer_speaker
+    icon: mdi:speaker-multiple
+    mode: text
+    optimistic: true
+    min_length: 0
+    max_length: 120
+    initial_value: ""
+
+number:
+  - platform: template
+    name: "Card Volume"
+    id: nfc_writer_volume
+    icon: mdi:volume-high
+    optimistic: true
+    initial_value: 0
+    min_value: 0
+    max_value: 100
+    step: 5
+    unit_of_measurement: "%"
+    mode: slider
+
+  - platform: template
+    name: "Card Sleep Timer"
+    id: nfc_writer_sleep
+    icon: mdi:timer-music-outline
+    optimistic: true
+    initial_value: 0
+    min_value: 0
+    max_value: 120
+    step: 5
+    unit_of_measurement: "min"
+    mode: slider
+
+text_sensor:
+  - platform: template
+    name: "Writer Status"
+    id: nfc_writer_status
+    icon: mdi:nfc-search-variant
+
+button:
+  - platform: template
+    name: "Write Next Card"
+    id: nfc_write_card_btn
+    icon: mdi:content-save-edit
+    on_press:
+      - lambda: |-
+          auto json_escape = [](const std::string &in) -> std::string {
+            std::string out;
+            out.reserve(in.size() + 4);
+            for (char c : in) {
+              if (c == '\\' || c == '"') {
+                out.push_back('\\');
+                out.push_back(c);
+              } else if (c == '\n') {
+                out += "\\n";
+              } else if (c == '\r') {
+                out += "\\r";
+              } else if (c == '\t') {
+                out += "\\t";
+              } else {
+                out.push_back(c);
+              }
+            }
+            return out;
+          };
+
+          auto trim_str = [](const std::string &s) -> std::string {
+            size_t start = s.find_first_not_of(" \t\r\n");
+            if (start == std::string::npos) return "";
+            size_t end = s.find_last_not_of(" \t\r\n");
+            return s.substr(start, end - start + 1);
+          };
+
+          std::string action = id(nfc_writer_action).current_option().str();
+          std::string type;
+          std::string fixed_cmd;
+
+          if (action == "Play Album") type = "album";
+          else if (action == "Play Playlist") type = "playlist";
+          else if (action == "Play Playlist (Shuffle)") type = "playlist_shuffle";
+          else if (action == "Play Audiobook") type = "audiobook";
+          else if (action == "Play Artist") type = "artist";
+          else if (action == "Play Track") type = "track";
+          else if (action == "Play Podcast") type = "podcast";
+          else if (action == "Play Radio") type = "radio";
+          else if (action == "Play Exact URI") type = "uri";
+          else if (action == "Plex: Play Film") type = "plex_film";
+          else if (action == "Plex: Next Episode") type = "plex_show";
+          else if (action == "Plex: Random Episode") type = "plex_shuffle";
+          else if (action == "Smart Scene") type = "scene";
+          else if (action == "Control: Pause") { type = "cmd"; fixed_cmd = "pause"; }
+          else if (action == "Control: Stop") { type = "cmd"; fixed_cmd = "stop"; }
+          else if (action == "Control: Play / Pause") { type = "cmd"; fixed_cmd = "play_pause"; }
+          else if (action == "Control: Next Track") { type = "cmd"; fixed_cmd = "next"; }
+          else if (action == "Control: Previous Track") { type = "cmd"; fixed_cmd = "previous"; }
+          else if (action == "Control: Volume Up") { type = "cmd"; fixed_cmd = "vol_up"; }
+          else if (action == "Control: Volume Down") { type = "cmd"; fixed_cmd = "vol_down"; }
+          else if (action == "Control: Sleep 15 min") { type = "cmd"; fixed_cmd = "sleep_15"; }
+          else if (action == "Control: Sleep 30 min") { type = "cmd"; fixed_cmd = "sleep_30"; }
+          else if (action == "Control: Bring Music Here") { type = "cmd"; fixed_cmd = "transfer"; }
+          else {
+            id(nfc_writer_status).publish_state("ERROR: Unknown Card Action");
+            return;
+          }
+
+          std::string media = fixed_cmd.empty() ? trim_str(id(nfc_writer_media).state) : fixed_cmd;
+          if (media.empty()) {
+            id(nfc_writer_status).publish_state("ERROR: Enter Card Media / Title first");
+            return;
+          }
+
+          int vol = (int) id(nfc_writer_volume).state;
+          int sleep_min = (int) id(nfc_writer_sleep).state;
+          std::string spk = trim_str(id(nfc_writer_speaker).state);
+          bool has_overrides = (vol > 0) || (sleep_min > 0) || (!spk.empty());
+
+          std::string payload;
+          if (!has_overrides) {
+            payload = type + ": " + media;
+          } else {
+            payload = "{\"t\":\"" + json_escape(type) + "\",\"m\":\"" + json_escape(media) + "\"";
+            if (vol > 0) payload += ",\"v\":" + std::to_string(vol);
+            if (sleep_min > 0) payload += ",\"sl\":" + std::to_string(sleep_min);
+            if (!spk.empty()) payload += ",\"sp\":\"" + json_escape(spk) + "\"";
+            payload += "}";
+          }
+
+          if (payload.size() > 220) {
+            id(nfc_writer_status).publish_state("ERROR: Payload too long (" + std::to_string(payload.size()) + " bytes, max 220)");
+            return;
+          }
+
+          id(nfc_writer_cancelled) = false;
+          auto *msg = new nfc::NdefMessage();
+          msg->add_text_record(payload);
+          id(nfc_onboard_led).turn_on();
+          id(nfc_writer_status).publish_state("ARMED — Tap card to write: " + payload);
+          id(nfc_pn532).write_mode(msg);
+
+  - platform: template
+    name: "Cancel Write"
+    id: nfc_cancel_write_btn
+    icon: mdi:cancel
+    on_press:
+      - lambda: 'id(nfc_writer_cancelled) = true;'
+      - script.stop: nfc_wait_erase_done
+      - lambda: 'id(nfc_pn532).read_mode();'
+      - output.turn_off: nfc_onboard_led
+      - text_sensor.template.publish:
+          id: nfc_writer_status
+          state: "Cancelled (Read Mode)"
+
+  - platform: template
+    name: "Erase / Wipe Card"
+    id: nfc_erase_card_btn
+    icon: mdi:eraser
+    on_press:
+      - lambda: 'id(nfc_writer_cancelled) = false;'
+      - output.turn_on: nfc_onboard_led
+      - text_sensor.template.publish:
+          id: nfc_writer_status
+          state: "ARMED — Tap card to erase"
+      - lambda: 'id(nfc_pn532).clean_mode();'
+      - script.execute: nfc_wait_erase_done
+
+pn532_i2c:
+  - id: !extend nfc_pn532
+    on_finished_write:
+      then:
+        - output.turn_off: nfc_onboard_led
+        - script.execute: nfc_blink_write_ok
+        - text_sensor.template.publish:
+            id: nfc_writer_status
+            state: "DONE — Card written (Read Mode)"

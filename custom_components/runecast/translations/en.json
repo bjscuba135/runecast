@@ -1,0 +1,92 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Set up RuneCast",
+        "description": "Connect your NFC readers (RuneBox / RuneTap / RuneForge) to your media players, optional RGB Rune Ring, and Plex libraries.",
+        "data": {
+          "name": "Hub name",
+          "default_player": "Default media player",
+          "led_light": "Optional RGB Rune Ring light",
+          "yoto_mode": "Enable Yoto Mode (pause when card is removed)",
+          "debounce_seconds": "Duplicate scan debounce (seconds)",
+          "plex_films_library": "Default Plex Films library",
+          "plex_tv_library": "Default Plex TV library",
+          "apple_tv_remote": "Optional Apple TV remote entity",
+          "plex_scan_button": "Optional Plex scan-clients button entity"
+        }
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "RuneCast Options",
+        "data": {
+          "default_player": "Default media player",
+          "led_light": "Optional RGB Rune Ring light",
+          "yoto_mode": "Enable Yoto Mode (pause when card is removed)",
+          "debounce_seconds": "Duplicate scan debounce (seconds)",
+          "plex_films_library": "Default Plex Films library",
+          "plex_tv_library": "Default Plex TV library",
+          "apple_tv_remote": "Optional Apple TV remote entity",
+          "plex_scan_button": "Optional Plex scan-clients button entity"
+        }
+      }
+    }
+  },
+  "services": {
+    "play_shard": {
+      "name": "Play RuneShard",
+      "description": "Parse and execute a RuneShard NDEF payload (plain string or JSON).",
+      "fields": {
+        "payload": {
+          "name": "Payload",
+          "description": "Plain string (e.g. 'album: Kind of Blue') or compact JSON payload."
+        },
+        "target_player": {
+          "name": "Target media player",
+          "description": "Override the configured default media player for this scan only."
+        },
+        "volume": {
+          "name": "Volume override",
+          "description": "Optional volume level (1–100%)."
+        },
+        "sleep_minutes": {
+          "name": "Sleep timer override",
+          "description": "Optional sleep timer in minutes (1–120)."
+        }
+      }
+    },
+    "write_shard": {
+      "name": "Write RuneShard",
+      "description": "Arm a RuneForge ESPHome writer device to write a RuneShard payload to the next tapped card.",
+      "fields": {
+        "device_prefix": {
+          "name": "Writer device entity prefix",
+          "description": "Optional ESPHome entity prefix (e.g. 'study_runeforge')."
+        },
+        "action_type": {
+          "name": "Action type",
+          "description": "Shard action type to encode."
+        },
+        "media": {
+          "name": "Media / title / command",
+          "description": "Title, URI, or command value to write to the card."
+        },
+        "volume": {
+          "name": "Volume override",
+          "description": "Optional one-off volume level (0 = use reader default)."
+        },
+        "sleep_minutes": {
+          "name": "Sleep timer override",
+          "description": "Optional one-off sleep timer in minutes (0 = disabled)."
+        },
+        "speaker_override": {
+          "name": "Speaker override",
+          "description": "Optional target media_player entity ID or friendly name."
+        }
+      }
+    }
+  }
+}

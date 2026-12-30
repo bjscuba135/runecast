@@ -1,0 +1,500 @@
+"""The RuneCast Home Assistant integration."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import timedelta
+import json
+import logging
+import re
+import time
+from typing import Any
+
+import voluptuous as vol
+
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EVENT_STATE_CHANGED
+from homeassistant.core import Event, HomeAssistant, ServiceCall, callback
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.event import async_call_later
+
+from .const import (
+    ACTION_LABELS,
+    APPLE_TV_POLL_SECONDS,
+    APPLE_TV_WAIT_SECONDS,
+    ATTR_ACTION_TYPE,
+    ATTR_DEVICE_PREFIX,
+    ATTR_MEDIA,
+    ATTR_PAYLOAD,
+    ATTR_SLEEP_MINUTES,
+    ATTR_SPEAKER_OVERRIDE,
+    ATTR_TARGET_PLAYER,
+    ATTR_VOLUME,
+    CONF_APPLE_TV_REMOTE,
+    CONF_DEBOUNCE_SECONDS,
+    CONF_DEFAULT_PLAYER,
+    CONF_LED_LIGHT,
+    CONF_PLEX_FILMS_LIBRARY,
+    CONF_PLEX_SCAN_BUTTON,
+    CONF_PLEX_TV_LIBRARY,
+    CONF_YOTO_MODE,
+    DEFAULT_DEBOUNCE_SECONDS,
+    DEFAULT_PLEX_FILMS_LIBRARY,
+    DEFAULT_PLEX_TV_LIBRARY,
+    DEFAULT_YOTO_MODE,
+    DOMAIN,
+    SERVICE_PLAY_SHARD,
+    SERVICE_WRITE_SHARD,
+)
+from .ndef import ShardPayload, category_rgb, encode_shard_payload, parse_shard_payload
+
+_LOGGER = logging.getLogger(__name__)
+
+EVENT_TAG_SCANNED = "tag_scanned"
+_PLEX_APPLE_TV_RE = re.compile(r"^media_player\.plex_.*apple_tv.*$", re.IGNORECASE)
+
+
+def _entry_config(entry: ConfigEntry) -> dict[str, Any]:
+    return {**entry.data, **entry.options}
+
+
+class RuneCastRuntime:
+    """Runtime coordinator for a single RuneCast config entry."""
+
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
+        self.hass = hass
+        self.entry = entry
+        self._last_scan_key: str = ""
+        self._last_scan_ts: float = 0.0
+        self._sleep_cancel = None
+        self._sleep_player: str | None = None
+        self._unsubs: list[Any] = []
+
+    @property
+    def config(self) -> dict[str, Any]:
+        return _entry_config(self.entry)
+
+    async def async_start(self) -> None:
+        self._unsubs.append(
+            self.hass.bus.async_listen(EVENT_TAG_SCANNED, self._handle_tag_scanned)
+        )
+        self._unsubs.append(
+            self.hass.bus.async_listen(EVENT_STATE_CHANGED, self._handle_state_changed)
+        )
+
+    async def async_stop(self) -> None:
+        for unsub in self._unsubs:
+            unsub()
+        self._unsubs.clear()
+        self._cancel_sleep_timer()
+
+    def _cancel_sleep_timer(self) -> None:
+        if self._sleep_cancel is not None:
+            self._sleep_cancel()
+            self._sleep_cancel = None
+        self._sleep_player = None
+
+    def _schedule_sleep_timer(self, player: str, minutes: int) -> None:
+        self._cancel_sleep_timer()
+        if minutes <= 0:
+            return
+        self._sleep_player = player
+
+        @callback
+        def _finish(_now: Any) -> None:
+            target = self._sleep_player
+            self._sleep_cancel = None
+            self._sleep_player = None
+            if target:
+                self.hass.async_create_task(
+                    self.hass.services.async_call(
+                        "media_player",
+                        "media_pause",
+                        {"entity_id": target},
+                        blocking=False,
+                    )
+                )
+
+        self._sleep_cancel = async_call_later(
+            self.hass, timedelta(minutes=minutes), _finish
+        )
+
+    def _find_sibling_entity(
+        self, device_id: str | None, suffix: str
+    ) -> str | None:
+        if not device_id:
+            return None
+        ent_reg = er.async_get(self.hass)
+        for ent in er.async_entries_for_device(ent_reg, device_id):
+            if ent.entity_id.endswith(suffix):
+                return ent.entity_id
+        return None
+
+    async def _set_led_for_shard(self, shard_type: str) -> None:
+        light_entity = self.config.get(CONF_LED_LIGHT)
+        if not light_entity:
+            return
+        rgb = category_rgb(shard_type)
+        await self.hass.services.async_call(
+            "light",
+            "turn_on",
+            {"entity_id": light_entity, "rgb_color": list(rgb)},
+            blocking=False,
+        )
+
+    async def _resolve_player(self, override: str | None) -> str | None:
+        if override:
+            if override.startswith("media_player.") and self.hass.states.get(override):
+                return override
+            lower = override.lower()
+            for st in self.hass.states.async_all("media_player"):
+                fname = str(st.attributes.get("friendly_name", "")).lower()
+                if fname == lower or st.entity_id.lower() == lower:
+                    return st.entity_id
+        return self.config.get(CONF_DEFAULT_PLAYER)
+
+    async def _handle_tag_scanned(self, event: Event) -> None:
+        device_id = event.data.get("device_id")
+        raw_payload: Any = None
+
+        ndef_entity = self._find_sibling_entity(device_id, "_card_ndef")
+        if ndef_entity and (st := self.hass.states.get(ndef_entity)):
+            raw_payload = st.state
+
+        if not parse_shard_payload(raw_payload):
+            raw_payload = event.data.get("name") or event.data.get("tag_id")
+
+        shard = parse_shard_payload(raw_payload)
+        if shard is None:
+            _LOGGER.debug("Ignoring unrecognised tag payload: %r", raw_payload)
+            return
+
+        debounce = float(self.config.get(CONF_DEBOUNCE_SECONDS, DEFAULT_DEBOUNCE_SECONDS))
+        scan_key = f"{device_id}|{shard.type}|{shard.media}"
+        now = time.monotonic()
+        if debounce > 0 and scan_key == self._last_scan_key and (now - self._last_scan_ts) < debounce:
+            _LOGGER.debug("Debounced duplicate RuneShard scan: %s", scan_key)
+            return
+        self._last_scan_key = scan_key
+        self._last_scan_ts = now
+
+        await self.async_execute_shard(shard)
+
+    async def _handle_state_changed(self, event: Event) -> None:
+        entity_id: str = event.data.get("entity_id", "")
+        if not entity_id.endswith("_card_present"):
+            return
+        if not self.config.get(CONF_YOTO_MODE, DEFAULT_YOTO_MODE):
+            return
+        old_state = event.data.get("old_state")
+        new_state = event.data.get("new_state")
+        if (
+            old_state is not None
+            and new_state is not None
+            and old_state.state == "on"
+            and new_state.state == "off"
+        ):
+            player = await self._resolve_player(None)
+            if player:
+                await self.hass.services.async_call(
+                    "media_player",
+                    "media_pause",
+                    {"entity_id": player},
+                    blocking=False,
+                )
+
+    async def _wait_for_apple_tv_plex(self) -> str | None:
+        for st in self.hass.states.async_all("media_player"):
+            if _PLEX_APPLE_TV_RE.match(st.entity_id) and st.state not in {
+                "unavailable",
+                "unknown",
+            }:
+                return st.entity_id
+
+        remote_entity = self.config.get(CONF_APPLE_TV_REMOTE)
+        scan_button = self.config.get(CONF_PLEX_SCAN_BUTTON)
+        if remote_entity:
+            await self.hass.services.async_call(
+                "remote", "turn_on", {"entity_id": remote_entity}, blocking=False
+            )
+            await self.hass.services.async_call(
+                "media_player",
+                "select_source",
+                {
+                    "entity_id": remote_entity.replace("remote.", "media_player."),
+                    "source": "Plex",
+                },
+                blocking=False,
+            )
+
+        loops = max(1, APPLE_TV_WAIT_SECONDS // APPLE_TV_POLL_SECONDS)
+        for _ in range(loops):
+            await asyncio.sleep(APPLE_TV_POLL_SECONDS)
+            if scan_button:
+                await self.hass.services.async_call(
+                    "button", "press", {"entity_id": scan_button}, blocking=False
+                )
+            for st in self.hass.states.async_all("media_player"):
+                if _PLEX_APPLE_TV_RE.match(st.entity_id) and st.state not in {
+                    "unavailable",
+                    "unknown",
+                }:
+                    await asyncio.sleep(1.0)
+                    return st.entity_id
+        return None
+
+    async def async_execute_shard(
+        self,
+        shard: ShardPayload,
+        player_override: str | None = None,
+        volume_override: int | None = None,
+        sleep_override: int | None = None,
+    ) -> None:
+        """Execute a parsed RuneShard payload."""
+        await self._set_led_for_shard(shard.type)
+
+        if shard.type == "scene":
+            await self.hass.services.async_call(
+                "scene", "turn_on", {"entity_id": shard.media}, blocking=False
+            )
+            return
+
+        target = await self._resolve_player(player_override or shard.speaker)
+        if not target:
+            _LOGGER.warning("RuneCast has no target media_player configured")
+            return
+
+        vol_pct = volume_override if volume_override is not None else shard.volume
+        if vol_pct and vol_pct > 0:
+            await self.hass.services.async_call(
+                "media_player",
+                "volume_set",
+                {"entity_id": target, "volume_level": round(vol_pct / 100.0, 2)},
+                blocking=False,
+            )
+
+        sleep_min = sleep_override if sleep_override is not None else shard.sleep_minutes
+        if sleep_min and sleep_min > 0:
+            self._schedule_sleep_timer(target, sleep_min)
+
+        if shard.type == "cmd":
+            cmd = shard.media.lower()
+            if cmd == "pause":
+                await self.hass.services.async_call(
+                    "media_player", "media_pause", {"entity_id": target}, blocking=False
+                )
+            elif cmd == "stop":
+                await self.hass.services.async_call(
+                    "media_player", "media_stop", {"entity_id": target}, blocking=False
+                )
+            elif cmd == "play_pause":
+                await self.hass.services.async_call(
+                    "media_player", "media_play_pause", {"entity_id": target}, blocking=False
+                )
+            elif cmd == "next":
+                await self.hass.services.async_call(
+                    "media_player", "media_next_track", {"entity_id": target}, blocking=False
+                )
+            elif cmd == "previous":
+                await self.hass.services.async_call(
+                    "media_player",
+                    "media_previous_track",
+                    {"entity_id": target},
+                    blocking=False,
+                )
+            elif cmd == "vol_up":
+                await self.hass.services.async_call(
+                    "media_player", "volume_up", {"entity_id": target}, blocking=False
+                )
+            elif cmd == "vol_down":
+                await self.hass.services.async_call(
+                    "media_player", "volume_down", {"entity_id": target}, blocking=False
+                )
+            elif cmd == "sleep_15":
+                self._schedule_sleep_timer(target, 15)
+            elif cmd == "sleep_30":
+                self._schedule_sleep_timer(target, 30)
+            return
+
+        if shard.type in {"plex_film", "plex_show", "plex_shuffle"}:
+            if "|" in shard.media:
+                library, title = (p.strip() for p in shard.media.split("|", 1))
+            elif shard.type == "plex_film":
+                library = self.config.get(CONF_PLEX_FILMS_LIBRARY, DEFAULT_PLEX_FILMS_LIBRARY)
+                title = shard.media
+            else:
+                library = self.config.get(CONF_PLEX_TV_LIBRARY, DEFAULT_PLEX_TV_LIBRARY)
+                title = shard.media
+
+            plex_player = target
+            if "apple_tv" in target.lower() and not target.startswith("media_player.plex_"):
+                found = await self._wait_for_apple_tv_plex()
+                if not found:
+                    _LOGGER.warning("Timed out waiting for Apple TV Plex client login")
+                    return
+                plex_player = found
+
+            content_spec: dict[str, Any] = {"library_name": library}
+            if shard.type == "plex_film":
+                content_spec["title"] = title
+                content_type = "movie"
+            else:
+                content_spec["show_name"] = title
+                content_type = "episode"
+                if shard.type == "plex_shuffle":
+                    content_spec["shuffle"] = 1
+                else:
+                    content_spec["episode.unwatched"] = True
+                    content_spec["maxresults"] = 1
+
+            await self.hass.services.async_call(
+                "media_player",
+                "play_media",
+                {
+                    "entity_id": plex_player,
+                    "media_content_type": content_type,
+                    "media_content_id": f"plex://{json.dumps(content_spec)}",
+                },
+                blocking=False,
+            )
+            return
+
+        # Music Assistant / generic media_player audio playback
+        ma_type = "playlist" if shard.type == "playlist_shuffle" else shard.type
+        if self.hass.services.has_service("music_assistant", "play_media"):
+            data: dict[str, Any] = {
+                "entity_id": target,
+                "media_id": shard.media,
+                "media_type": ma_type,
+            }
+            if shard.type == "playlist_shuffle":
+                data["enqueue"] = "replace"
+            await self.hass.services.async_call(
+                "music_assistant", "play_media", data, blocking=False
+            )
+            if shard.type == "playlist_shuffle":
+                await self.hass.services.async_call(
+                    "media_player",
+                    "shuffle_set",
+                    {"entity_id": target, "shuffle": True},
+                    blocking=False,
+                )
+        else:
+            await self.hass.services.async_call(
+                "media_player",
+                "play_media",
+                {
+                    "entity_id": target,
+                    "media_content_id": shard.media,
+                    "media_content_type": ma_type,
+                },
+                blocking=False,
+            )
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Set up RuneCast from a config entry."""
+    hass.data.setdefault(DOMAIN, {})
+    runtime = RuneCastRuntime(hass, entry)
+    await runtime.async_start()
+    hass.data[DOMAIN][entry.entry_id] = runtime
+
+    async def _handle_play_shard(call: ServiceCall) -> None:
+        shard = parse_shard_payload(call.data.get(ATTR_PAYLOAD))
+        if shard is None:
+            raise vol.Invalid(f"Invalid RuneShard payload: {call.data.get(ATTR_PAYLOAD)!r}")
+        await runtime.async_execute_shard(
+            shard,
+            player_override=call.data.get(ATTR_TARGET_PLAYER),
+            volume_override=call.data.get(ATTR_VOLUME),
+            sleep_override=call.data.get(ATTR_SLEEP_MINUTES),
+        )
+
+    async def _handle_write_shard(call: ServiceCall) -> None:
+        action_type = str(call.data[ATTR_ACTION_TYPE]).strip().lower()
+        media = str(call.data[ATTR_MEDIA]).strip()
+        volume = int(call.data.get(ATTR_VOLUME, 0) or 0)
+        sleep_min = int(call.data.get(ATTR_SLEEP_MINUTES, 0) or 0)
+        speaker = call.data.get(ATTR_SPEAKER_OVERRIDE)
+        # Validate payload encoding before touching writer entities
+        encode_shard_payload(action_type, media, volume, sleep_min, speaker)
+
+        prefix = (call.data.get(ATTR_DEVICE_PREFIX) or "").strip()
+        if not prefix:
+            for st in hass.states.async_all("button"):
+                if st.entity_id.endswith("_write_next_card"):
+                    prefix = st.entity_id.removeprefix("button.").removesuffix(
+                        "_write_next_card"
+                    )
+                    break
+        if not prefix:
+            raise vol.Invalid("No RuneForge writer device found")
+
+        action_label = next(
+            (
+                lbl
+                for lbl, (stype, fixed) in ACTION_LABELS.items()
+                if stype == action_type and (fixed is None or fixed == media.lower())
+            ),
+            None,
+        )
+        if action_label:
+            await hass.services.async_call(
+                "select",
+                "select_option",
+                {"entity_id": f"select.{prefix}_card_action", "option": action_label},
+                blocking=True,
+            )
+        await hass.services.async_call(
+            "text",
+            "set_value",
+            {"entity_id": f"text.{prefix}_card_media_title", "value": media},
+            blocking=True,
+        )
+        await hass.services.async_call(
+            "number",
+            "set_value",
+            {"entity_id": f"number.{prefix}_card_volume", "value": volume},
+            blocking=True,
+        )
+        await hass.services.async_call(
+            "number",
+            "set_value",
+            {"entity_id": f"number.{prefix}_card_sleep_timer", "value": sleep_min},
+            blocking=True,
+        )
+        await hass.services.async_call(
+            "text",
+            "set_value",
+            {
+                "entity_id": f"text.{prefix}_card_speaker_override",
+                "value": speaker or "",
+            },
+            blocking=True,
+        )
+        await hass.services.async_call(
+            "button",
+            "press",
+            {"entity_id": f"button.{prefix}_write_next_card"},
+            blocking=True,
+        )
+
+    if not hass.services.has_service(DOMAIN, SERVICE_PLAY_SHARD):
+        hass.services.async_register(DOMAIN, SERVICE_PLAY_SHARD, _handle_play_shard)
+    if not hass.services.has_service(DOMAIN, SERVICE_WRITE_SHARD):
+        hass.services.async_register(DOMAIN, SERVICE_WRITE_SHARD, _handle_write_shard)
+
+    return True
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Unload a RuneCast config entry."""
+    runtime: RuneCastRuntime | None = hass.data.get(DOMAIN, {}).pop(
+        entry.entry_id, None
+    )
+    if runtime is not None:
+        await runtime.async_stop()
+    if not hass.data.get(DOMAIN):
+        hass.services.async_remove(DOMAIN, SERVICE_PLAY_SHARD)
+        hass.services.async_remove(DOMAIN, SERVICE_WRITE_SHARD)
+    return True

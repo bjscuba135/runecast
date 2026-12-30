@@ -1,0 +1,60 @@
+# Optional modular ESPHome add-on package for the CJMCU-2812-7 (7-LED WS2812 round puck, Ø23–24 mm)
+#
+# Wiring (solder 3 short jumper wires to the UNDERSIDE pads of CJMCU-2812-7):
+#   - VCC / 5V  -> ESP32 VIN (5V)
+#   - GND       -> ESP32 GND
+#   - IN / DI   -> ESP32 GPIO16 (or override via substitutions.led_pin)
+#
+# Power is capped safely at 50% max brightness via color_correct so 7 LEDs draw
+# <= ~150 mA alongside the ESP32 + Wi-Fi + Bluetooth Proxy over USB-C.
+
+substitutions:
+  led_pin: GPIO16
+  led_count: "7"
+  led_name: "Rune Ring Light"
+
+light:
+  - platform: esp32_rmt_led_strip
+    id: rune_ring
+    name: "${led_name}"
+    chipset: WS2812
+    rgb_order: GRB
+    pin: ${led_pin}
+    num_leds: ${led_count}
+    color_correct: [50%, 50%, 50%]
+    restore_mode: RESTORE_DEFAULT_OFF
+    effects:
+      - pulse:
+          name: "RuneForge Armed"
+          transition_length: 0.7s
+          update_interval: 0.8s
+          min_brightness: 15%
+          max_brightness: 90%
+      - addressable_lambda:
+          name: "Arcane Spin"
+          update_interval: 85ms
+          lambda: |-
+            static int head = 0;
+            const int outer_count = it.size() > 1 ? it.size() - 1 : it.size();
+            if (it.size() > 1) {
+              it[0] = Color(90, 48, 4);
+              for (int i = 0; i < outer_count; i++) {
+                int dist = (i - head + outer_count) % outer_count;
+                if (dist == 0) {
+                  it[i + 1] = Color(245, 158, 11);
+                } else if (dist == 1) {
+                  it[i + 1] = Color(120, 72, 6);
+                } else if (dist == 2) {
+                  it[i + 1] = Color(40, 22, 2);
+                } else {
+                  it[i + 1] = Color::BLACK;
+                }
+              }
+            }
+            head = (head + 1) % outer_count;
+      - pulse:
+          name: "Bedtime Nightlight"
+          transition_length: 2.5s
+          update_interval: 3.0s
+          min_brightness: 4%
+          max_brightness: 18%
