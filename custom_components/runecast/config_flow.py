@@ -44,7 +44,13 @@ from .const import (
     ENTRY_TYPE_HUB,
     ENTRY_TYPE_READER,
 )
-from .discovery import DiscoveredRuneDevice
+from .discovery import (
+    ROLE_RUNEBOX,
+    ROLE_RUNEFORGE,
+    ROLE_RUNETAP,
+    DiscoveredRuneDevice,
+    format_reader_title,
+)
 from .registry import discover_rune_devices
 
 
@@ -170,7 +176,8 @@ class RuneCastConfigFlow(ConfigFlow, domain=DOMAIN):
         self._discovery_info = dict(discovery_info)
         name = str(discovery_info.get(CONF_READER_NAME, device_id))
         role_label = str(discovery_info.get(CONF_READER_ROLE_LABEL, "RuneBox"))
-        self.context["title_placeholders"] = {"name": f"{name} ({role_label})"}
+        title = format_reader_title(role_label, name)
+        self.context["title_placeholders"] = {"name": title}
         return await self.async_step_integration_discovery_confirm()
 
     async def async_step_integration_discovery_confirm(
@@ -204,7 +211,7 @@ class RuneCastConfigFlow(ConfigFlow, domain=DOMAIN):
             if user_input.get(CONF_READER_LED):
                 entry_data[CONF_READER_LED] = user_input[CONF_READER_LED]
             return self.async_create_entry(
-                title=f"{name} ({role_label})",
+                title=format_reader_title(role_label, name),
                 data=entry_data,
             )
 
@@ -371,8 +378,13 @@ class RuneCastOptionsFlow(OptionsFlow):
             hub_default_player=merged.get(CONF_DEFAULT_PLAYER),
         )
         menu_options = ["hub_settings"]
-        if detected:
-            menu_options.append("add_reader")
+        roles_present = {d.role for d in detected}
+        if ROLE_RUNEBOX in roles_present:
+            menu_options.append("route_runebox")
+        if ROLE_RUNETAP in roles_present:
+            menu_options.append("route_runetap")
+        if ROLE_RUNEFORGE in roles_present:
+            menu_options.append("route_runeforge")
         menu_options.append("add_custom_reader")
         if readers:
             menu_options.append("remove_reader")
@@ -393,18 +405,27 @@ class RuneCastOptionsFlow(OptionsFlow):
             data_schema=_build_schema(self._merged_config(), include_name=False),
         )
 
-    async def async_step_add_reader(
-        self, user_input: dict[str, Any] | None = None
+    async def _async_step_select_role(
+        self,
+        step_id: str,
+        role: str,
+        user_input: dict[str, Any] | None = None,
     ) -> FlowResult:
-        """Select an auto-detected RuneCast device to configure."""
+        """Select an auto-detected RuneCast device filtered by hardware role."""
         from . import get_all_configured_readers
 
         merged = self._merged_config()
-        detected = discover_rune_devices(
-            self.hass,
-            configured_readers=get_all_configured_readers(self.hass, self.config_entry),
-            hub_default_player=merged.get(CONF_DEFAULT_PLAYER),
-        )
+        detected = [
+            d
+            for d in discover_rune_devices(
+                self.hass,
+                configured_readers=get_all_configured_readers(
+                    self.hass, self.config_entry
+                ),
+                hub_default_player=merged.get(CONF_DEFAULT_PLAYER),
+            )
+            if d.role == role
+        ]
         if not detected:
             return self.async_abort(reason="no_detected_devices")
 
@@ -430,7 +451,31 @@ class RuneCastOptionsFlow(OptionsFlow):
                 )
             }
         )
-        return self.async_show_form(step_id="add_reader", data_schema=schema)
+        return self.async_show_form(step_id=step_id, data_schema=schema)
+
+    async def async_step_route_runebox(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Route a detected RuneBox."""
+        return await self._async_step_select_role(
+            "route_runebox", ROLE_RUNEBOX, user_input
+        )
+
+    async def async_step_route_runetap(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Route a detected RuneTap."""
+        return await self._async_step_select_role(
+            "route_runetap", ROLE_RUNETAP, user_input
+        )
+
+    async def async_step_route_runeforge(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Route a detected RuneForge."""
+        return await self._async_step_select_role(
+            "route_runeforge", ROLE_RUNEFORGE, user_input
+        )
 
     async def async_step_configure_reader(
         self, user_input: dict[str, Any] | None = None

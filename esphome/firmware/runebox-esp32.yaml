@@ -1,0 +1,36 @@
+# Zero-YAML factory firmware for RuneBox (reader + toggleable BLE proxy + RGB Rune Ring)
+esphome:
+  name: runecast-runebox
+  friendly_name: RuneBox
+  name_add_mac_suffix: true
+  project:
+    name: "runecast.runebox"
+    version: "0.1.0"
+
+dashboard_import:
+  package_import_url: github://bjscuba135/runecast/esphome/firmware/runebox-esp32.yaml@main
+  import_full_config: false
+
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf
+
+logger:
+
+api:
+
+ota:
+  - platform: esphome
+
+wifi:
+  ap: {}
+
+captive_portal:
+
+improv_serial:
+
+packages:
+  runecast_reader: !include ../packages/runecast-reader.yaml
+  runecast_bluetooth_proxy: !include ../packages/runecast-bluetooth-proxy.yaml
+  runecast_led: !include ../packages/runecast-led.yaml

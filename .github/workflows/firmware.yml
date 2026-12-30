@@ -1,0 +1,115 @@
+name: Build Firmware & Web Flasher
+
+on:
+  workflow_dispatch:
+  release:
+    types: [published]
+  push:
+    branches: [main]
+    paths:
+      - "esphome/**"
+      - "web/**"
+      - ".github/workflows/firmware.yml"
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache PlatformIO & pip
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio
+            ~/.cache/pip
+          key: esphome-esp32-${{ hashFiles('esphome/**/*.yaml') }}
+          restore-keys: |
+            esphome-esp32-
+
+      - name: Install ESPHome
+        run: pip install --upgrade esphome
+
+      - name: Compile RuneBox, RuneTap, and RuneForge firmware
+        run: |
+          esphome compile esphome/firmware/runebox-esp32.yaml
+          esphome compile esphome/firmware/runetap-esp32.yaml
+          esphome compile esphome/firmware/runeforge-esp32.yaml
+
+      - name: Stage GitHub Pages site and ESP Web Tools manifests
+        run: |
+          mkdir -p _site/firmware _site/manifests _site/assets
+          cp web/index.html _site/index.html
+          cp docs/assets/rune_mark_icon_dark.png _site/assets/rune_mark_icon_dark.png
+
+          for variant in runebox runetap runeforge; do
+            bin_path="$(find "esphome/firmware/.esphome/build/runecast-${variant}" -name "firmware.factory.bin" | head -n 1)"
+            if [ -z "$bin_path" ]; then
+              echo "ERROR: Missing firmware.factory.bin for ${variant}"
+              exit 1
+            fi
+            cp "$bin_path" "_site/firmware/runecast-${variant}.factory.bin"
+          done
+
+          python3 - <<'PY'
+          import json, pathlib
+          manifests_dir = pathlib.Path("_site/manifests")
+          items = [
+              ("runebox", "RuneCast RuneBox"),
+              ("runetap", "RuneCast RuneTap"),
+              ("runeforge", "RuneCast RuneForge"),
+          ]
+          for slug, name in items:
+              manifest = {
+                  "name": name,
+                  "version": "0.1.0",
+                  "home_assistant_domain": "esphome",
+                  "new_install_prompt_erase": True,
+                  "new_install_improv_wait_time": 10,
+                  "builds": [
+                      {
+                          "chipFamily": "ESP32",
+                          "parts": [
+                              {
+                                  "path": f"../firmware/runecast-{slug}.factory.bin",
+                                  "offset": 0,
+                              }
+                          ],
+                      }
+                  ],
+              }
+              (manifests_dir / f"manifest-{slug}.json").write_text(
+                  json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+              )
+          PY
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

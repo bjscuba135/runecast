@@ -69,6 +69,7 @@ from .const import (
     SIGNAL_SHARD_SCANNED,
 )
 from .ndef import ShardPayload, category_rgb, encode_shard_payload, parse_shard_payload
+from .panel import async_register_panel_and_ws, async_unregister_panel
 from .registry import discover_rune_devices
 from .routing import (
     ReaderRoute,
@@ -695,6 +696,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     entry.async_on_unload(entry.add_update_listener(_async_reload_entry))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    await async_register_panel_and_ws(hass)
 
     return True
 
@@ -723,4 +725,5 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if not store["runtimes"]:
         hass.services.async_remove(DOMAIN, SERVICE_PLAY_SHARD)
         hass.services.async_remove(DOMAIN, SERVICE_WRITE_SHARD)
+        async_unregister_panel(hass)
     return unload_ok

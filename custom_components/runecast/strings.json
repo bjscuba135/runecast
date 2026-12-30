@@ -38,9 +38,11 @@
         "title": "RuneCast Options",
         "description": "Manage hub defaults or configure per-reader room routing overrides.",
         "menu_options": {
-          "hub_settings": "Hub defaults",
-          "add_reader": "Route detected RuneCast device",
-          "add_custom_reader": "Add custom reader device",
+          "hub_settings": "Main hub settings",
+          "route_runebox": "RuneBoxes",
+          "route_runetap": "RuneTaps",
+          "route_runeforge": "RuneForges",
+          "add_custom_reader": "Other NFC devices",
           "remove_reader": "Remove reader routing"
         }
       },
@@ -57,11 +59,25 @@
           "plex_scan_button": "Optional Plex scan-clients button entity"
         }
       },
-      "add_reader": {
-        "title": "Select detected RuneCast device",
-        "description": "Choose a detected RuneForge, RuneBox, or RuneTap device to configure its room routing. Matching room speakers and RGB Rune Rings are pre-filled on the next screen.",
+      "route_runebox": {
+        "title": "RuneBoxes",
+        "description": "Choose a detected RuneBox to configure its speaker, RGB Rune Ring, Runebound Mode, and default volume.",
         "data": {
-          "device_id": "Detected RuneCast device"
+          "device_id": "RuneBox device"
+        }
+      },
+      "route_runetap": {
+        "title": "RuneTaps",
+        "description": "Choose a detected RuneTap to configure its speaker, RGB Rune Ring, Runebound Mode, and default volume.",
+        "data": {
+          "device_id": "RuneTap device"
+        }
+      },
+      "route_runeforge": {
+        "title": "RuneForges",
+        "description": "Choose a detected RuneForge writer/reader to configure its speaker, RGB Rune Ring, Runebound Mode, and default volume.",
+        "data": {
+          "device_id": "RuneForge device"
         }
       },
       "configure_reader": {

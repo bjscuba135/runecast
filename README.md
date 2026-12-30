@@ -20,7 +20,8 @@
 ## Features
 
 - **GUI Setup (Zero YAML):** Configure default media player, optional RGB Rune Ring, **Runebound Mode** (pause when a RuneShard is removed), debounce window, and Plex libraries right from Home Assistant.
-- **Per-Reader Room Routing &amp; Native Discovery:** Automatically discovers **RuneForge**, **RuneBox**, and **RuneTap** boards right onto the **Devices &amp; Services** page as native **Discovered** cards with one-click **Add** / **Ignore** (zero reflash required for existing ESPHome readers). Each added board becomes its own RuneCast device with live **Last RuneShard** and **Routed speaker** sensors and its own **Configure** options.
+- **RuneCast Sidebar Panel &amp; Grouped Devices:** Open **RuneCast** in the Home Assistant sidebar for cleanly separated sections — **Main Settings**, **RuneBoxes**, **RuneTaps**, and **RuneForges** (complete with an inline **Forge a RuneShard** card writer and **+ Flash Rune Device** button). Devices &amp; Services entries also use sort-grouped titles (`RuneBox · …`, `RuneTap · …`, `RuneForge · …`) and native **Discovered** cards with one-click **Add** / **Ignore**.
+- **One-Click Web Flasher (Zero YAML):** Flash ready-to-use **RuneBox**, **RuneTap**, or **RuneForge** firmware straight from Chrome/Edge at [**bjscuba135.github.io/runecast**](https://bjscuba135.github.io/runecast/) with Improv Wi-Fi setup — no ESPHome YAML editing required.
 - **Self-Contained NDEF Cards (`RuneShards`):** Store the action directly on blank NTAG215 cards — either plain human-readable text or compact JSON with optional one-off volume, sleep timer, and speaker overrides.
 - **Music Assistant + Audiobookshelf + Plex:** Plays albums, shuffled playlists, audiobooks, podcasts, radio, films, next unwatched TV episodes (including Apple TV profile/PIN login-wait), playback commands, and HA scenes.
 - **Category-Coded RGB Feedback:** Automatically tints an optional 7-LED **`CJMCU-2812-7`** WS2812 ring to match each card category (Amber Music · Emerald Audiobooks · Crimson Films · Violet TV · Cyan Controls · Magenta Scenes).
@@ -57,7 +58,7 @@ Compact JSON format (with optional one-off overrides, max `220` bytes):
 
 1. Open **HACS → Integrations → ⋮ → Custom repositories**.
 2. Add `https://github.com/bjscuba135/runecast` as category **Integration**.
-3. Open **RuneCast** in HACS → click **Download** → toggle **Show beta versions** **ON** → select **`v0.1.0-beta.7`** → download & restart Home Assistant.
+3. Open **RuneCast** in HACS → click **Download** → toggle **Show beta versions** **ON** → select **`v0.1.0-beta.8`** → download & restart Home Assistant.
 4. Go to **Settings → Devices &amp; Services → Add Integration → RuneCast**.
 
 ## ESPHome Setup

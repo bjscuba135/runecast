@@ -27,6 +27,8 @@ ROLE_RUNETAP = disc_mod.ROLE_RUNETAP
 DiscoveredRuneDevice = disc_mod.DiscoveredRuneDevice
 classify_rune_device = disc_mod.classify_rune_device
 detect_device_led = disc_mod.detect_device_led
+format_reader_title = disc_mod.format_reader_title
+group_discovered_devices = disc_mod.group_discovered_devices
 suggest_area_player = disc_mod.suggest_area_player
 
 
@@ -153,6 +155,21 @@ class TestRuneCastDiscovery(unittest.TestCase):
             routed.display_label,
             "sunroom-reader — RuneBox (Sunroom) [routed -> media_player.sunroom_speaker]",
         )
+
+    def test_format_reader_title_and_grouping(self) -> None:
+        self.assertEqual(format_reader_title("RuneBox", "Hallway"), "RuneBox · Hallway")
+        self.assertEqual(format_reader_title("RuneForge", "Desk"), "RuneForge · Desk")
+
+        devices = [
+            DiscoveredRuneDevice("1", "Zebra Box", ROLE_RUNEBOX, "RuneBox"),
+            DiscoveredRuneDevice("2", "Alpha Box", ROLE_RUNEBOX, "RuneBox"),
+            DiscoveredRuneDevice("3", "Kitchen Pad", ROLE_RUNETAP, "RuneTap"),
+            DiscoveredRuneDevice("4", "Desk Writer", ROLE_RUNEFORGE, "RuneForge", has_writer=True),
+        ]
+        grouped = group_discovered_devices(devices)
+        self.assertEqual([d.name for d in grouped["runeboxes"]], ["Alpha Box", "Zebra Box"])
+        self.assertEqual([d.name for d in grouped["runetaps"]], ["Kitchen Pad"])
+        self.assertEqual([d.name for d in grouped["runeforges"]], ["Desk Writer"])
 
 
 if __name__ == "__main__":

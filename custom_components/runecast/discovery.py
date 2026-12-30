@@ -117,3 +117,32 @@ def suggest_area_player(
             )
             return ranked[0]
     return fallback_player
+
+
+def format_reader_title(role_label: str, name: str) -> str:
+    """Format a sort-grouped Home Assistant config entry title."""
+    clean_role = str(role_label or "RuneBox").strip()
+    clean_name = str(name or "").strip() or "Reader"
+    return f"{clean_role} · {clean_name}"
+
+
+def group_discovered_devices(
+    devices: Iterable[DiscoveredRuneDevice],
+) -> dict[str, list[DiscoveredRuneDevice]]:
+    """Group discovered RuneCast devices into Boxes, Taps, and Forges."""
+    groups: dict[str, list[DiscoveredRuneDevice]] = {
+        "runeboxes": [],
+        "runetaps": [],
+        "runeforges": [],
+    }
+    for dev in devices:
+        if dev.role == ROLE_RUNEFORGE:
+            groups["runeforges"].append(dev)
+        elif dev.role == ROLE_RUNETAP:
+            groups["runetaps"].append(dev)
+        else:
+            groups["runeboxes"].append(dev)
+
+    for key in groups:
+        groups[key].sort(key=lambda item: item.name.lower())
+    return groups

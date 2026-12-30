@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RuneCast Web Flasher</title>
+  <script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --surface: #131a26;
+      --surface-2: #1a2333;
+      --border: rgba(255, 255, 255, 0.1);
+      --text: #f3f4f6;
+      --muted: #9ca3af;
+      --amber: #f59e0b;
+      --amber-dark: #d97706;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: Inter, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: radial-gradient(circle at top, rgba(245, 158, 11, 0.12), transparent 45%), var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+    }
+    .wrap {
+      max-width: 1040px;
+      margin: 0 auto;
+      padding: 40px 20px 64px;
+    }
+    header {
+      text-align: center;
+      margin-bottom: 36px;
+    }
+    header img {
+      width: 84px;
+      height: 84px;
+      border-radius: 20px;
+      margin-bottom: 14px;
+    }
+    h1 {
+      margin: 0;
+      font-size: 32px;
+      letter-spacing: -0.02em;
+    }
+    .lead {
+      max-width: 620px;
+      margin: 10px auto 0;
+      color: var(--muted);
+      line-height: 1.5;
+      font-size: 15px;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 18px;
+      margin-top: 28px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 18px;
+    }
+    .badge {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(245, 158, 11, 0.14);
+      color: var(--amber);
+      border: 1px solid rgba(245, 158, 11, 0.3);
+    }
+    .card h2 {
+      margin: 10px 0 8px;
+      font-size: 22px;
+    }
+    .card p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 14px;
+      line-height: 1.5;
+    }
+    .card ul {
+      margin: 12px 0 0;
+      padding-left: 18px;
+      color: var(--muted);
+      font-size: 13px;
+      line-height: 1.6;
+    }
+    esp-web-install-button button {
+      width: 100%;
+      padding: 12px 18px;
+      border: 0;
+      border-radius: 10px;
+      background: var(--amber);
+      color: #111827;
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    esp-web-install-button button:hover {
+      background: var(--amber-dark);
+    }
+    .info-box {
+      margin-top: 28px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 20px 24px;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 20px;
+    }
+    .info-box h3 {
+      margin: 0 0 8px;
+      font-size: 14px;
+      color: var(--amber);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .info-box p,
+    .info-box code {
+      font-size: 13px;
+      color: var(--muted);
+      line-height: 1.6;
+    }
+    code {
+      background: rgba(255, 255, 255, 0.08);
+      padding: 1px 6px;
+      border-radius: 5px;
+      color: var(--text);
+    }
+    footer {
+      margin-top: 28px;
+      text-align: center;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    footer a {
+      color: var(--amber);
+      text-decoration: none;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <img src="./assets/rune_mark_icon_dark.png" alt="RuneCast logo" />
+      <h1>RuneCast Web Flasher</h1>
+      <p class="lead">
+        Flash ready-to-use <strong>RuneBox</strong>, <strong>RuneTap</strong>, or <strong>RuneForge</strong> firmware to an ESP32 straight from Chrome or Edge — zero YAML editing required. Wi-Fi is configured over USB via Improv right after flashing, and Home Assistant discovers your device automatically.
+      </p>
+    </header>
+
+    <div class="grid">
+      <div class="card">
+        <div>
+          <span class="badge">Slide-In Reader</span>
+          <h2>RuneBox</h2>
+          <p>Upright room NFC player for Music Assistant, Audiobookshelf, and Plex.</p>
+          <ul>
+            <li>PN532 I2C reader + Runebound Mode</li>
+            <li>Toggleable Bluetooth Proxy (ON by default)</li>
+            <li>Optional 7-LED CJMCU-2812-7 Rune Ring</li>
+          </ul>
+        </div>
+        <esp-web-install-button manifest="./manifests/manifest-runebox.json">
+          <button slot="activate">Flash RuneBox</button>
+          <span slot="unsupported">Open this page in Chrome or Edge on desktop to flash over USB.</span>
+        </esp-web-install-button>
+      </div>
+
+      <div class="card">
+        <div>
+          <span class="badge">Tap Pad Reader</span>
+          <h2>RuneTap</h2>
+          <p>Flat or 45° sloped NFC tap pad with underglow diffuser support.</p>
+          <ul>
+            <li>PN532 I2C reader + Runebound Mode</li>
+            <li>Toggleable Bluetooth Proxy (ON by default)</li>
+            <li>Optional 7-LED CJMCU-2812-7 underglow ring</li>
+          </ul>
+        </div>
+        <esp-web-install-button manifest="./manifests/manifest-runetap.json">
+          <button slot="activate">Flash RuneTap</button>
+          <span slot="unsupported">Open this page in Chrome or Edge on desktop to flash over USB.</span>
+        </esp-web-install-button>
+      </div>
+
+      <div class="card">
+        <div>
+          <span class="badge">Reader + Card Writer</span>
+          <h2>RuneForge</h2>
+          <p>Desk card programmer that reads RuneShards and writes new NTAG215 cards.</p>
+          <ul>
+            <li>Full reader + RuneForge NDEF card writer</li>
+            <li>Toggleable Bluetooth Proxy (ON by default)</li>
+            <li>Optional 7-LED CJMCU-2812-7 Rune Ring</li>
+          </ul>
+        </div>
+        <esp-web-install-button manifest="./manifests/manifest-runeforge.json">
+          <button slot="activate">Flash RuneForge</button>
+          <span slot="unsupported">Open this page in Chrome or Edge on desktop to flash over USB.</span>
+        </esp-web-install-button>
+      </div>
+    </div>
+
+    <div class="info-box">
+      <div>
+        <h3>Default ESP32 Wiring</h3>
+        <p>
+          PN532 (I2C mode): <code>SDA → GPIO21</code>, <code>SCL → GPIO22</code>, <code>VCC → 3.3V/5V</code>, <code>GND → GND</code>.<br />
+          Optional CJMCU-2812-7 LED ring: <code>DI → GPIO16</code>, <code>5V → VIN</code>, <code>GND → GND</code>.
+        </p>
+      </div>
+      <div>
+        <h3>After Flashing</h3>
+        <p>
+          1. Enter your Wi-Fi credentials in the Improv prompt that opens automatically.<br />
+          2. Open Home Assistant → <strong>Settings → Devices &amp; Services</strong> to add your discovered board.<br />
+          3. Manage rooms and forge cards from the <strong>RuneCast</strong> sidebar panel.
+        </p>
+      </div>
+    </div>
+
+    <footer>
+      <a href="https://github.com/bjscuba135/runecast">GitHub Repository</a> · Built automatically with ESPHome &amp; ESP Web Tools
+    </footer>
+  </div>
+</body>
+</html>
