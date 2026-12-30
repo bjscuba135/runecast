@@ -11,6 +11,7 @@ from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.restore_state import RestoreEntity
 
 from .const import (
     CONF_DEFAULT_PLAYER,
@@ -133,7 +134,7 @@ class RuneCastDetectedDevicesSensor(SensorEntity):
         )
 
 
-class RuneCastReaderLastShardSensor(SensorEntity):
+class RuneCastReaderLastShardSensor(RestoreEntity, SensorEntity):
     """Shows the last RuneShard scanned on a unified RuneCast/ESPHome device."""
 
     _attr_has_entity_name = True
@@ -151,7 +152,29 @@ class RuneCastReaderLastShardSensor(SensorEntity):
         self._attr_extra_state_attributes = {}
 
     async def async_added_to_hass(self) -> None:
-        """Subscribe to shard scan updates for this reader device."""
+        """Restore last shard state and subscribe to live scan updates."""
+        await super().async_added_to_hass()
+        if (last_state := await self.async_get_last_state()) is not None:
+            if last_state.state not in {"unknown", "unavailable", ""}:
+                self._attr_native_value = last_state.state
+                restore_keys = (
+                    "type",
+                    "media",
+                    "group",
+                    "allowed",
+                    "dry_run",
+                    "would_do",
+                    "target_player",
+                    "volume",
+                    "sleep_minutes",
+                    "library_id",
+                    "tag_uid",
+                )
+                self._attr_extra_state_attributes = {
+                    k: last_state.attributes.get(k)
+                    for k in restore_keys
+                    if k in last_state.attributes
+                }
 
         @callback
         def _handle_shard(info: dict[str, Any]) -> None:
@@ -167,6 +190,8 @@ class RuneCastReaderLastShardSensor(SensorEntity):
                 "target_player": info.get("target_player"),
                 "volume": info.get("volume"),
                 "sleep_minutes": info.get("sleep_minutes"),
+                "library_id": info.get("library_id"),
+                "tag_uid": info.get("tag_uid"),
             }
             self.async_write_ha_state()
 

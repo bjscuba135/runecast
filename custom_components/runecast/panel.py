@@ -380,6 +380,18 @@ async def ws_runecast_overview(
             "card_uid_entity": _find_device_entity(
                 hass, dev.device_id, "sensor", "_current_card"
             ),
+            "writer_status_entity": _find_device_entity(
+                hass, dev.device_id, "sensor", "_writer_status"
+            ),
+            "cancel_write_entity": _find_device_entity(
+                hass, dev.device_id, "button", "_cancel_write"
+            ),
+            "erase_card_entity": _find_device_entity(
+                hass, dev.device_id, "button", "_erase_wipe_card"
+            ),
+            "format_card_entity": _find_device_entity(
+                hass, dev.device_id, "button", "_format_card"
+            ),
             "last_shard_entity": _find_last_shard_entity(hass, reader_entry),
         }
 
@@ -470,18 +482,42 @@ async def ws_runecast_overview(
                 "card_uid_entity": _find_device_entity(
                     hass, dev_id, "sensor", "_current_card"
                 ),
+                "writer_status_entity": _find_device_entity(
+                    hass, dev_id, "sensor", "_writer_status"
+                ),
+                "cancel_write_entity": _find_device_entity(
+                    hass, dev_id, "button", "_cancel_write"
+                ),
+                "erase_card_entity": _find_device_entity(
+                    hass, dev_id, "button", "_erase_wipe_card"
+                ),
+                "format_card_entity": _find_device_entity(
+                    hass, dev_id, "button", "_format_card"
+                ),
                 "last_shard_entity": _find_last_shard_entity(hass, reader_entry),
             }
         )
 
     library = await async_get_library(hass)
+    library_items = library.list_items()
+    library_uid_map = {
+        str(item["uid"]): {
+            "id": str(item["id"]),
+            "title": str(item.get("title") or item.get("media") or ""),
+            "action_type": str(item.get("action_type") or ""),
+            "media": str(item.get("media") or ""),
+        }
+        for item in library_items
+        if item.get("uid")
+    }
     connection.send_result(
         msg["id"],
         {
             "version": PANEL_VERSION,
             "flasher_url": FLASHER_URL,
             "icons_url": PANEL_ICONS_URL,
-            "library_count": len(library.list_items()),
+            "library_count": len(library_items),
+            "library_uid_map": library_uid_map,
             "hub": {
                 "entry_id": hub_entry.entry_id if hub_entry else None,
                 "title": hub_entry.title if hub_entry else "RuneCast",

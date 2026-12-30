@@ -470,7 +470,7 @@ function catalogProductIconHtml(role, shard, isPlaying, { iconsUrl = "/runecast-
     role === "runebox" || role === "runetap" || role === "runeforge"
       ? role
       : "runeshard";
-  const inserted = Boolean(shard?.cardPresent);
+  const inserted = Boolean(shard?.cardPresent && !shard?.isBlankCard && shard?.hasShardData);
   const iconKey = CATEGORY_META[shard?.type]?.icon || "music";
   const filter = SHARD_GLOW_FILTERS[iconKey] || "none";
   const q = version ? `?v=${encodeURIComponent(version)}` : "";
@@ -581,12 +581,23 @@ class RuneCastPanel extends HTMLElement {
       return;
     }
 
-    // On Forge tab, update ONLY the live dry-run readout without clobbering form inputs
+    // On Forge tab, update live dry-run readout & writer status bar without clobbering form inputs
     if (this._view === "device" && this._deviceTab === "forge") {
       const dev = this._findDevice(this._selectedDeviceId);
-      const readoutEl = this.shadowRoot?.querySelector("[data-test-readout]");
-      if (dev && readoutEl) {
-        readoutEl.innerHTML = this._buildTestReadoutInner(dev, this._liveShardForDevice(dev));
+      if (dev) {
+        const readoutEl = this.shadowRoot?.querySelector("[data-test-readout]");
+        if (readoutEl) {
+          readoutEl.innerHTML = this._buildTestReadoutInner(dev, this._liveShardForDevice(dev));
+        }
+        const wsEl = this.shadowRoot?.querySelector("[data-writer-status-box]");
+        if (wsEl) {
+          const info = this._writerStatusInfo(dev);
+          wsEl.className = `writer-status-box is-${info.tone}`;
+          const badgeEl = wsEl.querySelector("[data-ws-badge]");
+          const msgEl = wsEl.querySelector("[data-ws-msg]");
+          if (badgeEl) badgeEl.textContent = info.badge;
+          if (msgEl) msgEl.textContent = info.text;
+        }
       }
     }
   }
@@ -654,16 +665,63 @@ class RuneCastPanel extends HTMLElement {
     return hit ? hit.name : entityId;
   }
 
+  _syncLibraryUidMap() {
+    if (!this._data) return;
+    const map = {};
+    for (const item of this._library || []) {
+      const norm = normalizeUidClient(item.uid);
+      if (!norm) continue;
+      map[norm] = {
+        id: item.id,
+        title: item.title || item.media || "",
+        action_type: item.action_type || "",
+        media: item.media || "",
+      };
+    }
+    this._data.library_uid_map = map;
+  }
+
+  _lookupLibraryByUid(rawUid) {
+    const norm = normalizeUidClient(rawUid);
+    if (!norm) return null;
+    if (this._libraryLoaded && Array.isArray(this._library)) {
+      const hit = this._library.find((it) => normalizeUidClient(it.uid) === norm);
+      if (hit) return hit;
+    }
+    return this._data?.library_uid_map?.[norm] || null;
+  }
+
+  _writerStatusInfo(dev) {
+    const st = dev?.writer_status_entity ? this._stateObj(dev.writer_status_entity) : null;
+    const raw = st?.state && !["unknown", "unavailable", ""].includes(st.state) ? String(st.state).trim() : "";
+    const upper = raw.toUpperCase();
+    if (!raw) {
+      return { tone: "idle", badge: "Ready", text: "Read Mode — enter details below and arm RuneForge to write a card." };
+    }
+    if (upper.startsWith("ARMED")) {
+      return { tone: "armed", badge: "Armed", text: raw };
+    }
+    if (upper.startsWith("DONE")) {
+      return { tone: "done", badge: "Done", text: raw };
+    }
+    if (upper.startsWith("FAILED") || upper.startsWith("ERROR")) {
+      return { tone: "error", badge: "Failed", text: raw };
+    }
+    return { tone: "idle", badge: "Status", text: raw };
+  }
+
   _liveShardForDevice(dev) {
     const presentSt = this._stateObj(dev.card_present_entity);
     const cardPresent = presentSt?.state === "on";
     const ndefSt = this._stateObj(dev.card_ndef_entity);
+    const uidSt = this._stateObj(dev.card_uid_entity);
     const lastSt = this._stateObj(dev.last_shard_entity);
 
     const ndefVal =
       ndefSt?.state && !["unknown", "unavailable", ""].includes(ndefSt.state)
         ? ndefSt.state
         : "";
+    const cardUid = normalizeUidClient(uidSt?.state);
     const lastVal =
       lastSt?.state && !["unknown", "unavailable", ""].includes(lastSt.state)
         ? lastSt.state
@@ -676,11 +734,73 @@ class RuneCastPanel extends HTMLElement {
     const wouldDo =
       lastSt?.attributes?.would_do || dev.last_would_do || "";
 
-    const raw = cardPresent ? ndefVal || lastVal : lastVal;
-    const info = inferShardInfo(raw, cardPresent && ndefVal ? null : lastType);
+    if (cardPresent) {
+      if (ndefVal) {
+        const info = inferShardInfo(ndefVal, null);
+        if (info.type || info.media) {
+          const meta = info.type ? CATEGORY_META[info.type] : null;
+          return {
+            cardPresent: true,
+            isBlankCard: false,
+            isUidMapped: false,
+            cardUid,
+            hasShardData: Boolean(info.raw),
+            type: info.type,
+            media: info.media,
+            raw: info.raw,
+            meta,
+            color: meta ? meta.color : "#F59E0B",
+            dryRun,
+            allowed,
+            wouldDo,
+          };
+        }
+      }
+      const uidMatch = this._lookupLibraryByUid(cardUid);
+      if (uidMatch) {
+        const mType = uidMatch.action_type || null;
+        const meta = mType ? CATEGORY_META[mType] : null;
+        return {
+          cardPresent: true,
+          isBlankCard: false,
+          isUidMapped: true,
+          cardUid,
+          hasShardData: true,
+          type: mType,
+          media: uidMatch.title || uidMatch.media || "",
+          raw: `${uidMatch.action_type}: ${uidMatch.media}`,
+          meta,
+          color: meta ? meta.color : "#F59E0B",
+          dryRun,
+          allowed,
+          wouldDo,
+        };
+      }
+      // Physical card is on the reader, but has no NDEF payload and no Library UID binding
+      return {
+        cardPresent: true,
+        isBlankCard: true,
+        isUidMapped: false,
+        cardUid,
+        hasShardData: false,
+        type: null,
+        media: "",
+        raw: "",
+        meta: null,
+        color: "#94A3B8",
+        dryRun,
+        allowed,
+        wouldDo,
+      };
+    }
+
+    const info = inferShardInfo(lastVal, lastType);
     const meta = info.type ? CATEGORY_META[info.type] : null;
     return {
-      cardPresent,
+      cardPresent: false,
+      isBlankCard: false,
+      isUidMapped: false,
+      cardUid,
       hasShardData: Boolean(info.raw),
       type: info.type,
       media: info.media,
@@ -745,6 +865,8 @@ class RuneCastPanel extends HTMLElement {
       const ids = [
         dev.card_present_entity,
         dev.card_ndef_entity,
+        dev.card_uid_entity,
+        dev.writer_status_entity,
         dev.last_shard_entity,
         dev.target_player,
         dev.video_player,
@@ -1065,7 +1187,58 @@ class RuneCastPanel extends HTMLElement {
         .chip-playing { background: rgba(16,185,129,0.16); color: #34d399; border: 1px solid rgba(16,185,129,0.4); }
         .chip-paused { background: rgba(245,158,11,0.16); color: #fbbf24; border: 1px solid rgba(245,158,11,0.4); }
         .chip-shard { background: rgba(56,189,248,0.14); color: #7dd3fc; border: 1px solid rgba(56,189,248,0.35); }
+        .chip-blank { background: rgba(148,163,184,0.16); color: #e2e8f0; border: 1px dashed rgba(148,163,184,0.48); }
         .chip-test { background: rgba(245,158,11,0.18); color: #fcd34d; border: 1px solid rgba(245,158,11,0.5); letter-spacing: 0.04em; }
+        .writer-status-box {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 12px;
+          flex-wrap: wrap;
+          padding: 13px 16px;
+          border-radius: 13px;
+          background: var(--rc-inset);
+          border: 1px solid rgba(148,163,184,0.24);
+        }
+        .writer-status-box.is-armed {
+          border-color: rgba(245,158,11,0.65);
+          background: linear-gradient(135deg, rgba(245,158,11,0.16), rgba(251,146,60,0.08));
+        }
+        .writer-status-box.is-done {
+          border-color: rgba(16,185,129,0.55);
+          background: rgba(16,185,129,0.1);
+        }
+        .writer-status-box.is-error {
+          border-color: rgba(239,68,68,0.6);
+          background: rgba(239,68,68,0.12);
+        }
+        .ws-main { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; flex-wrap: wrap; }
+        .ws-badge {
+          font-size: 10px;
+          font-weight: 800;
+          text-transform: uppercase;
+          letter-spacing: 0.08em;
+          padding: 3px 9px;
+          border-radius: 999px;
+          background: rgba(148,163,184,0.18);
+          color: #e2e8f0;
+          white-space: nowrap;
+        }
+        .writer-status-box.is-armed .ws-badge { background: rgba(245,158,11,0.26); color: #fcd34d; }
+        .writer-status-box.is-done .ws-badge { background: rgba(16,185,129,0.24); color: #6ee7b7; }
+        .writer-status-box.is-error .ws-badge { background: rgba(239,68,68,0.28); color: #fca5a5; }
+        .ws-msg { font-size: 13px; color: var(--rc-text); word-break: break-word; }
+        .blank-callout {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 12px;
+          flex-wrap: wrap;
+          padding: 13px 16px;
+          border-radius: 13px;
+          background: rgba(148,163,184,0.1);
+          border: 1px dashed rgba(148,163,184,0.45);
+        }
         .chip-dirty { background: rgba(251,146,60,0.16); color: #fdba74; border: 1px solid rgba(251,146,60,0.42); }
         .chip-ready { background: rgba(148,163,184,0.1); color: #cbd5e1; border: 1px solid rgba(148,163,184,0.2); }
         .eq-bars { display: inline-flex; align-items: flex-end; gap: 2px; height: 11px; }
@@ -1555,6 +1728,7 @@ class RuneCastPanel extends HTMLElement {
       return;
     }
     this._forgePrefill = {
+      library_id: item.id || "",
       action_type: item.action_type || "album",
       media: item.media || "",
       volume: Number(item.volume || 0),
@@ -1617,13 +1791,15 @@ class RuneCastPanel extends HTMLElement {
     return html;
   }
 
-  _statusChip(playerState, cardPresent, testingMode = false) {
+  _statusChip(playerState, cardPresent, testingMode = false, isBlankCard = false) {
     const testBadge = testingMode ? `<span class="chip chip-test">TEST MODE</span>` : "";
     let main = `<span class="chip chip-ready">Ready</span>`;
     if (playerState === "playing") {
       main = `<span class="chip chip-playing">${eqBarsHtml()} Playing</span>`;
     } else if (playerState === "paused") {
       main = `<span class="chip chip-paused">Paused</span>`;
+    } else if (cardPresent && isBlankCard) {
+      main = `<span class="chip chip-blank">Blank Tag</span>`;
     } else if (cardPresent) {
       main = `<span class="chip chip-shard">Shard In</span>`;
     }
@@ -1660,10 +1836,18 @@ class RuneCastPanel extends HTMLElement {
       ? ledRingSvg(ringColor, isActiveVisual, 42)
       : roleBadgeHtml(dev.role, ringColor, isActiveVisual, 42);
 
-    const shardLabel = shard.cardPresent
+    const shardLabel = shard.isBlankCard
+      ? "Blank Tag"
+      : shard.cardPresent
       ? shard.meta ? shard.meta.label : "Shard Inserted"
       : shard.hasShardData ? "Last" : "Empty";
-    const shardText = shard.hasShardData ? shard.media || shard.raw : "No shard inserted";
+    const shardText = shard.isBlankCard
+      ? shard.cardUid
+        ? `Unwritten / unlinked · ${shard.cardUid}`
+        : "Unwritten / unlinked tag"
+      : shard.hasShardData
+      ? shard.media || shard.raw
+      : "No shard inserted";
 
     const mediaTitle = attrs.media_title || attrs.media_series_title || "";
     const mediaSub = [attrs.media_artist || attrs.app_name || "", playerName]
@@ -1675,7 +1859,10 @@ class RuneCastPanel extends HTMLElement {
 
     const npTitle = mediaTitle || (pState === "playing" ? "Playing" : pState === "paused" ? "Paused" : "Idle");
     const npSub = mediaTitle ? mediaSub : playerName;
-    const stageGlow = shard.cardPresent ? hexToGlow(shard.color, 0.28) : hexToGlow(accentColor, 0.14);
+    const stageGlow =
+      shard.cardPresent && !shard.isBlankCard && shard.hasShardData
+        ? hexToGlow(shard.color, 0.28)
+        : hexToGlow(accentColor, 0.14);
 
     const miniControls = active.entityId
       ? `
@@ -1692,7 +1879,7 @@ class RuneCastPanel extends HTMLElement {
         <div class="tile-stage">
           <div class="tile-stage-top">
             <span class="role-pill">${escapeHtml(dev.role_label)}</span>
-            ${this._statusChip(pState, shard.cardPresent, dev.testing_mode)}
+            ${this._statusChip(pState, shard.cardPresent, dev.testing_mode, shard.isBlankCard)}
           </div>
           <div class="product-icon-wrap">
             ${catalogProductIconHtml(dev.role, shard, pState === "playing", {
@@ -1828,13 +2015,26 @@ class RuneCastPanel extends HTMLElement {
       pState ? pState.charAt(0).toUpperCase() + pState.slice(1) : "",
     ].filter(Boolean);
 
-    const shardBanner = shard.hasShardData
+    const shardBanner = shard.isBlankCard
+      ? `
+        <div class="blank-callout">
+          <div style="display:flex;flex-direction:column;gap:3px;min-width:0;flex:1">
+            <span class="test-banner-title" style="color:#e2e8f0">Blank / Unlinked Tag Detected</span>
+            <span class="hint" style="font-size:12px">This card${shard.cardUid ? ` (UID: <strong>${escapeHtml(shard.cardUid)}</strong>)` : ""} has no RuneShard data and isn't linked in your Library yet.</span>
+          </div>
+          <div class="btn-row">
+            ${shard.cardUid ? `<button type="button" class="btn btn-sm btn-primary" id="bindBlankUidBtn">Bind UID in Card Studio</button>` : ""}
+            ${dev.has_writer ? `<button type="button" class="btn btn-sm" id="jumpToForgeBtn">✦ Write on RuneForge</button>` : ""}
+          </div>
+        </div>
+      `
+      : shard.hasShardData
       ? `
         <div class="tile-shard-row" style="--shard-color:${shard.color};justify-content:space-between">
           <div style="display:flex;align-items:center;gap:9px;min-width:0;flex:1">
             <span class="tile-shard-icon">${iconForShard(shard.type)}</span>
             <span class="tile-shard-text">
-              <span class="tile-shard-label">${shard.cardPresent ? "Inserted" : "Last Shard"} · ${escapeHtml(shard.meta ? shard.meta.label : "Shard")}</span>
+              <span class="tile-shard-label">${shard.cardPresent ? (shard.isUidMapped ? "UID Linked" : "Inserted") : "Last Shard"} · ${escapeHtml(shard.meta ? shard.meta.label : "Shard")}</span>
               ${escapeHtml(shard.media || shard.raw)}
             </span>
           </div>
@@ -1903,7 +2103,29 @@ class RuneCastPanel extends HTMLElement {
       )
       .join("");
 
+    const wsInfo = this._writerStatusInfo(dev);
+    const writerBtns = [
+      dev.cancel_write_entity
+        ? `<button type="button" class="btn btn-sm" data-press-button="${escapeHtml(dev.cancel_write_entity)}">Cancel Write</button>`
+        : "",
+      dev.format_card_entity
+        ? `<button type="button" class="btn btn-sm" data-press-button="${escapeHtml(dev.format_card_entity)}">Format Card (NDEF)</button>`
+        : "",
+      dev.erase_card_entity
+        ? `<button type="button" class="btn btn-sm" data-press-button="${escapeHtml(dev.erase_card_entity)}">Erase Card</button>`
+        : "",
+    ]
+      .filter(Boolean)
+      .join("");
+
     return `
+      <div class="writer-status-box is-${escapeHtml(wsInfo.tone)}" data-writer-status-box>
+        <div class="ws-main">
+          <span class="ws-badge" data-ws-badge>${escapeHtml(wsInfo.badge)}</span>
+          <span class="ws-msg" data-ws-msg>${escapeHtml(wsInfo.text)}</span>
+        </div>
+        ${writerBtns ? `<div class="btn-row">${writerBtns}</div>` : ""}
+      </div>
       <div class="test-banner">
         <div class="test-banner-body">
           <span class="test-banner-title">Testing Mode (Dry Run)</span>
@@ -2284,7 +2506,7 @@ class RuneCastPanel extends HTMLElement {
             <p>${escapeHtml(dev.role_label)} · Area: ${escapeHtml(dev.area)}</p>
           </div>
         </div>
-        ${this._statusChip(active.stateObj?.state || "off", shard.cardPresent, dev.testing_mode)}
+        ${this._statusChip(active.stateObj?.state || "off", shard.cardPresent, dev.testing_mode, shard.isBlankCard)}
       </div>
       <div class="tab-bar" role="tablist">
         ${tabs
@@ -3154,6 +3376,9 @@ class RuneCastPanel extends HTMLElement {
       if (this._forgePrefill) {
         const pf = this._forgePrefill;
         this._forgePrefill = null;
+        writerForm.dataset.libraryId = pf.library_id || "";
+        const saveCb = writerForm.querySelector('[name="save_to_library"]');
+        if (saveCb && pf.library_id) saveCb.checked = false;
         const sel = writerForm.querySelector('[name="action_type"]');
         if (sel) {
           if (pf.action_type === "cmd" && pf.media) {
@@ -3232,21 +3457,31 @@ class RuneCastPanel extends HTMLElement {
           await this._hass.callService("runecast", "write_shard", serviceData);
           if (saveToLib) {
             try {
+              const existingId = writerForm.dataset.libraryId || "";
+              const existingItem = existingId
+                ? (this._library || []).find((it) => it.id === existingId)
+                : null;
               const savedResp = await this._hass.callWS({
                 type: "runecast/library_save",
                 item: {
-                  title: media,
+                  id: existingId || undefined,
+                  title: existingItem?.title || media,
+                  subtitle: existingItem?.subtitle || "",
                   action_type: serviceData.action_type,
                   media: serviceData.media,
                   volume: serviceData.volume,
                   sleep_minutes: serviceData.sleep_minutes,
                   speaker_override: serviceData.speaker_override || "",
+                  uid: existingItem?.uid || "",
+                  artwork_url: existingItem?.artwork_url || "",
+                  card_style: existingItem?.card_style || undefined,
                 },
               });
               if (Array.isArray(savedResp?.items)) {
                 this._library = savedResp.items;
                 this._libraryLoaded = true;
                 if (this._data) this._data.library_count = this._library.length;
+                this._syncLibraryUidMap();
                 const libBtn = this.shadowRoot?.getElementById("libraryBtn");
                 if (libBtn) {
                   libBtn.innerHTML = `✦ Library <span class="btn-count">${this._library.length}</span>`;
@@ -3266,6 +3501,32 @@ class RuneCastPanel extends HTMLElement {
         }
       });
     }
+
+    // Writer status action buttons (Cancel / Format / Erase)
+    this.shadowRoot.querySelectorAll("[data-press-button]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const entityId = btn.dataset.pressButton;
+        if (!entityId) return;
+        try {
+          await this._hass.callService("button", "press", { entity_id: entityId });
+          this._showToast(`Triggered ${btn.textContent.trim()}`);
+        } catch (err) {
+          this._showToast(`Error: ${err?.message || "Button action failed"}`, true);
+        }
+      });
+    });
+
+    // Blank tag callout buttons on Now Playing
+    this.shadowRoot.getElementById("bindBlankUidBtn")?.addEventListener("click", () => {
+      const dev = this._findDevice(this._selectedDeviceId);
+      if (!dev) return;
+      const shard = this._liveShardForDevice(dev);
+      this._openStudio({ uid: shard.cardUid || "" }, "device");
+    });
+    this.shadowRoot.getElementById("jumpToForgeBtn")?.addEventListener("click", () => {
+      this._deviceTab = "forge";
+      this._renderBody();
+    });
 
     // Now Playing "+ Save to Library" button
     const saveScannedBtn = this.shadowRoot.getElementById("saveScannedToLibBtn");
@@ -3383,6 +3644,7 @@ class RuneCastPanel extends HTMLElement {
           this._librarySelectedIds.delete(id);
           this._libraryDeleteConfirmId = null;
           if (this._data) this._data.library_count = this._library.length;
+          this._syncLibraryUidMap();
           this._showToast("Deleted RuneShard from Library");
           this._renderBody();
         } catch (err) {
@@ -3583,6 +3845,7 @@ class RuneCastPanel extends HTMLElement {
         this._library = Array.isArray(resp?.items) ? resp.items : this._library;
         this._libraryLoaded = true;
         if (this._data) this._data.library_count = this._library.length;
+        this._syncLibraryUidMap();
         const savedItem = resp?.item || d;
         this._showToast(`Saved "${savedItem.title || savedItem.media}" to Library`);
         if (andForge) {

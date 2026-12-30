@@ -13,6 +13,11 @@ globals:
     restore_value: no
     initial_value: 'false'
 
+  - id: nfc_write_succeeded
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+
 script:
   - id: nfc_blink_write_ok
     mode: restart
@@ -29,6 +34,22 @@ script:
       - delay: 70ms
       - output.turn_off: nfc_onboard_led
 
+  - id: nfc_wait_write_done
+    mode: restart
+    then:
+      - wait_until:
+          condition:
+            lambda: 'return !id(nfc_pn532).is_writing();'
+      - delay: 150ms
+      - if:
+          condition:
+            lambda: 'return !id(nfc_writer_cancelled) && !id(nfc_write_succeeded);'
+          then:
+            - output.turn_off: nfc_onboard_led
+            - text_sensor.template.publish:
+                id: nfc_writer_status
+                state: "FAILED — Card not written (try Format Card for MIFARE Classic)"
+
   - id: nfc_wait_erase_done
     mode: restart
     then:
@@ -44,6 +65,22 @@ script:
             - text_sensor.template.publish:
                 id: nfc_writer_status
                 state: "DONE — Card erased (Read Mode)"
+
+  - id: nfc_wait_format_done
+    mode: restart
+    then:
+      - wait_until:
+          condition:
+            lambda: 'return !id(nfc_pn532).is_writing();'
+      - if:
+          condition:
+            lambda: 'return !id(nfc_writer_cancelled);'
+          then:
+            - output.turn_off: nfc_onboard_led
+            - script.execute: nfc_blink_write_ok
+            - text_sensor.template.publish:
+                id: nfc_writer_status
+                state: "DONE — Card formatted for NDEF (ready to write)"
 
 select:
   - platform: template
@@ -223,11 +260,19 @@ button:
           }
 
           id(nfc_writer_cancelled) = false;
+          id(nfc_write_succeeded) = false;
           auto *msg = new nfc::NdefMessage();
           msg->add_text_record(payload);
           id(nfc_onboard_led).turn_on();
           id(nfc_writer_status).publish_state("ARMED — Tap card to write: " + payload);
           id(nfc_pn532).write_mode(msg);
+      - if:
+          condition:
+            lambda: 'return id(nfc_pn532).is_writing();'
+          then:
+            - script.stop: nfc_wait_erase_done
+            - script.stop: nfc_wait_format_done
+            - script.execute: nfc_wait_write_done
 
   - platform: template
     name: "Cancel Write"
@@ -235,7 +280,9 @@ button:
     icon: mdi:cancel
     on_press:
       - lambda: 'id(nfc_writer_cancelled) = true;'
+      - script.stop: nfc_wait_write_done
       - script.stop: nfc_wait_erase_done
+      - script.stop: nfc_wait_format_done
       - lambda: 'id(nfc_pn532).read_mode();'
       - output.turn_off: nfc_onboard_led
       - text_sensor.template.publish:
@@ -243,11 +290,28 @@ button:
           state: "Cancelled (Read Mode)"
 
   - platform: template
+    name: "Format Card (NDEF)"
+    id: nfc_format_card_btn
+    icon: mdi:card-bulleted-settings-outline
+    on_press:
+      - lambda: 'id(nfc_writer_cancelled) = false;'
+      - script.stop: nfc_wait_write_done
+      - script.stop: nfc_wait_erase_done
+      - output.turn_on: nfc_onboard_led
+      - text_sensor.template.publish:
+          id: nfc_writer_status
+          state: "ARMED — Tap card to format for NDEF"
+      - lambda: 'id(nfc_pn532).format_mode();'
+      - script.execute: nfc_wait_format_done
+
+  - platform: template
     name: "Erase / Wipe Card"
     id: nfc_erase_card_btn
     icon: mdi:eraser
     on_press:
       - lambda: 'id(nfc_writer_cancelled) = false;'
+      - script.stop: nfc_wait_write_done
+      - script.stop: nfc_wait_format_done
       - output.turn_on: nfc_onboard_led
       - text_sensor.template.publish:
           id: nfc_writer_status
@@ -259,6 +323,7 @@ pn532_i2c:
   - id: !extend nfc_pn532
     on_finished_write:
       then:
+        - lambda: 'id(nfc_write_succeeded) = true;'
         - output.turn_off: nfc_onboard_led
         - script.execute: nfc_blink_write_ok
         - text_sensor.template.publish:
