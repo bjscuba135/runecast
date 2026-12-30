@@ -35,6 +35,7 @@ from .const import (
     ATTR_SPEAKER_OVERRIDE,
     ATTR_TARGET_PLAYER,
     ATTR_VOLUME,
+    CONF_ALLOWED_PLAYERS,
     CONF_APPLE_TV_REMOTE,
     CONF_DEBOUNCE_SECONDS,
     CONF_DEFAULT_PLAYER,
@@ -110,6 +111,17 @@ def get_all_configured_readers(
     store = _domain_store(hass)
     hub_readers = hub_entry.options.get(CONF_READERS) if hub_entry is not None else None
     return merge_reader_maps(hub_readers, store["readers"])
+
+
+def get_hub_allowed_players(hass: HomeAssistant) -> list[str]:
+    """Return the hub's curated allowed_players list (empty = auto MA + TVs)."""
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        if entry.data.get(CONF_ENTRY_TYPE, ENTRY_TYPE_HUB) == ENTRY_TYPE_HUB:
+            merged = _entry_config(entry)
+            raw = merged.get(CONF_ALLOWED_PLAYERS)
+            if isinstance(raw, list):
+                return [str(eid) for eid in raw if eid]
+    return []
 
 
 def _sync_reader_store(hass: HomeAssistant, entry: ConfigEntry) -> str:
@@ -649,7 +661,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # Clean up legacy unmerged separate device created in beta.7/beta.8
         dev_reg = dr.async_get(hass)
         source_dev = dev_reg.async_get(device_id)
-        old_dev = dev_reg.async_get_device(identifiers={(DOMAIN, f"reader_{device_id}")})
+        if hasattr(dev_reg, "async_get_device_by_identifier"):
+            old_dev = dev_reg.async_get_device_by_identifier(
+                (DOMAIN, f"reader_{device_id}")
+            )
+        else:
+            old_dev = dev_reg.async_get_device(
+                identifiers={(DOMAIN, f"reader_{device_id}")}
+            )
         if (
             old_dev is not None
             and source_dev is not None

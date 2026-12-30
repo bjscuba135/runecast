@@ -155,3 +155,120 @@ def merge_reader_maps(
             if isinstance(cfg, dict):
                 merged[dev_id] = dict(cfg)
     return merged
+
+
+_TV_PLATFORMS: frozenset[str] = frozenset(
+    {
+        "apple_tv",
+        "androidtv",
+        "androidtv_remote",
+        "braviatv",
+        "webostv",
+        "lg_netcast",
+        "samsungtv",
+        "roku",
+        "firetv",
+    }
+)
+
+KIND_LABELS: dict[str, str] = {
+    "music_assistant": "Music Assistant",
+    "tv": "TV",
+    "other": "Media Player",
+}
+
+
+def classify_media_player(
+    entity_id: str,
+    platform: str | None = None,
+    attributes: dict[str, Any] | None = None,
+    state: str | None = None,
+) -> str | None:
+    """Classify a media_player as ``music_assistant``, ``tv``, or ``None``.
+
+    Used by RuneCast's smart dropdown filter so raw ESPHome voice duplicates,
+    Cast duplicates, and transient mobile Plex clients stay hidden by default.
+    """
+    eid = str(entity_id or "").lower()
+    plat = str(platform or "").lower()
+    attrs = attributes if isinstance(attributes, dict) else {}
+
+    # Exclude transient Plex clients (e.g. phones, web browsers) unless explicitly chosen
+    if eid.startswith("media_player.plex_"):
+        return None
+
+    if (
+        plat == "music_assistant"
+        or "mass_player_type" in attrs
+        or str(attrs.get("app_id") or "").lower() == "music_assistant"
+    ):
+        return "music_assistant"
+
+    if (
+        plat in _TV_PLATFORMS
+        or str(attrs.get("device_class") or "").lower() == "tv"
+        or "apple_tv" in eid
+        or "appletv" in eid
+    ):
+        return "tv"
+
+    return None
+
+
+def filter_media_players(
+    players: list[dict[str, Any]],
+    allowed_players: list[str] | None = None,
+    include_entity_id: str | None = None,
+) -> list[dict[str, str]]:
+    """Filter and sort media players for RuneCast dropdowns.
+
+    - If ``allowed_players`` is non-empty, only those entities are returned
+      (plus ``include_entity_id`` so an existing assignment is never lost).
+    - Otherwise, returns only Music Assistant players and TV/Apple TV devices
+      (gracefully falling back to all players if none match).
+    """
+    curated = {
+        str(eid).strip()
+        for eid in (allowed_players or [])
+        if isinstance(eid, str) and eid.strip()
+    }
+    keep_extra = include_entity_id.strip() if isinstance(include_entity_id, str) and include_entity_id.strip() else None
+
+    def _entry(p: dict[str, Any], kind_key: str) -> dict[str, str]:
+        eid = str(p.get("entity_id", ""))
+        name = str(p.get("name") or eid)
+        return {
+            "entity_id": eid,
+            "name": name,
+            "kind": KIND_LABELS.get(kind_key, "Media Player"),
+            "_sort_kind": "0" if kind_key == "music_assistant" else ("1" if kind_key == "tv" else "2"),
+        }
+
+    results: list[dict[str, str]] = []
+    if curated:
+        for p in players:
+            eid = str(p.get("entity_id", ""))
+            if eid in curated or (keep_extra and eid == keep_extra):
+                kind_key = classify_media_player(
+                    eid, p.get("platform"), p.get("attributes"), p.get("state")
+                ) or "other"
+                results.append(_entry(p, kind_key))
+    else:
+        for p in players:
+            eid = str(p.get("entity_id", ""))
+            kind_key = classify_media_player(
+                eid, p.get("platform"), p.get("attributes"), p.get("state")
+            )
+            if kind_key is not None or (keep_extra and eid == keep_extra):
+                results.append(_entry(p, kind_key or "other"))
+
+        if not results:
+            for p in players:
+                eid = str(p.get("entity_id", ""))
+                results.append(_entry(p, "other"))
+
+    results.sort(key=lambda item: (item["_sort_kind"], item["name"].lower(), item["entity_id"].lower()))
+    return [
+        {"entity_id": item["entity_id"], "name": item["name"], "kind": item["kind"]}
+        for item in results
+    ]

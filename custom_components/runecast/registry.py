@@ -1,7 +1,8 @@
-"""Live Home Assistant registry scanner for RuneCast devices."""
+"""Live Home Assistant registry scanner for RuneCast devices and players."""
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -28,6 +29,51 @@ from .discovery import (
     detect_device_led,
     suggest_area_player,
 )
+from .routing import classify_media_player, filter_media_players
+
+
+def _iter_devices(dev_reg: dr.DeviceRegistry) -> Iterator[dr.DeviceEntry]:
+    """Iterate DeviceEntry objects without triggering HA 2027.9 mapping deprecation."""
+    entries = getattr(dev_reg, "devices", ())
+    try:
+        # HA 2026+: iterating DeviceRegistry.devices directly yields DeviceEntry values
+        for item in entries:
+            if isinstance(item, str):
+                dev = dev_reg.async_get(item)
+                if dev is not None:
+                    yield dev
+            else:
+                yield item
+    except TypeError:
+        for dev in entries.values():
+            yield dev
+
+
+def get_filtered_media_players(
+    hass: HomeAssistant,
+    allowed_players: list[str] | None = None,
+    include_entity_id: str | None = None,
+) -> list[dict[str, str]]:
+    """Return filtered, sorted media players for RuneCast dropdowns."""
+    ent_reg = er.async_get(hass)
+    raw_players: list[dict[str, Any]] = []
+    for st in hass.states.async_all("media_player"):
+        ent = ent_reg.async_get(st.entity_id)
+        platform = ent.platform if ent is not None else None
+        raw_players.append(
+            {
+                "entity_id": st.entity_id,
+                "name": str(st.attributes.get("friendly_name") or st.entity_id),
+                "platform": platform,
+                "attributes": dict(st.attributes),
+                "state": st.state,
+            }
+        )
+    return filter_media_players(
+        raw_players,
+        allowed_players=allowed_players,
+        include_entity_id=include_entity_id,
+    )
 
 
 def discover_rune_devices(
@@ -43,7 +89,8 @@ def discover_rune_devices(
     readers_map = configured_readers if isinstance(configured_readers, dict) else {}
 
     device_entities: dict[str, list[str]] = {}
-    area_players: dict[str, list[str]] = {}
+    area_ma_players: dict[str, list[str]] = {}
+    area_all_players: dict[str, list[str]] = {}
 
     for ent in ent_reg.entities.values():
         if ent.disabled_by is not None:
@@ -58,10 +105,20 @@ def discover_rune_devices(
                 if parent_dev is not None:
                     area_id = parent_dev.area_id
             if area_id:
-                area_players.setdefault(area_id, []).append(ent.entity_id)
+                area_all_players.setdefault(area_id, []).append(ent.entity_id)
+                st = hass.states.get(ent.entity_id)
+                attrs = dict(st.attributes) if st is not None else {}
+                kind = classify_media_player(
+                    ent.entity_id,
+                    platform=ent.platform,
+                    attributes=attrs,
+                    state=st.state if st is not None else None,
+                )
+                if kind == "music_assistant":
+                    area_ma_players.setdefault(area_id, []).append(ent.entity_id)
 
     discovered: list[DiscoveredRuneDevice] = []
-    for device in dev_reg.devices.values():
+    for device in _iter_devices(dev_reg):
         if device.disabled_by is not None:
             continue
         ent_ids = device_entities.get(device.id, [])
@@ -86,9 +143,14 @@ def discover_rune_devices(
             for e in ent_ids
         )
         detected_led = detect_device_led(ent_ids)
+        preferred_map = (
+            area_ma_players
+            if device.area_id and area_ma_players.get(device.area_id)
+            else area_all_players
+        )
         suggested_player = suggest_area_player(
             device.area_id,
-            area_players,
+            preferred_map,
             fallback_player=hub_default_player,
         )
 

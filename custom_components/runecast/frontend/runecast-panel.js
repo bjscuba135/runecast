@@ -27,22 +27,42 @@ const ROLE_ICONS = {
 
 // Official RuneCast category accent palette
 const CATEGORY_META = {
-  album: { color: "#F59E0B", label: "Music · Album" },
-  playlist: { color: "#F59E0B", label: "Music · Playlist" },
-  playlist_shuffle: { color: "#F59E0B", label: "Music · Shuffle" },
-  artist: { color: "#F59E0B", label: "Music · Artist" },
-  track: { color: "#F59E0B", label: "Music · Track" },
-  radio: { color: "#F59E0B", label: "Music · Radio" },
-  folder: { color: "#F59E0B", label: "Music · Folder" },
-  uri: { color: "#F59E0B", label: "Music · URI" },
-  audiobook: { color: "#10B981", label: "Audiobook" },
-  podcast: { color: "#10B981", label: "Podcast" },
-  plex_film: { color: "#EF4444", label: "Plex · Film" },
-  plex_show: { color: "#8B5CF6", label: "Plex · Next Ep" },
-  plex_shuffle: { color: "#8B5CF6", label: "Plex · Random Ep" },
-  cmd: { color: "#38BDF8", label: "Control" },
-  scene: { color: "#EC4899", label: "Smart Scene" },
+  album: { color: "#F59E0B", label: "Music · Album", icon: "music" },
+  playlist: { color: "#F59E0B", label: "Music · Playlist", icon: "music" },
+  playlist_shuffle: { color: "#F59E0B", label: "Music · Shuffle", icon: "music" },
+  artist: { color: "#F59E0B", label: "Music · Artist", icon: "music" },
+  track: { color: "#F59E0B", label: "Music · Track", icon: "music" },
+  radio: { color: "#F59E0B", label: "Music · Radio", icon: "music" },
+  folder: { color: "#F59E0B", label: "Music · Folder", icon: "music" },
+  uri: { color: "#F59E0B", label: "Music · URI", icon: "music" },
+  audiobook: { color: "#10B981", label: "Audiobook", icon: "audiobook" },
+  podcast: { color: "#10B981", label: "Podcast", icon: "audiobook" },
+  plex_film: { color: "#EF4444", label: "Plex · Film", icon: "film" },
+  plex_show: { color: "#8B5CF6", label: "Plex · Next Ep", icon: "tv" },
+  plex_shuffle: { color: "#8B5CF6", label: "Plex · Random Ep", icon: "tv" },
+  cmd: { color: "#38BDF8", label: "Control", icon: "controls" },
+  scene: { color: "#EC4899", label: "Smart Scene", icon: "scene" },
 };
+
+// Finalized RuneCast Minimalist Monoline category icons (matching #S1–#S8 cards)
+const MONOLINE_ICONS = {
+  music: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 17V6l10-2v11"/><circle cx="6.5" cy="17" r="2.5"/><circle cx="16.5" cy="15" r="2.5"/></svg>`,
+  audiobook: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 12L5 10v8l7 2 7-2v-8l-7 2z"/><path d="M12 12v8"/><path d="M8.5 7.5a5 5 0 0 1 7 0"/><path d="M6.2 5a8.5 8.5 0 0 1 11.6 0"/></svg>`,
+  film: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="6" width="17" height="13" rx="2"/><path d="M3.5 10h17M8.5 6l-1.5 4M13.5 6l-1.5 4M18.5 6l-1.5 4"/><path d="M10.5 12.8l4 2.2-4 2.2v-4.4z"/></svg>`,
+  tv: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="8" width="17" height="11.5" rx="2.5"/><path d="M12 8L8 4M12 8l4-4"/><path d="M10.5 11.8l4 2.2-4 2.2v-4.4z"/></svg>`,
+  controls: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 6.5l7.5 5.5-7.5 5.5V6.5z"/><path d="M15.5 7v10M19 7v10"/></svg>`,
+  moon: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14.5A7.5 7.5 0 0 1 9.5 5a7.5 7.5 0 1 0 9.5 9.5z"/></svg>`,
+  hourglass: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 4h11M6.5 20h11M7.5 4v3.5L12 12l4.5 4.5V20M16.5 4v3.5L12 12l-4.5 4.5V20"/></svg>`,
+  scene: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 6.6L20.5 12l-6.6 2.4L12 21l-1.9-6.6L3.5 12l6.6-2.4L12 3z"/><path d="M18.5 4v3M17 5.5h3"/></svg>`,
+};
+
+function iconForShard(type, fixedCmd = "") {
+  if (type === "cmd" && String(fixedCmd).startsWith("sleep")) {
+    return MONOLINE_ICONS.hourglass;
+  }
+  const key = CATEGORY_META[type]?.icon || "music";
+  return MONOLINE_ICONS[key] || MONOLINE_ICONS.music;
+}
 
 function escapeHtml(value) {
   return String(value ?? "")
@@ -642,22 +662,36 @@ class RuneCastPanel extends HTMLElement {
           color: var(--rc-amber-hi);
         }
         .shard-preview {
+          position: relative;
           border-radius: 12px;
-          padding: 13px 15px;
+          padding: 0 15px 14px 15px;
           background:
-            radial-gradient(circle at 90% 10%, var(--pv-glow, rgba(245,158,11,0.22)), transparent 55%),
-            linear-gradient(135deg, #161c29, #0e131d);
-          border: 1px solid var(--pv-color, #F59E0B);
+            radial-gradient(circle at 88% 18%, var(--pv-glow, rgba(245,158,11,0.22)), transparent 58%),
+            linear-gradient(145deg, #161c29, #0e131d);
+          border: 1.5px solid var(--pv-color, #F59E0B);
           box-shadow: 0 0 20px var(--pv-glow, rgba(245, 158, 11, 0.14));
           display: flex;
           flex-direction: column;
-          gap: 7px;
+          gap: 8px;
+          overflow: hidden;
         }
         .shard-pv-top {
           display: flex;
           align-items: center;
           justify-content: space-between;
           gap: 8px;
+          margin-left: -15px;
+        }
+        .shard-pv-notch {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          width: 38px;
+          height: 32px;
+          background: var(--pv-color, #F59E0B);
+          color: #16181D;
+          clip-path: polygon(0 0, 100% 0, 100% 68%, 74% 100%, 0 100%);
+          flex-shrink: 0;
         }
         .shard-pv-cat {
           font-size: 10px;
@@ -665,6 +699,17 @@ class RuneCastPanel extends HTMLElement {
           text-transform: uppercase;
           letter-spacing: 0.08em;
           color: var(--pv-color, #F59E0B);
+          margin-left: 4px;
+        }
+        .shard-pv-left {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+        }
+        .last-shard-icon {
+          display: inline-flex;
+          color: var(--shard-color, var(--rc-amber-hi));
+          flex-shrink: 0;
         }
         .shard-pv-bytes {
           font-size: 10px;
@@ -776,9 +821,15 @@ class RuneCastPanel extends HTMLElement {
     let html = includeBlankLabel
       ? `<option value="">${escapeHtml(includeBlankLabel)}</option>`
       : "";
+    let found = false;
     for (const item of items) {
       const sel = item.entity_id === selected ? " selected" : "";
-      html += `<option value="${escapeHtml(item.entity_id)}"${sel}>${escapeHtml(item.name)} (${escapeHtml(item.entity_id)})</option>`;
+      if (sel) found = true;
+      const tag = item.kind ? ` · ${item.kind}` : "";
+      html += `<option value="${escapeHtml(item.entity_id)}"${sel}>${escapeHtml(item.name)}${escapeHtml(tag)} (${escapeHtml(item.entity_id)})</option>`;
+    }
+    if (selected && !found) {
+      html += `<option value="${escapeHtml(selected)}" selected>${escapeHtml(selected)} (current)</option>`;
     }
     return html;
   }
@@ -807,6 +858,7 @@ class RuneCastPanel extends HTMLElement {
     const lastShardHtml = dev.last_shard
       ? `
         <div class="last-shard" style="--shard-color:${ringColor}">
+          <span class="last-shard-icon">${iconForShard(shardType)}</span>
           <span class="last-shard-cat">${escapeHtml(shardMeta ? shardMeta.label : "Last Shard")}</span>
           <span>${escapeHtml(dev.last_shard)}</span>
         </div>
@@ -826,7 +878,10 @@ class RuneCastPanel extends HTMLElement {
           <div class="writer-title">${ROLE_ICONS.runeforge} Forge a RuneShard</div>
           <div class="shard-preview" data-preview>
             <div class="shard-pv-top">
-              <span class="shard-pv-cat" data-pv-cat>Music · Album</span>
+              <div class="shard-pv-left">
+                <span class="shard-pv-notch" data-pv-icon>${MONOLINE_ICONS.music}</span>
+                <span class="shard-pv-cat" data-pv-cat>Music · Album</span>
+              </div>
               <span class="shard-pv-bytes" data-pv-bytes>0 / 220 B</span>
             </div>
             <div class="shard-pv-title" data-pv-title>Enter a title below…</div>
@@ -998,6 +1053,7 @@ class RuneCastPanel extends HTMLElement {
             <div class="kv"><div class="kv-label">Plex Films Library</div><div class="kv-val">${escapeHtml(hub.plex_films_library)}</div></div>
             <div class="kv"><div class="kv-label">Plex TV Library</div><div class="kv-val">${escapeHtml(hub.plex_tv_library)}</div></div>
             <div class="kv"><div class="kv-label">Apple TV Remote</div><div class="kv-val">${escapeHtml(hub.apple_tv_remote || "None")}</div></div>
+            <div class="kv"><div class="kv-label">Speaker Filter</div><div class="kv-val">${hub.allowed_players?.length ? `Custom (${escapeHtml(hub.allowed_players.length)} selected)` : "Auto (Music Assistant + TVs)"}</div></div>
           </div>
         </div>
       </section>
@@ -1090,11 +1146,13 @@ class RuneCastPanel extends HTMLElement {
     preview.style.setProperty("--pv-glow", this._hexToGlow(meta.color));
 
     const catEl = preview.querySelector("[data-pv-cat]");
+    const iconEl = preview.querySelector("[data-pv-icon]");
     const bytesEl = preview.querySelector("[data-pv-bytes]");
     const titleEl = preview.querySelector("[data-pv-title]");
     const chipsEl = preview.querySelector("[data-pv-chips]");
 
     if (catEl) catEl.textContent = meta.label;
+    if (iconEl) iconEl.innerHTML = iconForShard(type, fixedCmd);
     if (bytesEl) {
       bytesEl.textContent = `${byteLen} / 220 B`;
       bytesEl.classList.toggle("over", byteLen > 220);

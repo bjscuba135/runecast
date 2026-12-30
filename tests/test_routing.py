@@ -28,6 +28,8 @@ routing_mod = importlib.util.module_from_spec(routing_spec)
 sys.modules["runecast_routing_test_pkg.routing"] = routing_mod
 routing_spec.loader.exec_module(routing_mod)
 
+classify_media_player = routing_mod.classify_media_player
+filter_media_players = routing_mod.filter_media_players
 merge_reader_maps = routing_mod.merge_reader_maps
 resolve_effective_volume = routing_mod.resolve_effective_volume
 resolve_reader_route = routing_mod.resolve_reader_route
@@ -161,6 +163,80 @@ class TestRuneCastRouting(unittest.TestCase):
         self.assertEqual(merged["dev-b"]["target_player"], "media_player.hub_b")
         self.assertEqual(merged["dev-c"]["target_player"], "media_player.entry_c")
         self.assertEqual(merge_reader_maps(None, None), {})
+
+    def test_classify_and_filter_media_players(self) -> None:
+        players = [
+            {
+                "entity_id": "media_player.raw_voice",
+                "name": "Voice PE Raw",
+                "platform": "esphome",
+                "attributes": {},
+            },
+            {
+                "entity_id": "media_player.ma_voice",
+                "name": "Voice PE Speaker",
+                "platform": "music_assistant",
+                "attributes": {"mass_player_type": "player"},
+            },
+            {
+                "entity_id": "media_player.office_speaker",
+                "name": "Office Speaker",
+                "platform": "cast",
+                "attributes": {"app_id": "music_assistant"},
+            },
+            {
+                "entity_id": "media_player.lounge_appletv_appletv",
+                "name": "Lounge AppleTV",
+                "platform": "apple_tv",
+                "attributes": {},
+            },
+            {
+                "entity_id": "media_player.playroom_tv",
+                "name": "Playroom TV",
+                "platform": "androidtv_remote",
+                "attributes": {"device_class": "tv"},
+            },
+            {
+                "entity_id": "media_player.plex_phone_ios",
+                "name": "Plex iPhone",
+                "platform": "plex",
+                "attributes": {},
+            },
+        ]
+
+        self.assertEqual(classify_media_player("media_player.ma_voice", "music_assistant", {}), "music_assistant")
+        self.assertEqual(classify_media_player("media_player.raw_voice", "esphome", {}), None)
+        self.assertEqual(classify_media_player("media_player.lounge_appletv_appletv", "apple_tv", {}), "tv")
+        self.assertEqual(classify_media_player("media_player.plex_phone_ios", "plex", {}), None)
+
+        # Smart default: MA players first, then TVs; raw Voice PE & Plex phone hidden
+        smart = filter_media_players(players)
+        self.assertEqual(
+            [p["entity_id"] for p in smart],
+            [
+                "media_player.office_speaker",
+                "media_player.ma_voice",
+                "media_player.lounge_appletv_appletv",
+                "media_player.playroom_tv",
+            ],
+        )
+        self.assertEqual(smart[0]["kind"], "Music Assistant")
+        self.assertEqual(smart[2]["kind"], "TV")
+
+        # Keep existing assigned entity even if outside smart default
+        with_existing = filter_media_players(players, include_entity_id="media_player.raw_voice")
+        self.assertIn("media_player.raw_voice", [p["entity_id"] for p in with_existing])
+
+        # Custom curated list overrides smart default
+        curated = filter_media_players(players, allowed_players=["media_player.raw_voice", "media_player.playroom_tv"])
+        self.assertEqual(
+            [p["entity_id"] for p in curated],
+            ["media_player.playroom_tv", "media_player.raw_voice"],
+        )
+
+        # Fallback to all players if home has zero MA/TV entities
+        only_raw = [players[0]]
+        self.assertEqual([p["entity_id"] for p in filter_media_players(only_raw)], ["media_player.raw_voice"])
 
 
 if __name__ == "__main__":

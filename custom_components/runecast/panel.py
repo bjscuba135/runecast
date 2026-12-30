@@ -15,6 +15,7 @@ from homeassistant.helpers import device_registry as dr, entity_registry as er
 
 from .const import (
     ACTION_LABELS,
+    CONF_ALLOWED_PLAYERS,
     CONF_APPLE_TV_REMOTE,
     CONF_DEBOUNCE_SECONDS,
     CONF_DEFAULT_PLAYER,
@@ -49,7 +50,7 @@ from .const import (
 )
 from .discovery import group_discovered_devices
 from .ndef import parse_shard_payload
-from .registry import discover_rune_devices
+from .registry import discover_rune_devices, get_filtered_media_players
 
 
 def _find_hub_entry(hass: HomeAssistant) -> ConfigEntry | None:
@@ -260,6 +261,7 @@ async def ws_runecast_overview(
                 ),
                 "apple_tv_remote": hub_merged.get(CONF_APPLE_TV_REMOTE, ""),
                 "plex_scan_button": hub_merged.get(CONF_PLEX_SCAN_BUTTON, ""),
+                "allowed_players": list(hub_merged.get(CONF_ALLOWED_PLAYERS) or []),
             },
             "groups": {
                 "runeboxes": [_serialize_device(d) for d in grouped["runeboxes"]],
@@ -267,7 +269,10 @@ async def ws_runecast_overview(
                 "runeforges": [_serialize_device(d) for d in grouped["runeforges"]],
                 "other": other_devices,
             },
-            "media_players": _list_entities_for_domain(hass, "media_player"),
+            "media_players": get_filtered_media_players(
+                hass,
+                allowed_players=hub_merged.get(CONF_ALLOWED_PLAYERS),
+            ),
             "lights": _list_entities_for_domain(hass, "light"),
             "action_labels": [
                 {"label": lbl, "type": stype, "fixed_cmd": fixed}

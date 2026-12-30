@@ -8,6 +8,7 @@
         "data": {
           "name": "Hub name",
           "default_player": "Default media player",
+          "allowed_players": "Curated speakers for dropdowns (leave empty for Music Assistant + TVs)",
           "led_light": "Optional RGB Rune Ring light",
           "runebound_mode": "Enable Runebound Mode (pause when RuneShard is removed)",
           "debounce_seconds": "Duplicate scan debounce (seconds)",
@@ -50,6 +51,7 @@
         "title": "Hub defaults",
         "data": {
           "default_player": "Default media player",
+          "allowed_players": "Curated speakers for dropdowns (leave empty for Music Assistant + TVs)",
           "led_light": "Optional RGB Rune Ring light",
           "runebound_mode": "Enable Runebound Mode (pause when RuneShard is removed)",
           "debounce_seconds": "Duplicate scan debounce (seconds)",

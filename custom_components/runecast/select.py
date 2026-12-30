@@ -17,7 +17,7 @@ from .const import (
     ENTRY_TYPE_READER,
     SIGNAL_READERS_CHANGED,
 )
-from .registry import build_reader_device_info
+from .registry import build_reader_device_info, get_filtered_media_players
 
 
 async def async_setup_entry(
@@ -54,12 +54,14 @@ class RuneCastTargetSpeakerSelect(SelectEntity):
 
     @property
     def options(self) -> list[str]:
-        players = sorted(
-            st.entity_id for st in self.hass.states.async_all("media_player")
+        from . import get_hub_allowed_players
+
+        filtered = get_filtered_media_players(
+            self.hass,
+            allowed_players=get_hub_allowed_players(self.hass),
+            include_entity_id=self.current_option,
         )
-        current = self.current_option
-        if current and current not in players:
-            players.insert(0, current)
+        players = [item["entity_id"] for item in filtered]
         return players or ["unassigned"]
 
     async def async_select_option(self, option: str) -> None:

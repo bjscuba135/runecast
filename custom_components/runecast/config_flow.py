@@ -13,6 +13,7 @@ from homeassistant.helpers import device_registry as dr, selector
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 
 from .const import (
+    CONF_ALLOWED_PLAYERS,
     CONF_APPLE_TV_REMOTE,
     CONF_DEBOUNCE_SECONDS,
     CONF_DEFAULT_PLAYER,
@@ -51,7 +52,7 @@ from .discovery import (
     DiscoveredRuneDevice,
     format_reader_title,
 )
-from .registry import discover_rune_devices
+from .registry import discover_rune_devices, get_filtered_media_players
 
 
 def _build_schema(defaults: dict[str, Any], include_name: bool = True) -> vol.Schema:
@@ -67,6 +68,15 @@ def _build_schema(defaults: dict[str, Any], include_name: bool = True) -> vol.Sc
             default=defaults.get(CONF_DEFAULT_PLAYER, ""),
         )
     ] = selector.EntitySelector(selector.EntitySelectorConfig(domain="media_player"))
+
+    fields[
+        vol.Optional(
+            CONF_ALLOWED_PLAYERS,
+            description={"suggested_value": defaults.get(CONF_ALLOWED_PLAYERS, [])},
+        )
+    ] = selector.EntitySelector(
+        selector.EntitySelectorConfig(domain="media_player", multiple=True)
+    )
 
     fields[
         vol.Optional(
@@ -180,6 +190,25 @@ class RuneCastConfigFlow(ConfigFlow, domain=DOMAIN):
         self.context["title_placeholders"] = {"name": title}
         return await self.async_step_integration_discovery_confirm()
 
+    def _player_selector(self, include_entity_id: str | None = None) -> selector.EntitySelector:
+        from . import get_hub_allowed_players
+
+        filtered = get_filtered_media_players(
+            self.hass,
+            allowed_players=get_hub_allowed_players(self.hass),
+            include_entity_id=include_entity_id,
+        )
+        if filtered:
+            return selector.EntitySelector(
+                selector.EntitySelectorConfig(
+                    domain="media_player",
+                    include_entities=[p["entity_id"] for p in filtered],
+                )
+            )
+        return selector.EntitySelector(
+            selector.EntitySelectorConfig(domain="media_player")
+        )
+
     async def async_step_integration_discovery_confirm(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
@@ -220,9 +249,7 @@ class RuneCastConfigFlow(ConfigFlow, domain=DOMAIN):
                 vol.Required(
                     CONF_READER_PLAYER,
                     default=info.get(CONF_READER_PLAYER, ""),
-                ): selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain="media_player")
-                ),
+                ): self._player_selector(info.get(CONF_READER_PLAYER)),
                 vol.Optional(
                     CONF_READER_LED,
                     description={"suggested_value": info.get(CONF_READER_LED) or None},
@@ -294,14 +321,31 @@ class RuneCastReaderOptionsFlow(OptionsFlow):
             return self.async_create_entry(title="", data=updated)
 
         merged: dict[str, Any] = {**self.config_entry.data, **self.config_entry.options}
+        from . import get_hub_allowed_players
+
+        filtered = get_filtered_media_players(
+            self.hass,
+            allowed_players=get_hub_allowed_players(self.hass),
+            include_entity_id=merged.get(CONF_READER_PLAYER),
+        )
+        player_sel = (
+            selector.EntitySelector(
+                selector.EntitySelectorConfig(
+                    domain="media_player",
+                    include_entities=[p["entity_id"] for p in filtered],
+                )
+            )
+            if filtered
+            else selector.EntitySelector(
+                selector.EntitySelectorConfig(domain="media_player")
+            )
+        )
         schema = vol.Schema(
             {
                 vol.Required(
                     CONF_READER_PLAYER,
                     default=merged.get(CONF_READER_PLAYER, ""),
-                ): selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain="media_player")
-                ),
+                ): player_sel,
                 vol.Optional(
                     CONF_READER_LED,
                     description={"suggested_value": merged.get(CONF_READER_LED)},
@@ -396,6 +440,7 @@ class RuneCastOptionsFlow(OptionsFlow):
         """Edit hub-level defaults while preserving per-reader routing entries."""
         if user_input is not None:
             updated: dict[str, Any] = dict(user_input)
+            updated.setdefault(CONF_ALLOWED_PLAYERS, [])
             if CONF_READERS in self.config_entry.options:
                 updated[CONF_READERS] = dict(self.config_entry.options[CONF_READERS])
             return self.async_create_entry(title="", data=updated)
@@ -499,6 +544,23 @@ class RuneCastOptionsFlow(OptionsFlow):
             or device.suggested_player
             or merged.get(CONF_DEFAULT_PLAYER, "")
         )
+        filtered = get_filtered_media_players(
+            self.hass,
+            allowed_players=merged.get(CONF_ALLOWED_PLAYERS),
+            include_entity_id=default_player,
+        )
+        player_sel = (
+            selector.EntitySelector(
+                selector.EntitySelectorConfig(
+                    domain="media_player",
+                    include_entities=[p["entity_id"] for p in filtered],
+                )
+            )
+            if filtered
+            else selector.EntitySelector(
+                selector.EntitySelectorConfig(domain="media_player")
+            )
+        )
         default_led = existing.get(CONF_READER_LED) or device.detected_led
         default_runebound = (
             bool(existing[CONF_READER_RUNEBOUND])
@@ -514,9 +576,7 @@ class RuneCastOptionsFlow(OptionsFlow):
                 vol.Required(
                     CONF_READER_PLAYER,
                     default=default_player,
-                ): selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain="media_player")
-                ),
+                ): player_sel,
                 vol.Optional(
                     CONF_READER_LED,
                     description={"suggested_value": default_led},

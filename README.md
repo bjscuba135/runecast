@@ -19,7 +19,7 @@
 
 ## Features
 
-- **GUI Setup (Zero YAML):** Configure default media player, optional RGB Rune Ring, **Runebound Mode** (pause when a RuneShard is removed), debounce window, and Plex libraries right from Home Assistant.
+- **Smart Speaker Filtering (Music Assistant + TVs):** Dropdowns automatically hide raw ESPHome Voice duplicates, Cast duplicates, and transient mobile Plex clients — showing only **Music Assistant** speakers and **TV / Apple TV** devices (or your own curated list via **Hub Defaults → Curated speakers**).
 - **RuneCast Sidebar Panel &amp; Unified Merged Devices:** Each ESPHome board merges automatically with its RuneCast reader via MAC address into **one unified device** with native interactive **`Target speaker`**, **`Runebound mode`**, **`Default volume`**, and **`Last RuneShard`** entities (keeping ESPHome firmware pure hardware only). Open **RuneCast** in the sidebar for grouped **Main Settings**, **RuneBoxes**, **RuneTaps**, and **RuneForges** sections, an inline **Forge a RuneShard** writer, and a **+ Flash Rune Device** button.
 - **One-Click Web Flasher (Zero YAML):** Flash ready-to-use **RuneBox**, **RuneTap**, or **RuneForge** firmware straight from Chrome/Edge at [**bjscuba135.github.io/runecast**](https://bjscuba135.github.io/runecast/) with Improv Wi-Fi setup — no ESPHome YAML editing required.
 - **Self-Contained NDEF Cards (`RuneShards`):** Store the action directly on blank NTAG215 cards — either plain human-readable text or compact JSON with optional one-off volume, sleep timer, and speaker overrides.
@@ -58,7 +58,7 @@ Compact JSON format (with optional one-off overrides, max `220` bytes):
 
 1. Open **HACS → Integrations → ⋮ → Custom repositories**.
 2. Add `https://github.com/bjscuba135/runecast` as category **Integration**.
-3. Open **RuneCast** in HACS → click **Download** → toggle **Show beta versions** **ON** → select **`v0.1.0-beta.10`** → download & restart Home Assistant.
+3. Open **RuneCast** in HACS → click **Download** → toggle **Show beta versions** **ON** → select **`v0.1.0-beta.11`** → download & restart Home Assistant.
 4. Go to **Settings → Devices &amp; Services → Add Integration → RuneCast**.
 
 ## ESPHome Setup
