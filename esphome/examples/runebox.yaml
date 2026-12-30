@@ -29,5 +29,7 @@ captive_portal:
 
 packages:
   runecast_reader: !include ../packages/runecast-reader.yaml
+  # Enabled by default; toggle ON/OFF anytime from the Home Assistant device page
+  runecast_bluetooth_proxy: !include ../packages/runecast-bluetooth-proxy.yaml
   # Uncomment if you installed the optional CJMCU-2812-7 RGB puck:
   # runecast_led: !include ../packages/runecast-led.yaml

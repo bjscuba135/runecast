@@ -23,7 +23,8 @@
 - **Self-Contained NDEF Cards (`RuneShards`):** Store the action directly on blank NTAG215 cards — either plain human-readable text or compact JSON with optional one-off volume, sleep timer, and speaker overrides.
 - **Music Assistant + Audiobookshelf + Plex:** Plays albums, shuffled playlists, audiobooks, podcasts, radio, films, next unwatched TV episodes (including Apple TV profile/PIN login-wait), playback commands, and HA scenes.
 - **Category-Coded RGB Feedback:** Automatically tints an optional 7-LED **`CJMCU-2812-7`** WS2812 ring to match each card category (Amber Music · Emerald Audiobooks · Crimson Films · Violet TV · Cyan Controls · Magenta Scenes).
-- **Generic ESPHome Packages:** Drop-in reader, **RuneForge** desk card writer, and optional RGB LED ring packages with zero hardcoded room/speaker names.
+- **Built-In Toggleable Bluetooth Proxy:** Enabled by default on standalone RuneCast boards and switchable **ON / OFF** directly from the Home Assistant device page (just like Everything Presence sensors), so rooms that already have a BLE proxy can turn it off without reflashing.
+- **Generic ESPHome Packages:** Drop-in reader, **RuneForge** desk card writer, toggleable Bluetooth Proxy, and optional RGB LED ring packages with zero hardcoded room/speaker names.
 
 ## RuneShard NDEF Format
 
@@ -55,14 +56,16 @@ Compact JSON format (with optional one-off overrides, max `220` bytes):
 
 1. Open **HACS → Integrations → ⋮ → Custom repositories**.
 2. Add `https://github.com/bjscuba135/runecast` as category **Integration**.
-3. Open **RuneCast** in HACS → click **Download** → toggle **Show beta versions** **ON** → select **`v0.1.0-beta.2`** → download & restart Home Assistant.
+3. Open **RuneCast** in HACS → click **Download** → toggle **Show beta versions** **ON** → select **`v0.1.0-beta.3`** → download & restart Home Assistant.
 4. Go to **Settings → Devices &amp; Services → Add Integration → RuneCast**.
 
 ## ESPHome Setup
 
 Copy the packages from [`esphome/packages/`](esphome/packages/) into your ESPHome `packages/` folder, then use the starter configs in [`esphome/examples/`](esphome/examples/):
-- [`runebox.yaml`](esphome/examples/runebox.yaml) — room NFC reader (+ optional RGB Rune Ring)
-- [`runeforge.yaml`](esphome/examples/runeforge.yaml) — desk NFC card writer (+ reader + RGB Rune Ring)
+- [`runebox.yaml`](esphome/examples/runebox.yaml) — room NFC reader + toggleable Bluetooth Proxy (+ optional RGB Rune Ring)
+- [`runeforge.yaml`](esphome/examples/runeforge.yaml) — desk NFC card writer + reader + toggleable Bluetooth Proxy + RGB Rune Ring
+
+*(Already running an upstream Bluetooth Proxy board? Include only `runecast-reader.yaml` and omit `runecast-bluetooth-proxy.yaml`.)*
 
 ## Services
 
