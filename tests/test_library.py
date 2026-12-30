@@ -1,0 +1,210 @@
+"""Unit tests for the pure-Python RuneShard Library helpers."""
+
+from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
+import sys
+import types
+import unittest
+
+PKG_DIR = Path(__file__).resolve().parents[1] / "custom_components" / "runecast"
+fake_pkg = types.ModuleType("runecast_lib_test_pkg")
+fake_pkg.__path__ = [str(PKG_DIR)]
+sys.modules["runecast_lib_test_pkg"] = fake_pkg
+
+for _name in ("const", "ndef", "library"):
+    _spec = importlib.util.spec_from_file_location(
+        f"runecast_lib_test_pkg.{_name}", PKG_DIR / f"{_name}.py"
+    )
+    _mod = importlib.util.module_from_spec(_spec)
+    sys.modules[f"runecast_lib_test_pkg.{_name}"] = _mod
+    _spec.loader.exec_module(_mod)
+
+lib_mod = sys.modules["runecast_lib_test_pkg.library"]
+MAX_ARTWORK_DATA_URL_CHARS = lib_mod.MAX_ARTWORK_DATA_URL_CHARS
+delete_shard_item = lib_mod.delete_shard_item
+filter_shard_items = lib_mod.filter_shard_items
+find_shard_by_uid = lib_mod.find_shard_by_uid
+library_category_for_type = lib_mod.library_category_for_type
+normalize_card_style = lib_mod.normalize_card_style
+normalize_shard_item = lib_mod.normalize_shard_item
+normalize_uid = lib_mod.normalize_uid
+shard_item_to_ndef_string = lib_mod.shard_item_to_ndef_string
+shard_item_to_payload = lib_mod.shard_item_to_payload
+upsert_shard_item = lib_mod.upsert_shard_item
+
+
+class TestRuneShardLibrary(unittest.TestCase):
+    def test_normalize_uid(self) -> None:
+        self.assertEqual(normalize_uid("a9:e7-a2 e6"), "A9E7A2E6")
+        self.assertEqual(normalize_uid("04.ab_cd:ef"), "04ABCDEF")
+        self.assertEqual(normalize_uid(None), "")
+        self.assertEqual(normalize_uid("   "), "")
+        self.assertEqual(normalize_uid("unknown"), "")
+        self.assertEqual(normalize_uid("UNAVAILABLE"), "")
+        self.assertEqual(normalize_uid("none"), "")
+
+    def test_normalize_card_style(self) -> None:
+        defaults = normalize_card_style(None)
+        self.assertEqual(
+            defaults,
+            {
+                "layout": "obsidian",
+                "accent": "",
+                "zoom": 1.0,
+                "offset_x": 0,
+                "offset_y": 0,
+                "show_subtitle": True,
+            },
+        )
+        custom = normalize_card_style(
+            {
+                "layout": "POSTER",
+                "accent": "#ff55aa",
+                "zoom": 4.2,
+                "offset_x": -99,
+                "offset_y": 75,
+                "show_subtitle": False,
+            }
+        )
+        self.assertEqual(custom["layout"], "poster")
+        self.assertEqual(custom["accent"], "#FF55AA")
+        self.assertEqual(custom["zoom"], 2.5)
+        self.assertEqual(custom["offset_x"], -50)
+        self.assertEqual(custom["offset_y"], 50)
+        self.assertFalse(custom["show_subtitle"])
+
+        invalid = normalize_card_style({"layout": "neon", "accent": "red", "zoom": 0.2})
+        self.assertEqual(invalid["layout"], "obsidian")
+        self.assertEqual(invalid["accent"], "")
+        self.assertEqual(invalid["zoom"], 1.0)
+
+    def test_normalize_shard_item_and_validation(self) -> None:
+        item = normalize_shard_item(
+            {
+                "action_type": "PLEX_FILM",
+                "media": "The Fellowship of the Ring",
+                "volume": 45,
+                "sleep_minutes": 90,
+                "uid": "aa-bb-cc-dd",
+            },
+            now_iso="2026-12-30T12:00:00+00:00",
+        )
+        self.assertEqual(item["title"], "The Fellowship of the Ring")
+        self.assertEqual(item["action_type"], "plex_film")
+        self.assertEqual(item["uid"], "AABBCCDD")
+        self.assertEqual(item["created_at"], "2026-12-30T12:00:00+00:00")
+        self.assertEqual(item["updated_at"], "2026-12-30T12:00:00+00:00")
+
+        with self.assertRaises(ValueError):
+            normalize_shard_item({"action_type": "bad_type", "media": "Test"})
+        with self.assertRaises(ValueError):
+            normalize_shard_item({"action_type": "album", "media": "   "})
+        with self.assertRaises(ValueError):
+            normalize_shard_item({"action_type": "album", "media": "x" * 230})
+        with self.assertRaises(ValueError):
+            normalize_shard_item(
+                {
+                    "action_type": "album",
+                    "media": "OK",
+                    "artwork_url": "a" * (MAX_ARTWORK_DATA_URL_CHARS + 1),
+                }
+            )
+
+    def test_upsert_preserves_created_at_and_deduplicates_uid(self) -> None:
+        items, first = upsert_shard_item(
+            [],
+            {
+                "id": "card1",
+                "action_type": "album",
+                "media": "Kind of Blue",
+                "uid": "04:11:22:33",
+            },
+            now_iso="2026-12-30T10:00:00+00:00",
+        )
+        self.assertEqual(len(items), 1)
+        self.assertEqual(first["uid"], "04112233")
+
+        # Update card1 preserves created_at
+        items, updated = upsert_shard_item(
+            items,
+            {
+                "id": "card1",
+                "action_type": "album",
+                "media": "Kind of Blue",
+                "title": "Kind of Blue (Remaster)",
+                "uid": "04-11-22-33",
+            },
+            now_iso="2026-12-30T11:00:00+00:00",
+        )
+        self.assertEqual(len(items), 1)
+        self.assertEqual(updated["created_at"], "2026-12-30T10:00:00+00:00")
+        self.assertEqual(updated["updated_at"], "2026-12-30T11:00:00+00:00")
+
+        # Adding card2 with the same UID steals UID from card1 cleanly
+        items, second = upsert_shard_item(
+            items,
+            {
+                "id": "card2",
+                "action_type": "plex_show",
+                "media": "Bluey",
+                "uid": "04 11 22 33",
+            },
+            now_iso="2026-12-30T12:00:00+00:00",
+        )
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[0]["id"], "card2")
+        self.assertEqual(second["uid"], "04112233")
+        old_card = next(it for it in items if it["id"] == "card1")
+        self.assertEqual(old_card["uid"], "")
+
+    def test_find_filter_delete_and_payload_roundtrip(self) -> None:
+        items, a = upsert_shard_item(
+            [],
+            {"id": "a", "action_type": "plex_film", "media": "Dune", "subtitle": "2021", "uid": "AA-BB-CC-DD"},
+        )
+        items, _ = upsert_shard_item(
+            items,
+            {"id": "b", "action_type": "audiobook", "media": "The Hobbit", "volume": 30, "sleep_minutes": 15},
+        )
+        items, _ = upsert_shard_item(
+            items,
+            {"id": "c", "action_type": "cmd", "media": "pause"},
+        )
+
+        self.assertEqual(library_category_for_type("plex_film"), "film")
+        self.assertEqual(library_category_for_type("plex_shuffle"), "tv")
+        self.assertEqual(library_category_for_type("podcast"), "audiobook")
+        self.assertEqual(library_category_for_type("cmd"), "controls")
+        self.assertEqual(library_category_for_type("scene"), "scene")
+        self.assertEqual(library_category_for_type("playlist_shuffle"), "music")
+
+        found = find_shard_by_uid(items, "aa:bb cc:dd")
+        self.assertIsNotNone(found)
+        self.assertEqual(found["id"], a["id"])
+        self.assertIsNone(find_shard_by_uid(items, "unavailable"))
+
+        self.assertEqual(len(filter_shard_items(items, category="film")), 1)
+        self.assertEqual(len(filter_shard_items(items, query="hobbit")), 1)
+        self.assertEqual(len(filter_shard_items(items, query="aabbccdd")), 1)
+        self.assertEqual(len(filter_shard_items(items, category="tv", query="dune")), 0)
+
+        hobbit = next(it for it in items if it["id"] == "b")
+        payload = shard_item_to_payload(hobbit)
+        self.assertEqual(payload.type, "audiobook")
+        self.assertEqual(payload.media, "The Hobbit")
+        self.assertEqual(payload.volume, 30)
+        self.assertEqual(payload.sleep_minutes, 15)
+        self.assertTrue(shard_item_to_ndef_string(hobbit).startswith("{"))
+
+        remaining, deleted = delete_shard_item(items, "b")
+        self.assertTrue(deleted)
+        self.assertEqual(len(remaining), 2)
+        remaining2, deleted2 = delete_shard_item(remaining, "missing")
+        self.assertFalse(deleted2)
+        self.assertEqual(len(remaining2), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

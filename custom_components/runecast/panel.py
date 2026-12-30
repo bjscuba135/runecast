@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
+import base64
+import logging
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
+import aiohttp
 import voluptuous as vol
 
 from homeassistant.components import frontend, panel_custom, websocket_api
@@ -12,7 +17,9 @@ from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.dispatcher import async_dispatcher_send
+from homeassistant.helpers.network import NoURLAvailableError, get_url
 
 from .const import (
     ACTION_LABELS,
@@ -74,9 +81,14 @@ from .const import (
     SIGNAL_READERS_CHANGED,
 )
 from .discovery import group_discovered_devices
-from .ndef import parse_shard_payload
+from .library import shard_item_to_payload
+from .library_store import async_get_library
+from .ndef import ShardPayload, encode_shard_payload, parse_shard_payload
 from .registry import discover_rune_devices, get_filtered_media_players
 from .routing import light_supports_rgb
+
+_LOGGER = logging.getLogger(__name__)
+MAX_ARTWORK_FETCH_BYTES = 2_500_000
 
 
 def _find_hub_entry(hass: HomeAssistant) -> ConfigEntry | None:
@@ -364,6 +376,9 @@ async def ws_runecast_overview(
             "card_ndef_entity": _find_device_entity(
                 hass, dev.device_id, "sensor", "_card_ndef"
             ),
+            "card_uid_entity": _find_device_entity(
+                hass, dev.device_id, "sensor", "_current_card"
+            ),
             "last_shard_entity": _find_last_shard_entity(hass, reader_entry),
         }
 
@@ -451,15 +466,20 @@ async def ws_runecast_overview(
                 "card_ndef_entity": _find_device_entity(
                     hass, dev_id, "sensor", "_card_ndef"
                 ),
+                "card_uid_entity": _find_device_entity(
+                    hass, dev_id, "sensor", "_current_card"
+                ),
                 "last_shard_entity": _find_last_shard_entity(hass, reader_entry),
             }
         )
 
+    library = await async_get_library(hass)
     connection.send_result(
         msg["id"],
         {
             "version": PANEL_VERSION,
             "flasher_url": FLASHER_URL,
+            "library_count": len(library.list_items()),
             "hub": {
                 "entry_id": hub_entry.entry_id if hub_entry else None,
                 "title": hub_entry.title if hub_entry else "RuneCast",
@@ -865,6 +885,545 @@ async def ws_runecast_set_testing_mode(
     connection.send_result(msg["id"], {"ok": True, "testing_mode": testing_mode})
 
 
+def _resolve_artwork_url(hass: HomeAssistant, raw_url: str) -> str | None:
+    """Validate and resolve http/https or HA-relative /api/... image URLs."""
+    text = str(raw_url or "").strip()
+    if not text:
+        return None
+    if text.startswith("/api/"):
+        try:
+            base = get_url(hass, allow_internal=True)
+        except NoURLAvailableError:
+            base = "http://127.0.0.1:8123"
+        return f"{base.rstrip('/')}{text}"
+    parsed = urlparse(text)
+    if parsed.scheme.lower() in {"http", "https"} and parsed.netloc:
+        return text
+    return None
+
+
+async def _fetch_url_as_data_url(hass: HomeAssistant, url: str) -> str | None:
+    """Fetch an image URL server-side and return a safe base64 data URL."""
+    resolved = _resolve_artwork_url(hass, url)
+    if not resolved:
+        return None
+    session = async_get_clientsession(hass)
+    timeout = aiohttp.ClientTimeout(total=8)
+    try:
+        async with session.get(resolved, timeout=timeout, ssl=False) as resp:
+            if resp.status != 200:
+                return None
+            ctype = str(resp.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+            if not ctype.startswith("image/"):
+                return None
+            buf = bytearray()
+            async for chunk in resp.content.iter_chunked(65536):
+                buf.extend(chunk)
+                if len(buf) > MAX_ARTWORK_FETCH_BYTES:
+                    _LOGGER.debug("Artwork fetch exceeded %d bytes", MAX_ARTWORK_FETCH_BYTES)
+                    return None
+            if not buf:
+                return None
+            b64 = base64.b64encode(bytes(buf)).decode("ascii")
+            return f"data:{ctype};base64,{b64}"
+    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, OSError) as err:
+        _LOGGER.debug("Artwork fetch failed: %s", err)
+        return None
+
+
+def _sync_search_plex_candidates(
+    plex_servers: dict[Any, Any], query: str, action_type: str
+) -> list[dict[str, str]]:
+    """Run synchronous plexapi search in executor thread."""
+    wanted_types: set[str] | None = None
+    if action_type == "plex_film":
+        wanted_types = {"movie"}
+    elif action_type in {"plex_show", "plex_shuffle"}:
+        wanted_types = {"show"}
+
+    candidates: list[dict[str, str]] = []
+    seen_keys: set[tuple[str, str]] = set()
+    for plex_server in plex_servers.values():
+        api = getattr(plex_server, "_plex_server", None)
+        if api is None:
+            continue
+        library_obj = getattr(api, "library", None)
+        if library_obj is None:
+            continue
+        try:
+            hits = library_obj.search(query, limit=12)
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug("Plex artwork search error: %s", err)
+            continue
+        for item in hits:
+            item_type = str(getattr(item, "type", "") or "").lower()
+            if wanted_types is not None and item_type not in wanted_types:
+                continue
+            if item_type not in {"movie", "show", "season", "album"}:
+                continue
+            title = str(getattr(item, "title", "") or "").strip()
+            if not title:
+                continue
+            year = getattr(item, "year", None)
+            lib_title = str(getattr(item, "librarySectionTitle", "") or "").strip()
+            subtitle = " · ".join(p for p in (str(year) if year else "", lib_title) if p)
+            key = (title.lower(), subtitle.lower())
+            if key in seen_keys:
+                continue
+            thumb = getattr(item, "thumb", None)
+            raw_url: str | None = None
+            if thumb and hasattr(api, "transcodeImage"):
+                try:
+                    raw_url = api.transcodeImage(thumb, height=540, width=360)
+                except Exception:  # noqa: BLE001
+                    raw_url = None
+            if not raw_url:
+                raw_url = getattr(item, "thumbUrl", None)
+            if not raw_url:
+                continue
+            seen_keys.add(key)
+            candidates.append(
+                {
+                    "title": title,
+                    "subtitle": subtitle,
+                    "source": "Plex",
+                    "media_title": title,
+                    "raw_url": str(raw_url),
+                }
+            )
+            if len(candidates) >= 8:
+                return candidates
+    return candidates
+
+
+async def _search_plex_artwork(
+    hass: HomeAssistant, query: str, action_type: str
+) -> list[dict[str, str]]:
+    plex_data = hass.data.get("plex")
+    servers = plex_data.get("servers") if isinstance(plex_data, dict) else None
+    if not isinstance(servers, dict) or not servers:
+        return []
+    candidates = await hass.async_add_executor_job(
+        _sync_search_plex_candidates, servers, query, action_type
+    )
+    if not candidates:
+        return []
+
+    async def _hydrate(cand: dict[str, str]) -> dict[str, str] | None:
+        data_url = await _fetch_url_as_data_url(hass, cand["raw_url"])
+        if not data_url:
+            return None
+        return {
+            "title": cand["title"],
+            "subtitle": cand["subtitle"],
+            "source": cand["source"],
+            "media_title": cand["media_title"],
+            "data_url": data_url,
+        }
+
+    hydrated = await asyncio.gather(*(_hydrate(c) for c in candidates[:6]))
+    return [item for item in hydrated if item is not None]
+
+
+def _ma_media_types_for_action(action_type: str) -> list[str] | None:
+    mapping = {
+        "album": ["album"],
+        "playlist": ["playlist"],
+        "playlist_shuffle": ["playlist"],
+        "audiobook": ["audiobook"],
+        "artist": ["artist"],
+        "track": ["track"],
+        "podcast": ["podcast"],
+        "radio": ["radio"],
+    }
+    return mapping.get(action_type)
+
+
+def _extract_ma_image_url(entry: dict[str, Any]) -> str | None:
+    direct = entry.get("image")
+    if isinstance(direct, str) and direct.strip():
+        return direct.strip()
+    if isinstance(direct, dict):
+        path = direct.get("path") or direct.get("url")
+        if isinstance(path, str) and path.strip():
+            return path.strip()
+    meta = entry.get("metadata")
+    if isinstance(meta, dict):
+        images = meta.get("images")
+        if isinstance(images, list):
+            for img in images:
+                if isinstance(img, dict) and img.get("path"):
+                    return str(img["path"]).strip()
+    return None
+
+
+async def _search_music_assistant_artwork(
+    hass: HomeAssistant, query: str, action_type: str
+) -> list[dict[str, str]]:
+    if not hass.services.has_service("music_assistant", "search"):
+        return []
+    ma_entries = hass.config_entries.async_entries("music_assistant")
+    if not ma_entries:
+        return []
+
+    media_types = _ma_media_types_for_action(action_type)
+    candidates: list[dict[str, str]] = []
+    seen_keys: set[tuple[str, str]] = set()
+    for ma_entry in ma_entries:
+        svc_data: dict[str, Any] = {
+            "config_entry_id": ma_entry.entry_id,
+            "name": query,
+            "limit": 6,
+        }
+        if media_types:
+            svc_data["media_type"] = media_types
+        try:
+            resp = await hass.services.async_call(
+                "music_assistant",
+                "search",
+                svc_data,
+                blocking=True,
+                return_response=True,
+            )
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug("Music Assistant artwork search failed: %s", err)
+            continue
+        if not isinstance(resp, dict):
+            continue
+        for bucket in (
+            "albums",
+            "audiobooks",
+            "playlists",
+            "artists",
+            "tracks",
+            "podcasts",
+            "radio",
+        ):
+            rows = resp.get(bucket)
+            if not isinstance(rows, list):
+                continue
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                name = str(row.get("name") or "").strip()
+                img_url = _extract_ma_image_url(row)
+                if not name or not img_url:
+                    continue
+                sub_parts: list[str] = []
+                artists = row.get("artists")
+                if isinstance(artists, list) and artists:
+                    first = artists[0]
+                    if isinstance(first, dict) and first.get("name"):
+                        sub_parts.append(str(first["name"]))
+                    elif isinstance(first, str):
+                        sub_parts.append(first)
+                if row.get("authors") and isinstance(row["authors"], list):
+                    sub_parts.append(str(row["authors"][0]))
+                if row.get("owner"):
+                    sub_parts.append(str(row["owner"]))
+                subtitle = " · ".join(p for p in sub_parts if p) or bucket.rstrip("s").title()
+                key = (name.lower(), subtitle.lower())
+                if key in seen_keys:
+                    continue
+                seen_keys.add(key)
+                candidates.append(
+                    {
+                        "title": name,
+                        "subtitle": subtitle,
+                        "source": "Music Assistant",
+                        "media_title": name,
+                        "raw_url": img_url,
+                    }
+                )
+                if len(candidates) >= 8:
+                    break
+            if len(candidates) >= 8:
+                break
+
+    if not candidates:
+        return []
+
+    async def _hydrate(cand: dict[str, str]) -> dict[str, str] | None:
+        data_url = await _fetch_url_as_data_url(hass, cand["raw_url"])
+        if not data_url:
+            return None
+        return {
+            "title": cand["title"],
+            "subtitle": cand["subtitle"],
+            "source": cand["source"],
+            "media_title": cand["media_title"],
+            "data_url": data_url,
+        }
+
+    hydrated = await asyncio.gather(*(_hydrate(c) for c in candidates[:6]))
+    return [item for item in hydrated if item is not None]
+
+
+async def _search_active_player_artwork(
+    hass: HomeAssistant, query: str
+) -> list[dict[str, str]]:
+    needle = query.lower()
+    candidates: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for st in hass.states.async_all("media_player"):
+        attrs = st.attributes
+        pic = attrs.get("entity_picture")
+        if not pic or pic in seen:
+            continue
+        title = str(
+            attrs.get("media_title")
+            or attrs.get("media_album_name")
+            or attrs.get("media_series_title")
+            or ""
+        ).strip()
+        artist = str(attrs.get("media_artist") or attrs.get("friendly_name") or "").strip()
+        if not title or (needle not in title.lower() and needle not in artist.lower()):
+            continue
+        seen.add(str(pic))
+        candidates.append(
+            {
+                "title": title,
+                "subtitle": artist,
+                "source": "Now Playing",
+                "media_title": title,
+                "raw_url": str(pic),
+            }
+        )
+        if len(candidates) >= 4:
+            break
+
+    results: list[dict[str, str]] = []
+    for cand in candidates:
+        data_url = await _fetch_url_as_data_url(hass, cand["raw_url"])
+        if data_url:
+            results.append(
+                {
+                    "title": cand["title"],
+                    "subtitle": cand["subtitle"],
+                    "source": cand["source"],
+                    "media_title": cand["media_title"],
+                    "data_url": data_url,
+                }
+            )
+    return results
+
+
+@websocket_api.websocket_command({vol.Required("type"): "runecast/library_list"})
+@websocket_api.async_response
+async def ws_runecast_library_list(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Return all saved RuneShards from persistent storage."""
+    library = await async_get_library(hass)
+    connection.send_result(msg["id"], {"items": library.list_items()})
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "runecast/library_save",
+        vol.Optional("item"): dict,
+        vol.Optional("shard_id"): vol.Any(str, None),
+        vol.Optional("title"): vol.Any(str, None),
+        vol.Optional("subtitle"): vol.Any(str, None),
+        vol.Optional("action_type"): str,
+        vol.Optional("media"): str,
+        vol.Optional("volume"): vol.Coerce(int),
+        vol.Optional("sleep_minutes"): vol.Coerce(int),
+        vol.Optional("speaker_override"): vol.Any(str, None),
+        vol.Optional("uid"): vol.Any(str, None),
+        vol.Optional("artwork_url"): vol.Any(str, None),
+        vol.Optional("card_style"): vol.Any(dict, None),
+    }
+)
+@websocket_api.async_response
+async def ws_runecast_library_save(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Create or update a RuneShard in the persistent Library."""
+    if isinstance(msg.get("item"), dict):
+        raw_item = dict(msg["item"])
+    else:
+        raw_item = {k: v for k, v in msg.items() if k not in {"id", "type", "shard_id"}}
+        if msg.get("shard_id"):
+            raw_item["id"] = str(msg["shard_id"])
+
+    library = await async_get_library(hass)
+    try:
+        saved = await library.async_upsert(raw_item)
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid_format", str(err))
+        return
+    connection.send_result(
+        msg["id"],
+        {"ok": True, "item": saved, "items": library.list_items()},
+    )
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "runecast/library_delete",
+        vol.Required("shard_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_runecast_library_delete(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Delete a saved RuneShard from the Library."""
+    library = await async_get_library(hass)
+    deleted = await library.async_delete(msg["shard_id"])
+    connection.send_result(
+        msg["id"],
+        {"ok": deleted, "items": library.list_items()},
+    )
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "runecast/cast_shard",
+        vol.Optional("shard_id"): str,
+        vol.Optional("action_type"): str,
+        vol.Optional("media"): str,
+        vol.Optional("device_id"): vol.Any(str, None),
+        vol.Optional("target_player"): vol.Any(str, None),
+        vol.Optional("volume"): vol.Coerce(int),
+        vol.Optional("sleep_minutes"): vol.Coerce(int),
+        vol.Optional("speaker_override"): vol.Any(str, None),
+    }
+)
+@websocket_api.async_response
+async def ws_runecast_cast_shard(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Execute a saved Library shard (or ad-hoc shard) through a room's full route."""
+    runtimes = hass.data.get(DOMAIN, {}).get("runtimes", {})
+    runtime = next(iter(runtimes.values()), None)
+    if runtime is None:
+        connection.send_error(msg["id"], "not_ready", "RuneCast hub runtime is not loaded")
+        return
+
+    shard: ShardPayload | None = None
+    shard_id = msg.get("shard_id")
+    if shard_id:
+        library = await async_get_library(hass)
+        item = library.get_by_id(shard_id)
+        if item is None:
+            connection.send_error(msg["id"], "not_found", "Saved RuneShard not found")
+            return
+        shard = shard_item_to_payload(item)
+    else:
+        action_type = str(msg.get("action_type") or "").strip().lower()
+        media = str(msg.get("media") or "").strip()
+        try:
+            encoded = encode_shard_payload(
+                action_type,
+                media,
+                volume=int(msg.get("volume", 0) or 0),
+                sleep_minutes=int(msg.get("sleep_minutes", 0) or 0),
+                speaker=msg.get("speaker_override"),
+            )
+        except ValueError as err:
+            connection.send_error(msg["id"], "invalid_format", str(err))
+            return
+        shard = parse_shard_payload(encoded)
+
+    if shard is None:
+        connection.send_error(msg["id"], "invalid_format", "Could not build RuneShard payload")
+        return
+
+    device_id = str(msg.get("device_id") or "").strip() or None
+    target_player = str(msg.get("target_player") or "").strip() or None
+    await runtime.async_cast_from_library(
+        shard,
+        device_id=device_id,
+        target_player=target_player,
+    )
+    connection.send_result(msg["id"], {"ok": True})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "runecast/search_artwork",
+        vol.Required("query"): str,
+        vol.Optional("action_type", default=""): str,
+    }
+)
+@websocket_api.async_response
+async def ws_runecast_search_artwork(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Search Plex & Music Assistant for shard artwork returned as safe data URLs."""
+    query = str(msg["query"] or "").strip()
+    action_type = str(msg.get("action_type") or "").strip().lower()
+    if not query:
+        connection.send_result(msg["id"], {"results": []})
+        return
+
+    is_video = action_type in {"plex_film", "plex_show", "plex_shuffle"}
+    is_audio = action_type in {
+        "album",
+        "playlist",
+        "playlist_shuffle",
+        "audiobook",
+        "artist",
+        "track",
+        "podcast",
+        "radio",
+    }
+
+    tasks = []
+    if is_video:
+        tasks.append(_search_plex_artwork(hass, query, action_type))
+    elif is_audio:
+        tasks.append(_search_music_assistant_artwork(hass, query, action_type))
+    else:
+        tasks.append(_search_plex_artwork(hass, query, ""))
+        tasks.append(_search_music_assistant_artwork(hass, query, ""))
+    tasks.append(_search_active_player_artwork(hass, query))
+
+    batches = await asyncio.gather(*tasks)
+    results: list[dict[str, str]] = []
+    for batch in batches:
+        results.extend(batch)
+    connection.send_result(msg["id"], {"results": results[:10]})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "runecast/fetch_artwork_data_url",
+        vol.Required("url"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_runecast_fetch_artwork_data_url(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Proxy an artwork URL server-side into a CORS-safe base64 data URL."""
+    data_url = await _fetch_url_as_data_url(hass, msg["url"])
+    if not data_url:
+        connection.send_error(
+            msg["id"],
+            "fetch_failed",
+            "Could not fetch image (check URL, image format, or 2.5 MB limit)",
+        )
+        return
+    connection.send_result(msg["id"], {"data_url": data_url})
+
+
 async def async_register_panel_and_ws(hass: HomeAssistant) -> None:
     """Register static panel assets, WebSocket commands, and sidebar panel once."""
     store = hass.data.setdefault(DOMAIN, {})
@@ -876,6 +1435,12 @@ async def async_register_panel_and_ws(hass: HomeAssistant) -> None:
         websocket_api.async_register_command(hass, ws_runecast_reset_reader)
         websocket_api.async_register_command(hass, ws_runecast_remove_reader)
         websocket_api.async_register_command(hass, ws_runecast_set_testing_mode)
+        websocket_api.async_register_command(hass, ws_runecast_library_list)
+        websocket_api.async_register_command(hass, ws_runecast_library_save)
+        websocket_api.async_register_command(hass, ws_runecast_library_delete)
+        websocket_api.async_register_command(hass, ws_runecast_cast_shard)
+        websocket_api.async_register_command(hass, ws_runecast_search_artwork)
+        websocket_api.async_register_command(hass, ws_runecast_fetch_artwork_data_url)
         store["ws_registered"] = True
 
     if not store.get("static_registered"):

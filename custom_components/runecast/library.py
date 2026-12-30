@@ -1,0 +1,269 @@
+"""Pure-Python RuneShard Library models, UID normalization, and filtering.
+
+Kept free of Home Assistant runtime imports so unit tests can run cleanly
+in any standard Python environment.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import re
+from typing import Any
+import uuid
+
+from .ndef import ShardPayload, encode_shard_payload
+
+MAX_ARTWORK_DATA_URL_CHARS = 350_000
+VALID_CARD_LAYOUTS: frozenset[str] = frozenset({"obsidian", "poster", "light"})
+VALID_LIBRARY_CATEGORIES: frozenset[str] = frozenset(
+    {"all", "music", "audiobook", "film", "tv", "controls", "scene"}
+)
+
+_HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
+_UID_SEP_RE = re.compile(r"[\s:_\-\.]+")
+_IGNORE_TOKENS = frozenset({"unknown", "unavailable", "none"})
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _clamp_int(value: Any, low: int, high: int, default: int = 0) -> int:
+    try:
+        num = int(round(float(value)))
+    except (TypeError, ValueError):
+        return default
+    if num < low:
+        return low
+    if num > high:
+        return high
+    return num
+
+
+def _clamp_float(value: Any, low: float, high: float, default: float) -> float:
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return default
+    if num < low:
+        return low
+    if num > high:
+        return high
+    return round(num, 2)
+
+
+def normalize_uid(raw: str | None) -> str:
+    """Normalize an NFC tag UID to uppercase hex with separators stripped."""
+    if raw is None:
+        return ""
+    text = str(raw).strip()
+    if not text or text.lower() in _IGNORE_TOKENS:
+        return ""
+    return _UID_SEP_RE.sub("", text).upper()
+
+
+def normalize_card_style(raw: dict[str, Any] | None) -> dict[str, Any]:
+    """Validate and fill defaults for CR80 Card Studio visual metadata."""
+    src = raw if isinstance(raw, dict) else {}
+    raw_layout = str(src.get("layout", "obsidian")).strip().lower()
+    layout = raw_layout if raw_layout in VALID_CARD_LAYOUTS else "obsidian"
+
+    raw_accent = str(src.get("accent", "") or "").strip()
+    accent = raw_accent.upper() if _HEX_COLOR_RE.match(raw_accent) else ""
+
+    show_sub = src.get("show_subtitle", True)
+    return {
+        "layout": layout,
+        "accent": accent,
+        "zoom": _clamp_float(src.get("zoom", 1.0), 1.0, 2.5, 1.0),
+        "offset_x": _clamp_int(src.get("offset_x", 0), -50, 50, 0),
+        "offset_y": _clamp_int(src.get("offset_y", 0), -50, 50, 0),
+        "show_subtitle": bool(show_sub) if show_sub is not None else True,
+    }
+
+
+def library_category_for_type(action_type: str) -> str:
+    """Map a shard action_type to its Library gallery category."""
+    clean = str(action_type or "").strip().lower()
+    if clean == "plex_film":
+        return "film"
+    if clean in {"plex_show", "plex_shuffle"}:
+        return "tv"
+    if clean in {"audiobook", "podcast"}:
+        return "audiobook"
+    if clean == "cmd":
+        return "controls"
+    if clean == "scene":
+        return "scene"
+    return "music"
+
+
+def normalize_shard_item(
+    raw: dict[str, Any], *, now_iso: str | None = None
+) -> dict[str, Any]:
+    """Validate and normalize a RuneShard Library item dictionary."""
+    if not isinstance(raw, dict):
+        raise ValueError("Shard item must be a dictionary")
+
+    action_type = str(raw.get("action_type", "")).strip().lower()
+    media = str(raw.get("media", "")).strip()
+    volume = _clamp_int(raw.get("volume", 0), 0, 100, 0)
+    sleep_minutes = _clamp_int(raw.get("sleep_minutes", 0), 0, 120, 0)
+    speaker_override = str(raw.get("speaker_override") or "").strip()
+
+    # Validate payload type, non-empty media, and 220-byte NDEF limit
+    encode_shard_payload(
+        action_type,
+        media,
+        volume=volume,
+        sleep_minutes=sleep_minutes,
+        speaker=speaker_override or None,
+    )
+
+    raw_id = str(raw.get("id") or "").strip()
+    shard_id = raw_id if raw_id else uuid.uuid4().hex[:12]
+
+    title = str(raw.get("title") or "").strip() or media
+    subtitle = str(raw.get("subtitle") or "").strip()
+    uid = normalize_uid(raw.get("uid"))
+
+    artwork_url = str(raw.get("artwork_url") or "").strip()
+    if len(artwork_url) > MAX_ARTWORK_DATA_URL_CHARS:
+        raise ValueError("Artwork image is too large; please use a smaller image")
+
+    stamp = now_iso or _utc_now_iso()
+    created_at = str(raw.get("created_at") or "").strip() or stamp
+    updated_at = str(now_iso or raw.get("updated_at") or stamp).strip() or stamp
+
+    return {
+        "id": shard_id,
+        "title": title,
+        "subtitle": subtitle,
+        "action_type": action_type,
+        "media": media,
+        "volume": volume,
+        "sleep_minutes": sleep_minutes,
+        "speaker_override": speaker_override,
+        "uid": uid,
+        "artwork_url": artwork_url,
+        "card_style": normalize_card_style(raw.get("card_style")),
+        "created_at": created_at,
+        "updated_at": updated_at,
+    }
+
+
+def upsert_shard_item(
+    items: list[dict[str, Any]],
+    payload: dict[str, Any],
+    *,
+    now_iso: str | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Insert or update a shard item, enforcing unique NFC UID assignment."""
+    stamp = now_iso or _utc_now_iso()
+    incoming_id = str(payload.get("id") or "").strip()
+    existing_item = next(
+        (it for it in items if incoming_id and it.get("id") == incoming_id),
+        None,
+    )
+
+    merged_input = dict(payload)
+    if existing_item is not None and not merged_input.get("created_at"):
+        merged_input["created_at"] = existing_item.get("created_at") or stamp
+
+    saved = normalize_shard_item(merged_input, now_iso=stamp)
+    saved_id = saved["id"]
+    saved_uid = saved["uid"]
+
+    new_items: list[dict[str, Any]] = []
+    replaced = False
+    for it in items:
+        item_copy = dict(it)
+        if item_copy.get("id") == saved_id:
+            new_items.append(saved)
+            replaced = True
+            continue
+        if saved_uid and normalize_uid(item_copy.get("uid")) == saved_uid:
+            item_copy["uid"] = ""
+            item_copy["updated_at"] = stamp
+        new_items.append(item_copy)
+
+    if not replaced:
+        new_items.insert(0, saved)
+
+    return new_items, saved
+
+
+def delete_shard_item(
+    items: list[dict[str, Any]], shard_id: str
+) -> tuple[list[dict[str, Any]], bool]:
+    """Remove a shard item by ID. Returns ``(new_items, deleted)``."""
+    target = str(shard_id or "").strip()
+    if not target:
+        return list(items), False
+    filtered = [it for it in items if it.get("id") != target]
+    return filtered, len(filtered) != len(items)
+
+
+def find_shard_by_uid(
+    items: list[dict[str, Any]], raw_uid: str | None
+) -> dict[str, Any] | None:
+    """Find a saved RuneShard matching a physical NFC tag UID (format-agnostic)."""
+    norm = normalize_uid(raw_uid)
+    if not norm:
+        return None
+    for it in items:
+        if normalize_uid(it.get("uid")) == norm:
+            return it
+    return None
+
+
+def filter_shard_items(
+    items: list[dict[str, Any]],
+    *,
+    query: str = "",
+    category: str = "all",
+) -> list[dict[str, Any]]:
+    """Filter library shards by category and case-insensitive substring query."""
+    cat = str(category or "all").strip().lower()
+    if cat not in VALID_LIBRARY_CATEGORIES:
+        cat = "all"
+    needle = str(query or "").strip().lower()
+
+    results: list[dict[str, Any]] = []
+    for it in items:
+        if cat != "all" and library_category_for_type(it.get("action_type", "")) != cat:
+            continue
+        if needle:
+            haystack = " ".join(
+                str(it.get(field) or "")
+                for field in ("title", "subtitle", "media", "uid", "action_type")
+            ).lower()
+            if needle not in haystack:
+                continue
+        results.append(it)
+    return results
+
+
+def shard_item_to_payload(item: dict[str, Any]) -> ShardPayload:
+    """Convert a saved Library item into an executable ``ShardPayload``."""
+    speaker = str(item.get("speaker_override") or "").strip() or None
+    return ShardPayload(
+        type=str(item["action_type"]).strip().lower(),
+        media=str(item["media"]).strip(),
+        volume=_clamp_int(item.get("volume", 0), 0, 100, 0),
+        sleep_minutes=_clamp_int(item.get("sleep_minutes", 0), 0, 120, 0),
+        speaker=speaker,
+        raw=shard_item_to_ndef_string(item),
+    )
+
+
+def shard_item_to_ndef_string(item: dict[str, Any]) -> str:
+    """Encode a saved Library item into its compact NDEF string payload."""
+    speaker = str(item.get("speaker_override") or "").strip() or None
+    return encode_shard_payload(
+        item["action_type"],
+        item["media"],
+        volume=_clamp_int(item.get("volume", 0), 0, 100, 0),
+        sleep_minutes=_clamp_int(item.get("sleep_minutes", 0), 0, 120, 0),
+        speaker=speaker,
+    )

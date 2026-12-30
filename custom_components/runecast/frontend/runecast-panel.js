@@ -67,6 +67,335 @@ const TRANSPORT_ICONS = {
 
 const VIDEO_SHARD_TYPES = new Set(["plex_film", "plex_show", "plex_shuffle"]);
 
+const LIBRARY_CATEGORIES = [
+  { id: "all", label: "All" },
+  { id: "music", label: "Music" },
+  { id: "audiobook", label: "Audiobooks" },
+  { id: "film", label: "Films" },
+  { id: "tv", label: "TV" },
+  { id: "controls", label: "Controls" },
+  { id: "scene", label: "Scenes" },
+];
+
+const CR80_WIDTH = 638;
+const CR80_HEIGHT = 1011;
+const A4_WIDTH = 2480;
+const A4_HEIGHT = 3508;
+
+function libraryCategoryForType(actionType) {
+  const clean = String(actionType || "").trim().toLowerCase();
+  if (clean === "plex_film") return "film";
+  if (clean === "plex_show" || clean === "plex_shuffle") return "tv";
+  if (clean === "audiobook" || clean === "podcast") return "audiobook";
+  if (clean === "cmd") return "controls";
+  if (clean === "scene") return "scene";
+  return "music";
+}
+
+function normalizeUidClient(raw) {
+  const text = String(raw ?? "").trim();
+  if (!text || ["unknown", "unavailable", "none"].includes(text.toLowerCase())) return "";
+  return text.replace(/[\s:_.-]+/g, "").toUpperCase();
+}
+
+function roundedRectPath(ctx, x, y, w, h, r) {
+  const rad = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rad, y);
+  ctx.lineTo(x + w - rad, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+  ctx.lineTo(x + w, y + h - rad);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+  ctx.lineTo(x + rad, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+  ctx.lineTo(x, y + rad);
+  ctx.quadraticCurveTo(x, y, x + rad, y);
+  ctx.closePath();
+}
+
+function drawMonolineCanvasIcon(ctx, iconKey, cx, cy, size, color) {
+  ctx.save();
+  ctx.translate(cx - size / 2, cy - size / 2);
+  ctx.scale(size / 24, size / 24);
+  ctx.strokeStyle = color;
+  ctx.fillStyle = "none";
+  ctx.lineWidth = 2.0;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+
+  if (iconKey === "audiobook") {
+    ctx.beginPath();
+    ctx.moveTo(12, 12); ctx.lineTo(5, 10); ctx.lineTo(5, 18); ctx.lineTo(12, 20);
+    ctx.lineTo(19, 18); ctx.lineTo(19, 10); ctx.closePath(); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(12, 12); ctx.lineTo(12, 20); ctx.stroke();
+    ctx.beginPath(); ctx.arc(12, 11.2, 5.2, Math.PI * 1.18, Math.PI * 1.82); ctx.stroke();
+    ctx.beginPath(); ctx.arc(12, 11.2, 8.2, Math.PI * 1.2, Math.PI * 1.8); ctx.stroke();
+  } else if (iconKey === "film") {
+    roundedRectPath(ctx, 3.5, 6, 17, 13, 2); ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(3.5, 10); ctx.lineTo(20.5, 10);
+    ctx.moveTo(8.5, 6); ctx.lineTo(7, 10);
+    ctx.moveTo(13.5, 6); ctx.lineTo(12, 10);
+    ctx.moveTo(18.5, 6); ctx.lineTo(17, 10);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(10.5, 12.6); ctx.lineTo(14.5, 14.8); ctx.lineTo(10.5, 17); ctx.closePath(); ctx.stroke();
+  } else if (iconKey === "tv") {
+    roundedRectPath(ctx, 3.5, 8, 17, 11.5, 2.5); ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(12, 8); ctx.lineTo(8, 4);
+    ctx.moveTo(12, 8); ctx.lineTo(16, 4);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(10.5, 11.6); ctx.lineTo(14.5, 13.8); ctx.lineTo(10.5, 16); ctx.closePath(); ctx.stroke();
+  } else if (iconKey === "controls") {
+    ctx.beginPath();
+    ctx.moveTo(5.5, 6.5); ctx.lineTo(13, 12); ctx.lineTo(5.5, 17.5); ctx.closePath(); ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(15.5, 7); ctx.lineTo(15.5, 17);
+    ctx.moveTo(19, 7); ctx.lineTo(19, 17);
+    ctx.stroke();
+  } else if (iconKey === "scene") {
+    ctx.beginPath();
+    ctx.moveTo(12, 3); ctx.lineTo(13.9, 9.6); ctx.lineTo(20.5, 12); ctx.lineTo(13.9, 14.4);
+    ctx.lineTo(12, 21); ctx.lineTo(10.1, 14.4); ctx.lineTo(3.5, 12); ctx.lineTo(10.1, 9.6);
+    ctx.closePath(); ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(18.5, 4); ctx.lineTo(18.5, 7);
+    ctx.moveTo(17, 5.5); ctx.lineTo(20, 5.5);
+    ctx.stroke();
+  } else {
+    ctx.beginPath();
+    ctx.moveTo(9, 17); ctx.lineTo(9, 6); ctx.lineTo(19, 4); ctx.lineTo(19, 15);
+    ctx.stroke();
+    ctx.beginPath(); ctx.arc(6.5, 17, 2.5, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.arc(16.5, 15, 2.5, 0, Math.PI * 2); ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function wrapCanvasLines(ctx, text, maxWidth, maxLines = 2) {
+  const words = String(text || "").trim().split(/\s+/).filter(Boolean);
+  if (!words.length) return [];
+  const lines = [];
+  let line = "";
+  for (let i = 0; i < words.length; i += 1) {
+    const candidate = line ? `${line} ${words[i]}` : words[i];
+    if (ctx.measureText(candidate).width <= maxWidth) {
+      line = candidate;
+    } else {
+      if (line) lines.push(line);
+      line = words[i];
+      if (lines.length === maxLines - 1) {
+        const rest = [line, ...words.slice(i + 1)].join(" ");
+        let trimmed = rest;
+        while (trimmed.length > 1 && ctx.measureText(trimmed).width > maxWidth) {
+          trimmed = `${trimmed.slice(0, -2)}…`;
+        }
+        lines.push(trimmed);
+        return lines;
+      }
+    }
+  }
+  if (line) lines.push(line);
+  return lines.slice(0, maxLines);
+}
+
+function drawCoverImage(ctx, img, dx, dy, dw, dh, style) {
+  const zoom = Math.max(1.0, Math.min(2.5, Number(style?.zoom || 1.0)));
+  const offX = Math.max(-50, Math.min(50, Number(style?.offset_x || 0))) / 100;
+  const offY = Math.max(-50, Math.min(50, Number(style?.offset_y || 0))) / 100;
+  const imgRatio = img.width / Math.max(1, img.height);
+  const boxRatio = dw / Math.max(1, dh);
+  let drawW = dw;
+  let drawH = dh;
+  if (imgRatio > boxRatio) {
+    drawH = dh * zoom;
+    drawW = drawH * imgRatio;
+  } else {
+    drawW = dw * zoom;
+    drawH = drawW / imgRatio;
+  }
+  const x = dx + (dw - drawW) / 2 + offX * dw;
+  const y = dy + (dh - drawH) / 2 + offY * dh;
+  ctx.drawImage(img, x, y, drawW, drawH);
+}
+
+function drawCr80CardToCanvas(ctx, x, y, w, h, item, imgEl) {
+  const meta = CATEGORY_META[item?.action_type] || { color: "#F59E0B", label: "RuneShard", icon: "music" };
+  const style = item?.card_style || {};
+  const layout = ["obsidian", "poster", "light"].includes(style.layout) ? style.layout : "obsidian";
+  const accent = /^#[0-9A-Fa-f]{6}$/.test(String(style.accent || "")) ? style.accent.toUpperCase() : meta.color;
+  const title = String(item?.title || item?.media || "Untitled RuneShard").trim();
+  const subtitle = String(item?.subtitle || "").trim();
+  const showSub = style.show_subtitle !== false && Boolean(subtitle);
+  const s = w / CR80_WIDTH;
+  const cornerR = 36 * s;
+
+  ctx.save();
+  ctx.translate(x, y);
+  roundedRectPath(ctx, 0, 0, w, h, cornerR);
+  ctx.clip();
+
+  // Base background
+  if (layout === "light") {
+    ctx.fillStyle = "#F8FAFC";
+    ctx.fillRect(0, 0, w, h);
+  } else {
+    const bgGrad = ctx.createLinearGradient(0, 0, w, h);
+    bgGrad.addColorStop(0, "#151A25");
+    bgGrad.addColorStop(1, "#0B0E14");
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, w, h);
+  }
+
+  // Artwork area
+  if (layout === "poster") {
+    if (imgEl) {
+      drawCoverImage(ctx, imgEl, 0, 0, w, h, style);
+    } else {
+      const rGrad = ctx.createRadialGradient(w * 0.5, h * 0.36, 12 * s, w * 0.5, h * 0.42, w * 0.72);
+      rGrad.addColorStop(0, hexToGlow(accent, 0.42));
+      rGrad.addColorStop(1, "#0B0E14");
+      ctx.fillStyle = rGrad;
+      ctx.fillRect(0, 0, w, h);
+      drawMonolineCanvasIcon(ctx, meta.icon, w * 0.5, h * 0.4, 210 * s, accent);
+    }
+    const scrim = ctx.createLinearGradient(0, h * 0.48, 0, h);
+    scrim.addColorStop(0, "rgba(11,14,20,0)");
+    scrim.addColorStop(0.45, "rgba(11,14,20,0.68)");
+    scrim.addColorStop(1, "rgba(11,14,20,0.96)");
+    ctx.fillStyle = scrim;
+    ctx.fillRect(0, h * 0.48, w, h * 0.52);
+  } else {
+    const pad = 42 * s;
+    const artX = pad;
+    const artY = 122 * s;
+    const artW = w - pad * 2;
+    const artH = 602 * s;
+    ctx.save();
+    roundedRectPath(ctx, artX, artY, artW, artH, 22 * s);
+    ctx.clip();
+    if (imgEl) {
+      drawCoverImage(ctx, imgEl, artX, artY, artW, artH, style);
+    } else {
+      const rGrad = ctx.createRadialGradient(
+        artX + artW * 0.5,
+        artY + artH * 0.45,
+        16 * s,
+        artX + artW * 0.5,
+        artY + artH * 0.45,
+        artW * 0.65
+      );
+      rGrad.addColorStop(0, hexToGlow(accent, layout === "light" ? 0.25 : 0.36));
+      rGrad.addColorStop(1, layout === "light" ? "#E2E8F0" : "#0E131D");
+      ctx.fillStyle = rGrad;
+      ctx.fillRect(artX, artY, artW, artH);
+      drawMonolineCanvasIcon(ctx, meta.icon, artX + artW * 0.5, artY + artH * 0.5, 190 * s, accent);
+    }
+    ctx.restore();
+    ctx.strokeStyle = layout === "light" ? "rgba(15,23,42,0.12)" : hexToGlow(accent, 0.38);
+    ctx.lineWidth = 3 * s;
+    roundedRectPath(ctx, artX, artY, artW, artH, 22 * s);
+    ctx.stroke();
+  }
+
+  // Subtle decorative top-right accent glow line
+  ctx.fillStyle = hexToGlow(accent, 0.25);
+  ctx.fillRect(156 * s, 54 * s, w - 198 * s, 3 * s);
+
+  // Category label next to notch (for obsidian & light)
+  if (layout !== "poster") {
+    ctx.fillStyle = accent;
+    ctx.font = `800 ${Math.round(24 * s)}px Inter, Roboto, system-ui, sans-serif`;
+    ctx.textBaseline = "middle";
+    ctx.fillText(meta.label.toUpperCase(), 156 * s, 44 * s);
+  }
+
+  // Title & subtitle block
+  const textX = 46 * s;
+  const maxTextW = w - 92 * s;
+  const textColor = layout === "light" ? "#0F172A" : "#F8FAFC";
+  const subColor = layout === "light" ? "#475569" : "#CBD5E1";
+
+  let titleFontSize = 54 * s;
+  ctx.font = `800 ${titleFontSize}px Inter, Roboto, system-ui, sans-serif`;
+  if (ctx.measureText(title).width > maxTextW * 1.9) {
+    titleFontSize = 44 * s;
+    ctx.font = `800 ${titleFontSize}px Inter, Roboto, system-ui, sans-serif`;
+  }
+  const titleLines = wrapCanvasLines(ctx, title, maxTextW, 2);
+  const lineH = titleFontSize * 1.15;
+  const subSpace = showSub ? 52 * s : 0;
+  const baseTextY = h - 98 * s - subSpace - (titleLines.length - 1) * lineH;
+
+  ctx.fillStyle = textColor;
+  ctx.textBaseline = "top";
+  titleLines.forEach((ln, idx) => {
+    ctx.fillText(ln, textX, baseTextY + idx * lineH);
+  });
+
+  if (showSub) {
+    ctx.fillStyle = subColor;
+    ctx.font = `600 ${Math.round(29 * s)}px Inter, Roboto, system-ui, sans-serif`;
+    const subLines = wrapCanvasLines(ctx, subtitle, maxTextW, 1);
+    if (subLines[0]) {
+      ctx.fillText(subLines[0], textX, baseTextY + titleLines.length * lineH + 10 * s);
+    }
+  }
+
+  // Bottom accent strip & subtle RuneCast hex emblem
+  ctx.fillStyle = hexToGlow(accent, layout === "light" ? 0.55 : 0.7);
+  ctx.fillRect(46 * s, h - 54 * s, 96 * s, 6 * s);
+
+  const hx = w - 64 * s;
+  const hy = h - 52 * s;
+  const hr = 18 * s;
+  ctx.beginPath();
+  for (let i = 0; i < 6; i += 1) {
+    const a = (Math.PI / 3) * i - Math.PI / 2;
+    const px = hx + Math.cos(a) * hr;
+    const py = hy + Math.sin(a) * hr;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.strokeStyle = hexToGlow(accent, 0.8);
+  ctx.lineWidth = 3 * s;
+  ctx.stroke();
+
+  // Signature tight chamfered top-left Minimalist Monoline icon notch
+  const nw = 128 * s;
+  const nh = 96 * s;
+  const cham = 30 * s;
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(nw, 0);
+  ctx.lineTo(nw, nh - cham);
+  ctx.lineTo(nw - cham, nh);
+  ctx.lineTo(0, nh);
+  ctx.closePath();
+  ctx.fillStyle = accent;
+  ctx.fill();
+  drawMonolineCanvasIcon(
+    ctx,
+    meta.icon,
+    nw * 0.46,
+    nh * 0.48,
+    50 * s,
+    layout === "light" ? "#FFFFFF" : "#11151E"
+  );
+
+  // Outer category-accent border
+  const bw = 12 * s;
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = bw;
+  roundedRectPath(ctx, bw / 2, bw / 2, w - bw, h - bw, cornerR - bw / 2);
+  ctx.stroke();
+
+  ctx.restore();
+}
+
 function iconForShard(type, fixedCmd = "") {
   if (type === "cmd" && String(fixedCmd).startsWith("sleep")) {
     return MONOLINE_ICONS.hourglass;
@@ -321,15 +650,31 @@ class RuneCastPanel extends HTMLElement {
     this._renderedOnce = false;
 
     // Navigation & UI state
-    this._view = "overview"; // "overview" | "device" | "hub"
+    this._view = "overview"; // "overview" | "device" | "hub" | "library" | "studio"
     this._selectedDeviceId = null;
     this._deviceTab = "now_playing"; // "now_playing" | "forge" | "settings"
-    this._settingsSubTab = "general"; // "general" | "audio" | "video" | "controls"
+    this._settingsSubTab = "general"; // "general" | "audio" | "video" | "controls" | "lighting"
     this._settingsDraft = null;
     this._settingsDirty = false;
     this._activePlayerSlot = "auto"; // "auto" | "audio" | "video"
     this._confirmRemoveId = null;
     this._lastLiveSig = "";
+
+    // RuneShard Library & CR80 Card Studio state
+    this._library = [];
+    this._libraryLoaded = false;
+    this._libraryLoading = false;
+    this._libraryQuery = "";
+    this._libraryCategory = "all";
+    this._libraryCastTarget = "";
+    this._librarySelectedIds = new Set();
+    this._libraryDeleteConfirmId = null;
+    this._studioDraft = null;
+    this._studioArtworkResults = [];
+    this._studioSearching = false;
+    this._studioImageCache = new Map();
+    this._studioReturnView = "library";
+    this._forgePrefill = null;
   }
 
   set hass(hass) {
@@ -345,6 +690,10 @@ class RuneCastPanel extends HTMLElement {
     const sig = this._computeLiveSignature();
     if (sig === this._lastLiveSig) return;
     this._lastLiveSig = sig;
+
+    if (this._view === "library" || this._view === "studio") {
+      return;
+    }
 
     if (
       this._view === "overview" ||
@@ -937,6 +1286,97 @@ class RuneCastPanel extends HTMLElement {
         .toast { position: fixed; bottom: 24px; right: 24px; background: #131822; color: #f9fafb; border: 1px solid var(--rc-amber); box-shadow: 0 10px 30px rgba(0,0,0,0.45), 0 0 16px rgba(245,158,11,0.2); border-radius: 12px; padding: 12px 18px; font-size: 13px; font-weight: 600; opacity: 0; transform: translateY(10px); transition: opacity 0.2s ease, transform 0.2s ease; pointer-events: none; z-index: 60; }
         .toast.error { border-color: #ef4444; }
         .toast.show { opacity: 1; transform: translateY(0); }
+        .btn.is-active { border-color: rgba(245,158,11,0.65); background: rgba(245,158,11,0.16); color: var(--rc-amber-hi); }
+        .btn-count { font-size: 10px; font-weight: 800; padding: 1px 6px; border-radius: 999px; background: rgba(245,158,11,0.22); color: var(--rc-amber-hi); }
+        /* RuneShard Library Gallery */
+        .lib-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+        .lib-search { flex: 1 1 220px; min-width: 180px; padding: 9px 13px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.12); background: var(--rc-inset); color: var(--rc-text); font-size: 13px; outline: none; }
+        .lib-search:focus { border-color: var(--rc-amber); box-shadow: 0 0 0 2px rgba(245,158,11,0.18); }
+        .lib-cast-select { padding: 8px 11px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.12); background: var(--rc-inset); color: var(--rc-text); font-size: 12px; max-width: 240px; }
+        .lib-pills { display: flex; gap: 7px; flex-wrap: wrap; }
+        .lib-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 16px; }
+        .lib-card {
+          background: linear-gradient(170deg, rgba(22,28,40,0.96), rgba(12,16,25,0.96));
+          border: 1px solid var(--rc-border-subtle);
+          border-radius: 18px;
+          padding: 12px;
+          display: flex;
+          flex-direction: column;
+          gap: 10px;
+          box-shadow: 0 10px 26px rgba(0,0,0,0.32);
+          transition: transform 0.14s ease, border-color 0.14s ease;
+        }
+        .lib-card:hover { transform: translateY(-2px); border-color: rgba(245,158,11,0.45); }
+        .lib-card.is-selected { border-color: var(--rc-amber); box-shadow: 0 0 0 1px var(--rc-amber), 0 10px 26px rgba(245,158,11,0.15); }
+        .lib-face {
+          position: relative;
+          aspect-ratio: 54 / 85.6;
+          border-radius: 13px;
+          overflow: hidden;
+          border: 2.5px solid var(--card-accent, #F59E0B);
+          background: radial-gradient(circle at 50% 35%, var(--card-glow, rgba(245,158,11,0.22)), #0b0e14 75%);
+          cursor: pointer;
+          display: flex;
+          flex-direction: column;
+          justify-content: flex-end;
+        }
+        .lib-face.layout-light { background: #f8fafc; color: #0f172a; }
+        .lib-face img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+        .lib-face-emblem { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--card-accent, #F59E0B); opacity: 0.85; padding-bottom: 18%; }
+        .lib-face-emblem svg { width: 54px; height: 54px; }
+        .lib-face-scrim { position: relative; z-index: 2; padding: 28px 11px 11px; background: linear-gradient(to top, rgba(11,14,20,0.96) 28%, rgba(11,14,20,0.6) 72%, rgba(11,14,20,0)); }
+        .lib-face.layout-light .lib-face-scrim { background: linear-gradient(to top, rgba(248,250,252,0.96) 35%, rgba(248,250,252,0.75) 75%, rgba(248,250,252,0)); }
+        .lib-face-title { font-size: 13px; font-weight: 800; line-height: 1.2; word-break: break-word; }
+        .lib-face-sub { font-size: 10px; opacity: 0.78; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .lib-notch {
+          position: absolute;
+          top: 0;
+          left: 0;
+          z-index: 3;
+          width: 38px;
+          height: 30px;
+          background: var(--card-accent, #F59E0B);
+          color: #11151e;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          clip-path: polygon(0 0, 100% 0, 100% 70%, 74% 100%, 0 100%);
+        }
+        .lib-face.layout-light .lib-notch { color: #ffffff; }
+        .lib-select-check {
+          position: absolute;
+          top: 7px;
+          right: 7px;
+          z-index: 4;
+          width: 20px;
+          height: 20px;
+          accent-color: var(--rc-amber);
+          cursor: pointer;
+        }
+        .lib-meta-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 10px; color: var(--rc-muted); }
+        .lib-uid-pill { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 9px; font-weight: 700; padding: 2px 6px; border-radius: 6px; background: rgba(56,189,248,0.14); border: 1px solid rgba(56,189,248,0.35); color: #7dd3fc; }
+        .lib-actions { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; }
+        .lib-actions .btn { padding: 6px 4px; font-size: 11px; border-radius: 8px; }
+        /* CR80 Card Studio */
+        .studio-grid { display: grid; grid-template-columns: 310px 1fr; gap: 24px; align-items: start; }
+        @media (max-width: 860px) { .studio-grid { grid-template-columns: 1fr; } .studio-preview-col { position: static !important; } }
+        .studio-preview-col { position: sticky; top: 86px; display: flex; flex-direction: column; align-items: center; gap: 12px; }
+        .studio-canvas { width: 280px; height: auto; aspect-ratio: 638 / 1011; border-radius: 16px; box-shadow: 0 22px 48px rgba(0,0,0,0.52), 0 0 26px rgba(245,158,11,0.12); background: #0b0e14; display: block; }
+        .studio-form-col { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+        .studio-section { background: linear-gradient(170deg, rgba(22,28,40,0.96), rgba(14,18,27,0.96)); border: 1px solid var(--rc-border-subtle); border-radius: 16px; padding: 18px; display: flex; flex-direction: column; gap: 12px; }
+        .artwork-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 10px; }
+        .art-pick { background: var(--rc-inset); border: 1.5px solid rgba(255,255,255,0.1); border-radius: 10px; overflow: hidden; padding: 0; cursor: pointer; text-align: left; color: var(--rc-text); transition: border-color 0.14s ease, transform 0.12s ease; }
+        .art-pick:hover { border-color: var(--rc-amber); transform: translateY(-1px); }
+        .art-pick img { width: 100%; height: 112px; object-fit: cover; display: block; background: #0b0e14; }
+        .art-pick-meta { padding: 5px 6px; font-size: 10px; line-height: 1.25; }
+        .art-pick-title { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .art-pick-sub { color: var(--rc-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .uid-row { display: flex; gap: 8px; align-items: stretch; }
+        .uid-row input { flex: 1; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; text-transform: uppercase; }
+        .color-row { display: flex; align-items: center; gap: 10px; }
+        .color-row input[type="color"] { width: 44px; height: 34px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.2); background: var(--rc-inset); cursor: pointer; padding: 2px; }
+        .layout-pills { display: flex; gap: 8px; flex-wrap: wrap; }
+        .field input[type="file"] { font-size: 12px; color: var(--rc-muted); }
       </style>
       <div class="hex-backdrop">
         <div class="hero">
@@ -952,6 +1392,7 @@ class RuneCastPanel extends HTMLElement {
             </div>
             <div class="actions">
               <button class="btn" type="button" id="refreshBtn">↻ Refresh</button>
+              <button class="btn" type="button" id="libraryBtn">✦ Library</button>
               <button class="btn" type="button" id="hubBtn">⚙ Hub Settings</button>
               <a class="btn btn-primary" id="flashBtn" href="https://bjscuba135.github.io/runecast/" target="_blank" rel="noopener noreferrer">+ Flash Rune Device</a>
             </div>
@@ -970,6 +1411,19 @@ class RuneCastPanel extends HTMLElement {
     });
     this.shadowRoot.getElementById("refreshBtn").addEventListener("click", () => {
       this._loadOverview();
+      if (this._view === "library") this._loadLibrary(true);
+    });
+    this.shadowRoot.getElementById("libraryBtn").addEventListener("click", () => {
+      if (this._view === "library" || this._view === "studio") {
+        this._view = "overview";
+        this._confirmRemoveId = null;
+        this._renderBody();
+      } else {
+        this._view = "library";
+        this._confirmRemoveId = null;
+        this._loadLibrary(false);
+        this._renderBody();
+      }
     });
     this.shadowRoot.getElementById("hubBtn").addEventListener("click", () => {
       this._view = this._view === "hub" ? "overview" : "hub";
@@ -982,6 +1436,255 @@ class RuneCastPanel extends HTMLElement {
     this.shadowRoot.querySelector(".menu-btn").style.display = this._narrow
       ? "inline-flex"
       : "none";
+  }
+
+  _newStudioDraft(prefill = {}) {
+    const style = prefill.card_style || {};
+    return {
+      id: prefill.id || "",
+      title: prefill.title || prefill.media || "",
+      subtitle: prefill.subtitle || "",
+      action_type: prefill.action_type || "album",
+      media: prefill.media || "",
+      volume: Number(prefill.volume || 0),
+      sleep_minutes: Number(prefill.sleep_minutes || 0),
+      speaker_override: prefill.speaker_override || "",
+      uid: normalizeUidClient(prefill.uid || ""),
+      artwork_url: prefill.artwork_url || "",
+      card_style: {
+        layout: ["obsidian", "poster", "light"].includes(style.layout) ? style.layout : "obsidian",
+        accent: /^#[0-9A-Fa-f]{6}$/.test(String(style.accent || "")) ? String(style.accent).toUpperCase() : "",
+        zoom: Number(style.zoom || 1.0),
+        offset_x: Number(style.offset_x || 0),
+        offset_y: Number(style.offset_y || 0),
+        show_subtitle: style.show_subtitle !== false,
+      },
+    };
+  }
+
+  async _loadLibrary(force = false) {
+    if (!this._hass) return;
+    if (this._libraryLoaded && !force) return;
+    this._libraryLoading = true;
+    if (this._view === "library") this._renderBody();
+    try {
+      const resp = await this._hass.callWS({ type: "runecast/library_list" });
+      this._library = Array.isArray(resp?.items) ? resp.items : [];
+      this._libraryLoaded = true;
+      if (this._data) this._data.library_count = this._library.length;
+    } catch (err) {
+      this._showToast(`Error loading library: ${err?.message || "Failed"}`, true);
+    } finally {
+      this._libraryLoading = false;
+      if (this._view === "library") this._renderBody();
+    }
+  }
+
+  _downscaleImageDataUrl(dataUrl, maxDim = 640) {
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.crossOrigin = "anonymous";
+      img.onload = () => {
+        try {
+          const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+          const cw = Math.max(1, Math.round((img.width || maxDim) * scale));
+          const ch = Math.max(1, Math.round((img.height || maxDim) * scale));
+          const canvas = document.createElement("canvas");
+          canvas.width = cw;
+          canvas.height = ch;
+          const ctx = canvas.getContext("2d");
+          ctx.drawImage(img, 0, 0, cw, ch);
+          resolve(canvas.toDataURL("image/jpeg", 0.86));
+        } catch {
+          resolve(dataUrl);
+        }
+      };
+      img.onerror = () => resolve(dataUrl);
+      img.src = dataUrl;
+    });
+  }
+
+  _loadImageCached(url) {
+    if (!url) return Promise.resolve(null);
+    const cached = this._studioImageCache.get(url);
+    if (cached) return Promise.resolve(cached);
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.crossOrigin = "anonymous";
+      img.onload = () => {
+        this._studioImageCache.set(url, img);
+        resolve(img);
+      };
+      img.onerror = () => resolve(null);
+      img.src = url;
+    });
+  }
+
+  async _redrawStudioCanvas() {
+    const canvas = this.shadowRoot?.getElementById("studioCanvas");
+    if (!canvas || !this._studioDraft) return;
+    const ctx = canvas.getContext("2d");
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const imgEl = await this._loadImageCached(this._studioDraft.artwork_url);
+    // Guard against stale async completion after view change
+    const stillCanvas = this.shadowRoot?.getElementById("studioCanvas");
+    if (!stillCanvas || !this._studioDraft) return;
+    drawCr80CardToCanvas(
+      stillCanvas.getContext("2d"),
+      0,
+      0,
+      CR80_WIDTH,
+      CR80_HEIGHT,
+      this._studioDraft,
+      imgEl
+    );
+  }
+
+  async _exportSingleCr80Png(item) {
+    const canvas = document.createElement("canvas");
+    canvas.width = CR80_WIDTH;
+    canvas.height = CR80_HEIGHT;
+    const imgEl = await this._loadImageCached(item?.artwork_url);
+    drawCr80CardToCanvas(canvas.getContext("2d"), 0, 0, CR80_WIDTH, CR80_HEIGHT, item, imgEl);
+    const slug = String(item?.title || item?.media || "runeshard")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "") || "runeshard";
+    const link = document.createElement("a");
+    link.download = `runeshard-${slug}-cr80.png`;
+    link.href = canvas.toDataURL("image/png");
+    link.click();
+    this._showToast("Downloaded 300 DPI CR80 card PNG");
+  }
+
+  async _exportA4SheetPng(items) {
+    const batch = (items || []).slice(0, 9);
+    if (!batch.length) {
+      this._showToast("Add or select at least one RuneShard to print", true);
+      return;
+    }
+    const canvas = document.createElement("canvas");
+    canvas.width = A4_WIDTH;
+    canvas.height = A4_HEIGHT;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#FFFFFF";
+    ctx.fillRect(0, 0, A4_WIDTH, A4_HEIGHT);
+
+    const cols = 3;
+    const rows = 3;
+    const gapX = 96;
+    const gapY = 96;
+    const gridW = cols * CR80_WIDTH + (cols - 1) * gapX;
+    const gridH = rows * CR80_HEIGHT + (rows - 1) * gapY;
+    const startX = Math.round((A4_WIDTH - gridW) / 2);
+    const startY = Math.round((A4_HEIGHT - gridH) / 2);
+
+    ctx.fillStyle = "#64748B";
+    ctx.font = "600 22px Inter, Roboto, system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText(
+      `RuneCast CR80 Print Sheet (${batch.length}/9) — Print at 100% Scale (A4 · 300 DPI · 54 × 85.6 mm)`,
+      A4_WIDTH / 2,
+      Math.max(46, Math.round(startY / 2))
+    );
+    ctx.textAlign = "left";
+
+    for (let i = 0; i < batch.length; i += 1) {
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      const cx = startX + col * (CR80_WIDTH + gapX);
+      const cy = startY + row * (CR80_HEIGHT + gapY);
+      const imgEl = await this._loadImageCached(batch[i]?.artwork_url);
+      drawCr80CardToCanvas(ctx, cx, cy, CR80_WIDTH, CR80_HEIGHT, batch[i], imgEl);
+
+      // Subtle corner crop marks
+      ctx.strokeStyle = "#94A3B8";
+      ctx.lineWidth = 2;
+      const m = 24;
+      const o = 10;
+      ctx.beginPath();
+      ctx.moveTo(cx - o - m, cy); ctx.lineTo(cx - o, cy);
+      ctx.moveTo(cx, cy - o - m); ctx.lineTo(cx, cy - o);
+      ctx.moveTo(cx + CR80_WIDTH + o, cy); ctx.lineTo(cx + CR80_WIDTH + o + m, cy);
+      ctx.moveTo(cx + CR80_WIDTH, cy - o - m); ctx.lineTo(cx + CR80_WIDTH, cy - o);
+      ctx.moveTo(cx - o - m, cy + CR80_HEIGHT); ctx.lineTo(cx - o, cy + CR80_HEIGHT);
+      ctx.moveTo(cx, cy + CR80_HEIGHT + o); ctx.lineTo(cx, cy + CR80_HEIGHT + o + m);
+      ctx.moveTo(cx + CR80_WIDTH + o, cy + CR80_HEIGHT); ctx.lineTo(cx + CR80_WIDTH + o + m, cy + CR80_HEIGHT);
+      ctx.moveTo(cx + CR80_WIDTH, cy + CR80_HEIGHT + o); ctx.lineTo(cx + CR80_WIDTH, cy + CR80_HEIGHT + o + m);
+      ctx.stroke();
+    }
+
+    const link = document.createElement("a");
+    link.download = `runecast-a4-sheet-${batch.length}-cards.png`;
+    link.href = canvas.toDataURL("image/png");
+    link.click();
+    this._showToast(`Downloaded A4 9-up sheet (${batch.length} card${batch.length === 1 ? "" : "s"})`);
+  }
+
+  _filteredLibraryItems() {
+    const q = String(this._libraryQuery || "").trim().toLowerCase();
+    const cat = this._libraryCategory || "all";
+    return (this._library || []).filter((it) => {
+      if (cat !== "all" && libraryCategoryForType(it.action_type) !== cat) return false;
+      if (q) {
+        const hay = `${it.title || ""} ${it.subtitle || ""} ${it.media || ""} ${it.uid || ""} ${it.action_type || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }
+
+  _sendItemToForge(item) {
+    const forges = this._data?.groups?.runeforges || [];
+    const targetForge = forges[0] || this._allDevices().find((d) => d.has_writer);
+    if (!targetForge) {
+      this._showToast("No RuneForge writer device found", true);
+      return;
+    }
+    this._forgePrefill = {
+      action_type: item.action_type || "album",
+      media: item.media || "",
+      volume: Number(item.volume || 0),
+      sleep_minutes: Number(item.sleep_minutes || 0),
+      speaker_override: item.speaker_override || "",
+    };
+    this._selectedDeviceId = targetForge.device_id;
+    this._view = "device";
+    this._deviceTab = "forge";
+    this._initDraftForDevice(targetForge);
+    this._renderBody();
+  }
+
+  _openStudio(prefill = {}, returnView = "library") {
+    this._studioDraft = this._newStudioDraft(prefill);
+    this._studioArtworkResults = [];
+    this._studioSearching = false;
+    this._studioReturnView = returnView;
+    this._view = "studio";
+    this._renderBody();
+  }
+
+  _captureLatestTagUid() {
+    const candidates = [];
+    for (const dev of this._allDevices()) {
+      if (!dev.card_uid_entity) continue;
+      const st = this._stateObj(dev.card_uid_entity);
+      const norm = normalizeUidClient(st?.state);
+      if (!norm) continue;
+      const present = this._stateObj(dev.card_present_entity)?.state === "on";
+      const ts = Date.parse(st.last_changed || st.last_updated || "") || 0;
+      candidates.push({ uid: norm, name: dev.name, present, ts });
+    }
+    if (!candidates.length) {
+      this._showToast("No scanned NFC tag UID found on any reader yet", true);
+      return;
+    }
+    candidates.sort((a, b) => (b.present ? 1 : 0) - (a.present ? 1 : 0) || b.ts - a.ts);
+    const best = candidates[0];
+    this._studioDraft.uid = best.uid;
+    const uidInput = this.shadowRoot?.querySelector('[data-studio-field="uid"]');
+    if (uidInput) uidInput.value = best.uid;
+    this._showToast(`Captured UID ${best.uid} from ${best.name}`);
   }
 
   _buildOptions(items, selected, includeBlankLabel = null) {
@@ -1208,12 +1911,15 @@ class RuneCastPanel extends HTMLElement {
 
     const shardBanner = shard.hasShardData
       ? `
-        <div class="tile-shard-row" style="--shard-color:${shard.color}">
-          <span class="tile-shard-icon">${iconForShard(shard.type)}</span>
-          <span class="tile-shard-text">
-            <span class="tile-shard-label">${shard.cardPresent ? "Inserted" : "Last Shard"} · ${escapeHtml(shard.meta ? shard.meta.label : "Shard")}</span>
-            ${escapeHtml(shard.media || shard.raw)}
-          </span>
+        <div class="tile-shard-row" style="--shard-color:${shard.color};justify-content:space-between">
+          <div style="display:flex;align-items:center;gap:9px;min-width:0;flex:1">
+            <span class="tile-shard-icon">${iconForShard(shard.type)}</span>
+            <span class="tile-shard-text">
+              <span class="tile-shard-label">${shard.cardPresent ? "Inserted" : "Last Shard"} · ${escapeHtml(shard.meta ? shard.meta.label : "Shard")}</span>
+              ${escapeHtml(shard.media || shard.raw)}
+            </span>
+          </div>
+          <button type="button" class="btn btn-sm" id="saveScannedToLibBtn">+ Save to Library</button>
         </div>
       `
       : "";
@@ -1331,7 +2037,14 @@ class RuneCastPanel extends HTMLElement {
               <label>Speaker override (optional)</label>
               <select name="speaker_override">${this._buildOptions(players, "", "Portable (use each room's player)")}</select>
             </div>
-            <button class="btn btn-primary" type="submit">Arm RuneForge to Write Card</button>
+            <label class="check-line" style="font-size:12px;color:var(--rc-muted)">
+              <input type="checkbox" name="save_to_library" checked style="accent-color:var(--rc-amber)" />
+              <span>Save to RuneShard Library automatically</span>
+            </label>
+            <div class="btn-row">
+              <button class="btn btn-primary btn-grow" type="submit">Arm RuneForge to Write Card</button>
+              <button class="btn" type="button" id="forgeDesignCardBtn">🎨 Design Card</button>
+            </div>
           </div>
         </form>
       </div>
@@ -1746,11 +2459,298 @@ class RuneCastPanel extends HTMLElement {
     `;
   }
 
+  _renderLibraryView() {
+    const items = this._filteredLibraryItems();
+    const devices = this._allDevices();
+    if (!this._libraryCastTarget && devices.length) {
+      this._libraryCastTarget = `device:${devices[0].device_id}`;
+    }
+    const players = this._data?.media_players || [];
+    const castOpts = [
+      ...devices.map(
+        (d) =>
+          `<option value="device:${escapeHtml(d.device_id)}"${this._libraryCastTarget === `device:${d.device_id}` ? " selected" : ""}>Room: ${escapeHtml(d.name)}</option>`
+      ),
+      ...players.map(
+        (p) =>
+          `<option value="player:${escapeHtml(p.entity_id)}"${this._libraryCastTarget === `player:${p.entity_id}` ? " selected" : ""}>Player: ${escapeHtml(p.name)}</option>`
+      ),
+    ].join("");
+
+    const selectedCount = this._librarySelectedIds.size;
+    const printLabel = selectedCount > 0 ? `🖨 Print A4 (${selectedCount})` : `🖨 Print A4 (Up to 9)`;
+
+    const cardsHtml = items.length
+      ? `<div class="lib-grid">${items
+          .map((item) => {
+            const meta = CATEGORY_META[item.action_type] || { color: "#F59E0B", label: item.action_type };
+            const style = item.card_style || {};
+            const accent = /^#[0-9A-Fa-f]{6}$/.test(String(style.accent || "")) ? style.accent : meta.color;
+            const layout = style.layout || "obsidian";
+            const isSel = this._librarySelectedIds.has(item.id);
+            const showSub = style.show_subtitle !== false && Boolean(item.subtitle);
+            const confirmingDel = this._libraryDeleteConfirmId === item.id;
+            return `
+              <div class="lib-card${isSel ? " is-selected" : ""}">
+                <div class="lib-face layout-${escapeHtml(layout)}" style="--card-accent:${escapeHtml(accent)};--card-glow:${hexToGlow(accent, 0.28)}" data-edit-shard="${escapeHtml(item.id)}" title="Open in Card Studio">
+                  <span class="lib-notch">${iconForShard(item.action_type)}</span>
+                  <input type="checkbox" class="lib-select-check" data-select-shard="${escapeHtml(item.id)}" ${isSel ? "checked" : ""} title="Select for A4 print sheet" />
+                  ${
+                    item.artwork_url
+                      ? `<img src="${escapeHtml(item.artwork_url)}" alt="" />`
+                      : `<div class="lib-face-emblem">${iconForShard(item.action_type)}</div>`
+                  }
+                  <div class="lib-face-scrim">
+                    <div class="lib-face-title">${escapeHtml(item.title || item.media)}</div>
+                    ${showSub ? `<div class="lib-face-sub">${escapeHtml(item.subtitle)}</div>` : ""}
+                  </div>
+                </div>
+                <div class="lib-meta-row">
+                  <span>${escapeHtml(meta.label)}</span>
+                  ${item.uid ? `<span class="lib-uid-pill" title="Bound read-only NFC UID">${escapeHtml(item.uid)}</span>` : ""}
+                </div>
+                ${
+                  confirmingDel
+                    ? `
+                  <div class="btn-row">
+                    <button type="button" class="btn btn-danger-solid btn-sm btn-grow" data-confirm-del-shard="${escapeHtml(item.id)}">Confirm Delete</button>
+                    <button type="button" class="btn btn-sm" data-cancel-del-shard>Cancel</button>
+                  </div>
+                `
+                    : `
+                  <div class="lib-actions">
+                    <button type="button" class="btn btn-primary" data-cast-shard="${escapeHtml(item.id)}" title="Cast to selected room">▶</button>
+                    <button type="button" class="btn" data-forge-shard="${escapeHtml(item.id)}" title="Reforge on RuneForge">✦</button>
+                    <button type="button" class="btn" data-edit-shard="${escapeHtml(item.id)}" title="Edit in Card Studio">🎨</button>
+                    <button type="button" class="btn btn-danger" data-ask-del-shard="${escapeHtml(item.id)}" title="Delete from Library">🗑</button>
+                  </div>
+                `
+                }
+              </div>
+            `;
+          })
+          .join("")}</div>`
+      : this._libraryLoading
+      ? `<div class="empty-card">Loading RuneShard Library…</div>`
+      : `
+        <div class="empty-card">
+          <span>${this._library.length ? "No shards match your current search or filter." : "Your RuneShard Library is empty. Save cards from RuneForge, scan a tag, or design a printable CR80 card now."}</span>
+          <button class="btn btn-primary" type="button" id="libEmptyNewBtn">+ Create Your First RuneShard</button>
+        </div>
+      `;
+
+    return `
+      <div class="detail-bar">
+        <div class="detail-head">
+          <button type="button" class="btn" id="backOverviewBtn">${TRANSPORT_ICONS.back} All Devices</button>
+          <div>
+            <h2>RuneShard Library</h2>
+            <p>${this._library.length} saved card${this._library.length === 1 ? "" : "s"} · Ready to cast, reforge, UID-bind &amp; print</p>
+          </div>
+        </div>
+        <div class="btn-row">
+          <button class="btn" type="button" id="libPrintBtn">${escapeHtml(printLabel)}</button>
+          <button class="btn btn-primary" type="button" id="libNewBtn">+ New Shard</button>
+        </div>
+      </div>
+      <div class="card" style="gap:14px;padding:18px 20px">
+        <div class="lib-toolbar">
+          <input type="text" class="lib-search" id="libSearchInput" placeholder="Search title, media, subtitle, or NFC UID…" value="${escapeHtml(this._libraryQuery)}" />
+          <select class="lib-cast-select" id="libCastTarget" title="Cast target room or player">${castOpts}</select>
+        </div>
+        <div class="lib-pills">
+          ${LIBRARY_CATEGORIES.map(
+            (c) =>
+              `<button type="button" class="subtab-btn${this._libraryCategory === c.id ? " active" : ""}" data-lib-cat="${escapeHtml(c.id)}">${escapeHtml(c.label)}</button>`
+          ).join("")}
+        </div>
+      </div>
+      ${cardsHtml}
+    `;
+  }
+
+  _renderStudioView() {
+    const d = this._studioDraft || this._newStudioDraft();
+    const st = d.card_style || {};
+    const actions = this._data?.action_labels || [];
+    const players = this._data?.media_players || [];
+    const actionOpts = actions
+      .map((a) => {
+        const isCmd = d.action_type === "cmd" && a.type === "cmd";
+        const sel = isCmd
+          ? String(a.fixed_cmd || "").toLowerCase() === String(d.media || "").toLowerCase()
+          : a.type === d.action_type;
+        return `<option value="${escapeHtml(a.type)}" data-fixed="${escapeHtml(a.fixed_cmd || "")}"${sel ? " selected" : ""}>${escapeHtml(a.label)}</option>`;
+      })
+      .join("");
+    const meta = CATEGORY_META[d.action_type] || { color: "#F59E0B" };
+    const effectiveAccent = st.accent || meta.color;
+
+    const artResultsHtml = this._studioSearching
+      ? `<span class="hint">Searching Plex &amp; Music Assistant for artwork…</span>`
+      : this._studioArtworkResults.length
+      ? `
+        <div class="artwork-grid">
+          ${this._studioArtworkResults
+            .map(
+              (r, idx) => `
+            <button type="button" class="art-pick" data-pick-artwork="${idx}">
+              <img src="${escapeHtml(r.data_url)}" alt="" />
+              <div class="art-pick-meta">
+                <div class="art-pick-title">${escapeHtml(r.title)}</div>
+                <div class="art-pick-sub">${escapeHtml(r.source)}${r.subtitle ? ` · ${escapeHtml(r.subtitle)}` : ""}</div>
+              </div>
+            </button>
+          `
+            )
+            .join("")}
+        </div>
+      `
+      : "";
+
+    return `
+      <div class="detail-bar">
+        <div class="detail-head">
+          <button type="button" class="btn" id="studioBackBtn">${TRANSPORT_ICONS.back} Back</button>
+          <div>
+            <h2>CR80 Card Studio</h2>
+            <p>54 × 85.6 mm · 300 DPI (${CR80_WIDTH} × ${CR80_HEIGHT} px) printable RuneShard designer</p>
+          </div>
+        </div>
+      </div>
+      <div class="studio-grid">
+        <div class="studio-preview-col">
+          <canvas class="studio-canvas" id="studioCanvas" width="${CR80_WIDTH}" height="${CR80_HEIGHT}"></canvas>
+          <div class="btn-row" style="width:100%;justify-content:center">
+            <button type="button" class="btn btn-sm" id="studioDownloadPngBtn">⬇ CR80 PNG</button>
+            <button type="button" class="btn btn-sm" id="studioDownloadA4Btn">🖨 A4 Sheet (9-Up)</button>
+          </div>
+          <span class="hint" style="text-align:center">Print A4 sheets at 100% scale for exact CR80 credit-card sizing.</span>
+        </div>
+        <div class="studio-form-col">
+          <div class="studio-section">
+            <h3 class="settings-heading">1. Shard Details &amp; NFC UID</h3>
+            <div class="form-grid">
+              <div class="field">
+                <label>Display Title</label>
+                <input type="text" data-studio-field="title" value="${escapeHtml(d.title)}" placeholder="e.g. Harry Potter &amp; the Half-Blood Prince" />
+              </div>
+              <div class="field">
+                <label>Subtitle (optional)</label>
+                <input type="text" data-studio-field="subtitle" value="${escapeHtml(d.subtitle)}" placeholder="e.g. 2009 · Warner Bros / Artist" />
+              </div>
+              <div class="field">
+                <label>Action Type</label>
+                <select data-studio-field="action_type">${actionOpts}</select>
+              </div>
+              <div class="field">
+                <label>Media / Title / URI / Scene</label>
+                <input type="text" data-studio-field="media" value="${escapeHtml(d.media)}" placeholder="Exact Plex title, album, or scene entity" />
+              </div>
+              <div class="field">
+                <label>Volume % (0 = default)</label>
+                <input type="number" min="0" max="100" step="5" data-studio-field="volume" value="${escapeHtml(d.volume)}" />
+              </div>
+              <div class="field">
+                <label>Sleep Timer min (0 = off)</label>
+                <input type="number" min="0" max="120" step="5" data-studio-field="sleep_minutes" value="${escapeHtml(d.sleep_minutes)}" />
+              </div>
+              <div class="field">
+                <label>Speaker Override (optional)</label>
+                <select data-studio-field="speaker_override">${this._buildOptions(players, d.speaker_override, "Portable (use each room's player)")}</select>
+              </div>
+              <div class="field">
+                <label>Read-Only NFC Tag UID (optional)</label>
+                <div class="uid-row">
+                  <input type="text" data-studio-field="uid" value="${escapeHtml(d.uid)}" placeholder="e.g. A9E7A2E6" />
+                  <button type="button" class="btn btn-sm" id="captureUidBtn" title="Capture latest UID from any RuneBox or RuneForge">📡 Capture</button>
+                </div>
+              </div>
+            </div>
+            <span class="hint">Bind a physical UID to make locked or read-only NFC cards (hotel keys, pre-printed tags) work seamlessly in RuneCast without writing NDEF text.</span>
+          </div>
+
+          <div class="studio-section">
+            <h3 class="settings-heading">2. Artwork Finder (Plex &amp; Music Assistant)</h3>
+            <div class="btn-row">
+              <input type="text" class="lib-search" id="artworkSearchInput" placeholder="Search posters, albums, or audiobooks…" value="${escapeHtml(d.title || d.media)}" />
+              <button type="button" class="btn btn-primary" id="searchArtworkBtn">🔍 Find Artwork</button>
+            </div>
+            ${artResultsHtml}
+            <div class="form-grid">
+              <div class="field">
+                <label>Or Fetch Image URL</label>
+                <div class="uid-row">
+                  <input type="text" id="artworkUrlInput" placeholder="https://…" />
+                  <button type="button" class="btn btn-sm" id="fetchArtworkUrlBtn">Fetch</button>
+                </div>
+              </div>
+              <div class="field">
+                <label>Or Upload Local Image</label>
+                <input type="file" id="artworkFileInput" accept="image/*" />
+              </div>
+            </div>
+            ${d.artwork_url ? `<div><button type="button" class="btn btn-sm" id="clearArtworkBtn">Clear Artwork</button></div>` : ""}
+          </div>
+
+          <div class="studio-section">
+            <h3 class="settings-heading">3. Card Style &amp; Framing</h3>
+            <div class="layout-pills">
+              <button type="button" class="subtab-btn${st.layout === "obsidian" ? " active" : ""}" data-studio-layout="obsidian">Obsidian Frame</button>
+              <button type="button" class="subtab-btn${st.layout === "poster" ? " active" : ""}" data-studio-layout="poster">Full-Bleed Poster</button>
+              <button type="button" class="subtab-btn${st.layout === "light" ? " active" : ""}" data-studio-layout="light">Minimalist Light</button>
+            </div>
+            <div class="form-grid">
+              <div class="field">
+                <label>Accent Colour</label>
+                <div class="color-row">
+                  <input type="color" id="studioAccentPicker" value="${escapeHtml(effectiveAccent)}" />
+                  <button type="button" class="btn btn-sm" id="studioAccentAutoBtn">${st.accent ? "Reset to Auto" : "Auto (Category)"}</button>
+                </div>
+              </div>
+              <div class="field">
+                <label>Show Subtitle</label>
+                <label class="toggle-row" style="padding:7px 12px">
+                  <span style="font-size:12px">Display subtitle line</span>
+                  <span class="toggle-switch">
+                    <input type="checkbox" id="studioShowSub" ${st.show_subtitle !== false ? "checked" : ""} />
+                    <span class="toggle-track"></span>
+                  </span>
+                </label>
+              </div>
+              <div class="field">
+                <div class="slider-head"><label>Artwork Zoom</label><span class="vol-pill" id="studioZoomVal">${Number(st.zoom || 1).toFixed(2)}×</span></div>
+                <input type="range" min="1" max="2.2" step="0.05" data-studio-style-num="zoom" value="${escapeHtml(st.zoom || 1)}" />
+              </div>
+              <div class="field">
+                <div class="slider-head"><label>Pan X</label><span class="vol-pill" id="studioOffXVal">${Number(st.offset_x || 0)}</span></div>
+                <input type="range" min="-50" max="50" step="1" data-studio-style-num="offset_x" value="${escapeHtml(st.offset_x || 0)}" />
+              </div>
+              <div class="field">
+                <div class="slider-head"><label>Pan Y</label><span class="vol-pill" id="studioOffYVal">${Number(st.offset_y || 0)}</span></div>
+                <input type="range" min="-50" max="50" step="1" data-studio-style-num="offset_y" value="${escapeHtml(st.offset_y || 0)}" />
+              </div>
+            </div>
+          </div>
+
+          <div class="save-bar">
+            <button type="button" class="btn" id="studioCancelBtn">Cancel</button>
+            <div class="btn-row">
+              <button type="button" class="btn" id="studioSaveForgeBtn">✦ Save &amp; Send to RuneForge</button>
+              <button type="button" class="btn btn-primary" id="studioSaveBtn">Save to Library</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   _renderBody() {
     const content = this.shadowRoot?.getElementById("content");
     const pill = this.shadowRoot?.getElementById("versionPill");
     const flashBtn = this.shadowRoot?.getElementById("flashBtn");
     const hubBtn = this.shadowRoot?.getElementById("hubBtn");
+    const libBtn = this.shadowRoot?.getElementById("libraryBtn");
     if (!content) return;
 
     if (this._data) {
@@ -1759,6 +2759,12 @@ class RuneCastPanel extends HTMLElement {
     }
     if (hubBtn) {
       hubBtn.textContent = this._view === "hub" ? "← Devices" : "⚙ Hub Settings";
+      hubBtn.classList.toggle("is-active", this._view === "hub");
+    }
+    if (libBtn) {
+      const cnt = this._libraryLoaded ? this._library.length : Number(this._data?.library_count || 0);
+      libBtn.innerHTML = cnt > 0 ? `✦ Library <span class="btn-count">${cnt}</span>` : `✦ Library`;
+      libBtn.classList.toggle("is-active", this._view === "library" || this._view === "studio");
     }
 
     if (this._loading && !this._data) {
@@ -1776,9 +2782,16 @@ class RuneCastPanel extends HTMLElement {
         ? this._renderDeviceDetail()
         : this._view === "hub"
         ? this._renderHubView()
+        : this._view === "library"
+        ? this._renderLibraryView()
+        : this._view === "studio"
+        ? this._renderStudioView()
         : this._renderOverview();
 
     this._bindEvents();
+    if (this._view === "studio") {
+      this._redrawStudioCanvas();
+    }
   }
 
   _updateWriterPreview(form) {
@@ -2213,12 +3226,59 @@ class RuneCastPanel extends HTMLElement {
     // Forge writer form
     const writerForm = this.shadowRoot.querySelector(".writer-box");
     if (writerForm) {
+      if (this._forgePrefill) {
+        const pf = this._forgePrefill;
+        this._forgePrefill = null;
+        const sel = writerForm.querySelector('[name="action_type"]');
+        if (sel) {
+          if (pf.action_type === "cmd" && pf.media) {
+            const matchIdx = Array.from(sel.options).findIndex(
+              (opt) =>
+                opt.value === "cmd" &&
+                String(opt.dataset.fixed || "").toLowerCase() === String(pf.media).toLowerCase()
+            );
+            sel.selectedIndex = matchIdx >= 0 ? matchIdx : 0;
+          } else {
+            sel.value = pf.action_type || "album";
+          }
+        }
+        const med = writerForm.querySelector('[name="media"]');
+        if (med) med.value = pf.media || "";
+        const vol = writerForm.querySelector('[name="volume"]');
+        if (vol) vol.value = String(Number(pf.volume || 0));
+        const slp = writerForm.querySelector('[name="sleep_minutes"]');
+        if (slp) slp.value = String(Number(pf.sleep_minutes || 0));
+        const spk = writerForm.querySelector('[name="speaker_override"]');
+        if (spk) spk.value = pf.speaker_override || "";
+      }
+
       const refresh = () => this._updateWriterPreview(writerForm);
       writerForm.querySelectorAll("select, input").forEach((el) => {
         el.addEventListener("input", refresh);
         el.addEventListener("change", refresh);
       });
       refresh();
+
+      const designBtn = writerForm.querySelector("#forgeDesignCardBtn");
+      if (designBtn) {
+        designBtn.addEventListener("click", () => {
+          const select = writerForm.querySelector('[name="action_type"]');
+          const fixedCmd = select?.options[select.selectedIndex]?.dataset.fixed || "";
+          const fd = new FormData(writerForm);
+          const media = fixedCmd || String(fd.get("media") || "").trim();
+          this._openStudio(
+            {
+              title: media,
+              action_type: String(fd.get("action_type") || "album"),
+              media,
+              volume: Number(fd.get("volume") || 0),
+              sleep_minutes: Number(fd.get("sleep_minutes") || 0),
+              speaker_override: String(fd.get("speaker_override") || "").trim(),
+            },
+            "device"
+          );
+        });
+      }
 
       writerForm.addEventListener("submit", async (ev) => {
         ev.preventDefault();
@@ -2242,14 +3302,376 @@ class RuneCastPanel extends HTMLElement {
         const spk = String(fd.get("speaker_override") || "").trim();
         if (spk) serviceData.speaker_override = spk;
 
+        const saveToLib = Boolean(writerForm.querySelector('[name="save_to_library"]')?.checked);
         try {
           await this._hass.callService("runecast", "write_shard", serviceData);
-          this._showToast("RuneForge armed — tap a blank RuneShard to write");
+          if (saveToLib) {
+            try {
+              const savedResp = await this._hass.callWS({
+                type: "runecast/library_save",
+                item: {
+                  title: media,
+                  action_type: serviceData.action_type,
+                  media: serviceData.media,
+                  volume: serviceData.volume,
+                  sleep_minutes: serviceData.sleep_minutes,
+                  speaker_override: serviceData.speaker_override || "",
+                },
+              });
+              if (Array.isArray(savedResp?.items)) {
+                this._library = savedResp.items;
+                this._libraryLoaded = true;
+                if (this._data) this._data.library_count = this._library.length;
+                const libBtn = this.shadowRoot?.getElementById("libraryBtn");
+                if (libBtn) {
+                  libBtn.innerHTML = `✦ Library <span class="btn-count">${this._library.length}</span>`;
+                }
+              }
+            } catch {
+              // Non-admin or library save error shouldn't block arming the writer
+            }
+          }
+          this._showToast(
+            saveToLib
+              ? "RuneForge armed & saved to Library — tap a blank RuneShard to write"
+              : "RuneForge armed — tap a blank RuneShard to write"
+          );
         } catch (err) {
           this._showToast(`Error: ${err?.message || "Write failed"}`, true);
         }
       });
     }
+
+    // Now Playing "+ Save to Library" button
+    const saveScannedBtn = this.shadowRoot.getElementById("saveScannedToLibBtn");
+    if (saveScannedBtn) {
+      saveScannedBtn.addEventListener("click", () => {
+        const dev = this._findDevice(this._selectedDeviceId);
+        if (!dev) return;
+        const shard = this._liveShardForDevice(dev);
+        const uidState = dev.card_uid_entity ? this._stateObj(dev.card_uid_entity)?.state : "";
+        this._openStudio(
+          {
+            title: shard.media || shard.raw,
+            action_type: shard.type || "album",
+            media: shard.media || shard.raw,
+            uid: normalizeUidClient(uidState),
+          },
+          "device"
+        );
+      });
+    }
+
+    // Library gallery bindings
+    const libSearch = this.shadowRoot.getElementById("libSearchInput");
+    if (libSearch) {
+      libSearch.addEventListener("input", () => {
+        this._libraryQuery = libSearch.value;
+        this._renderBody();
+        const nextInput = this.shadowRoot.getElementById("libSearchInput");
+        if (nextInput) {
+          nextInput.focus();
+          const len = nextInput.value.length;
+          nextInput.setSelectionRange(len, len);
+        }
+      });
+    }
+    const libCastTarget = this.shadowRoot.getElementById("libCastTarget");
+    if (libCastTarget) {
+      libCastTarget.addEventListener("change", () => {
+        this._libraryCastTarget = libCastTarget.value;
+      });
+    }
+    this.shadowRoot.querySelectorAll("[data-lib-cat]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        this._libraryCategory = btn.dataset.libCat;
+        this._renderBody();
+      });
+    });
+    const openNewShard = () => this._openStudio({}, "library");
+    this.shadowRoot.getElementById("libNewBtn")?.addEventListener("click", openNewShard);
+    this.shadowRoot.getElementById("libEmptyNewBtn")?.addEventListener("click", openNewShard);
+    this.shadowRoot.getElementById("libPrintBtn")?.addEventListener("click", async () => {
+      const visible = this._filteredLibraryItems();
+      const chosen =
+        this._librarySelectedIds.size > 0
+          ? this._library.filter((it) => this._librarySelectedIds.has(it.id))
+          : visible;
+      await this._exportA4SheetPng(chosen);
+    });
+    this.shadowRoot.querySelectorAll("[data-select-shard]").forEach((cb) => {
+      cb.addEventListener("click", (ev) => ev.stopPropagation());
+      cb.addEventListener("change", () => {
+        const id = cb.dataset.selectShard;
+        if (cb.checked) this._librarySelectedIds.add(id);
+        else this._librarySelectedIds.delete(id);
+        this._renderBody();
+      });
+    });
+    this.shadowRoot.querySelectorAll("[data-edit-shard]").forEach((el) => {
+      el.addEventListener("click", (ev) => {
+        if (ev.target.closest("[data-select-shard]")) return;
+        const item = this._library.find((it) => it.id === el.dataset.editShard);
+        if (item) this._openStudio(item, "library");
+      });
+    });
+    this.shadowRoot.querySelectorAll("[data-forge-shard]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const item = this._library.find((it) => it.id === btn.dataset.forgeShard);
+        if (item) this._sendItemToForge(item);
+      });
+    });
+    this.shadowRoot.querySelectorAll("[data-cast-shard]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const item = this._library.find((it) => it.id === btn.dataset.castShard);
+        if (!item) return;
+        const target = this._libraryCastTarget || "";
+        const payload = { type: "runecast/cast_shard", shard_id: item.id };
+        if (target.startsWith("device:")) payload.device_id = target.slice(7);
+        else if (target.startsWith("player:")) payload.target_player = target.slice(7);
+        try {
+          await this._hass.callWS(payload);
+          this._showToast(`Casting "${item.title || item.media}"`);
+        } catch (err) {
+          this._showToast(`Error: ${err?.message || "Cast failed"}`, true);
+        }
+      });
+    });
+    this.shadowRoot.querySelectorAll("[data-ask-del-shard]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        this._libraryDeleteConfirmId = btn.dataset.askDelShard;
+        this._renderBody();
+      });
+    });
+    this.shadowRoot.querySelectorAll("[data-cancel-del-shard]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        this._libraryDeleteConfirmId = null;
+        this._renderBody();
+      });
+    });
+    this.shadowRoot.querySelectorAll("[data-confirm-del-shard]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = btn.dataset.confirmDelShard;
+        try {
+          const resp = await this._hass.callWS({ type: "runecast/library_delete", shard_id: id });
+          this._library = Array.isArray(resp?.items) ? resp.items : [];
+          this._librarySelectedIds.delete(id);
+          this._libraryDeleteConfirmId = null;
+          if (this._data) this._data.library_count = this._library.length;
+          this._showToast("Deleted RuneShard from Library");
+          this._renderBody();
+        } catch (err) {
+          this._showToast(`Error: ${err?.message || "Delete failed"}`, true);
+        }
+      });
+    });
+
+    // Card Studio bindings
+    const studioBack = () => {
+      this._view = this._studioReturnView === "device" && this._selectedDeviceId ? "device" : "library";
+      this._renderBody();
+    };
+    this.shadowRoot.getElementById("studioBackBtn")?.addEventListener("click", studioBack);
+    this.shadowRoot.getElementById("studioCancelBtn")?.addEventListener("click", studioBack);
+
+    this.shadowRoot.querySelectorAll("[data-studio-field]").forEach((el) => {
+      const evt = el.tagName === "SELECT" ? "change" : "input";
+      el.addEventListener(evt, () => {
+        if (!this._studioDraft) return;
+        const field = el.dataset.studioField;
+        if (field === "volume" || field === "sleep_minutes") {
+          this._studioDraft[field] = Number(el.value || 0);
+        } else if (field === "uid") {
+          this._studioDraft[field] = normalizeUidClient(el.value);
+        } else {
+          this._studioDraft[field] = el.value;
+        }
+        this._redrawStudioCanvas();
+      });
+    });
+
+    this.shadowRoot.getElementById("captureUidBtn")?.addEventListener("click", () => {
+      this._captureLatestTagUid();
+    });
+
+    this.shadowRoot.querySelectorAll("[data-studio-layout]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (!this._studioDraft) return;
+        this._studioDraft.card_style.layout = btn.dataset.studioLayout;
+        this._renderBody();
+      });
+    });
+
+    const accentPicker = this.shadowRoot.getElementById("studioAccentPicker");
+    if (accentPicker) {
+      accentPicker.addEventListener("input", () => {
+        if (!this._studioDraft) return;
+        this._studioDraft.card_style.accent = accentPicker.value.toUpperCase();
+        this._redrawStudioCanvas();
+      });
+    }
+    this.shadowRoot.getElementById("studioAccentAutoBtn")?.addEventListener("click", () => {
+      if (!this._studioDraft) return;
+      this._studioDraft.card_style.accent = "";
+      this._renderBody();
+    });
+    const showSubCb = this.shadowRoot.getElementById("studioShowSub");
+    if (showSubCb) {
+      showSubCb.addEventListener("change", () => {
+        if (!this._studioDraft) return;
+        this._studioDraft.card_style.show_subtitle = Boolean(showSubCb.checked);
+        this._redrawStudioCanvas();
+      });
+    }
+    this.shadowRoot.querySelectorAll("[data-studio-style-num]").forEach((el) => {
+      el.addEventListener("input", () => {
+        if (!this._studioDraft) return;
+        const key = el.dataset.studioStyleNum;
+        const val = Number(el.value || 0);
+        this._studioDraft.card_style[key] = val;
+        if (key === "zoom") {
+          const out = this.shadowRoot.getElementById("studioZoomVal");
+          if (out) out.textContent = `${val.toFixed(2)}×`;
+        } else if (key === "offset_x") {
+          const out = this.shadowRoot.getElementById("studioOffXVal");
+          if (out) out.textContent = String(val);
+        } else if (key === "offset_y") {
+          const out = this.shadowRoot.getElementById("studioOffYVal");
+          if (out) out.textContent = String(val);
+        }
+        this._redrawStudioCanvas();
+      });
+    });
+
+    this.shadowRoot.getElementById("searchArtworkBtn")?.addEventListener("click", async () => {
+      const qEl = this.shadowRoot.getElementById("artworkSearchInput");
+      const query = String(qEl?.value || this._studioDraft?.title || this._studioDraft?.media || "").trim();
+      if (!query) {
+        this._showToast("Enter a title to search for artwork", true);
+        return;
+      }
+      this._studioSearching = true;
+      this._renderBody();
+      try {
+        const resp = await this._hass.callWS({
+          type: "runecast/search_artwork",
+          query,
+          action_type: this._studioDraft?.action_type || "",
+        });
+        this._studioArtworkResults = Array.isArray(resp?.results) ? resp.results : [];
+        if (!this._studioArtworkResults.length) {
+          this._showToast("No artwork found in Plex or Music Assistant");
+        }
+      } catch (err) {
+        this._showToast(`Artwork search error: ${err?.message || "Failed"}`, true);
+      } finally {
+        this._studioSearching = false;
+        this._renderBody();
+      }
+    });
+
+    this.shadowRoot.querySelectorAll("[data-pick-artwork]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const pick = this._studioArtworkResults[Number(btn.dataset.pickArtwork)];
+        if (!pick || !this._studioDraft) return;
+        const small = await this._downscaleImageDataUrl(pick.data_url, 640);
+        this._studioDraft.artwork_url = small;
+        if (!this._studioDraft.title && pick.title) this._studioDraft.title = pick.title;
+        if (!this._studioDraft.subtitle && pick.subtitle) this._studioDraft.subtitle = pick.subtitle;
+        if (!this._studioDraft.media && pick.media_title) this._studioDraft.media = pick.media_title;
+        this._showToast(`Applied ${pick.source} artwork`);
+        this._renderBody();
+      });
+    });
+
+    this.shadowRoot.getElementById("fetchArtworkUrlBtn")?.addEventListener("click", async () => {
+      const urlInput = this.shadowRoot.getElementById("artworkUrlInput");
+      const rawUrl = String(urlInput?.value || "").trim();
+      if (!rawUrl || !this._studioDraft) return;
+      try {
+        const resp = await this._hass.callWS({
+          type: "runecast/fetch_artwork_data_url",
+          url: rawUrl,
+        });
+        const small = await this._downscaleImageDataUrl(resp.data_url, 640);
+        this._studioDraft.artwork_url = small;
+        this._showToast("Artwork fetched & optimised");
+        this._renderBody();
+      } catch (err) {
+        this._showToast(`Error: ${err?.message || "Could not fetch URL"}`, true);
+      }
+    });
+
+    const fileInput = this.shadowRoot.getElementById("artworkFileInput");
+    if (fileInput) {
+      fileInput.addEventListener("change", () => {
+        const file = fileInput.files?.[0];
+        if (!file || !this._studioDraft) return;
+        const reader = new FileReader();
+        reader.onload = async () => {
+          const small = await this._downscaleImageDataUrl(String(reader.result || ""), 640);
+          this._studioDraft.artwork_url = small;
+          this._showToast("Uploaded & optimised artwork");
+          this._renderBody();
+        };
+        reader.readAsDataURL(file);
+      });
+    }
+
+    this.shadowRoot.getElementById("clearArtworkBtn")?.addEventListener("click", () => {
+      if (!this._studioDraft) return;
+      this._studioDraft.artwork_url = "";
+      this._renderBody();
+    });
+
+    this.shadowRoot.getElementById("studioDownloadPngBtn")?.addEventListener("click", async () => {
+      if (this._studioDraft) await this._exportSingleCr80Png(this._studioDraft);
+    });
+    this.shadowRoot.getElementById("studioDownloadA4Btn")?.addEventListener("click", async () => {
+      if (this._studioDraft) await this._exportA4SheetPng([this._studioDraft]);
+    });
+
+    const saveStudio = async (andForge = false) => {
+      const d = this._studioDraft;
+      if (!d) return;
+      if (!String(d.media || "").trim()) {
+        this._showToast("Enter a Media / Title / URI / Scene before saving", true);
+        return;
+      }
+      try {
+        const resp = await this._hass.callWS({
+          type: "runecast/library_save",
+          item: {
+            id: d.id || undefined,
+            title: String(d.title || d.media).trim(),
+            subtitle: String(d.subtitle || "").trim(),
+            action_type: d.action_type,
+            media: String(d.media).trim(),
+            volume: Number(d.volume || 0),
+            sleep_minutes: Number(d.sleep_minutes || 0),
+            speaker_override: String(d.speaker_override || "").trim(),
+            uid: normalizeUidClient(d.uid),
+            artwork_url: d.artwork_url || "",
+            card_style: d.card_style,
+          },
+        });
+        this._library = Array.isArray(resp?.items) ? resp.items : this._library;
+        this._libraryLoaded = true;
+        if (this._data) this._data.library_count = this._library.length;
+        const savedItem = resp?.item || d;
+        this._showToast(`Saved "${savedItem.title || savedItem.media}" to Library`);
+        if (andForge) {
+          this._sendItemToForge(savedItem);
+        } else {
+          this._view = "library";
+          this._renderBody();
+        }
+      } catch (err) {
+        this._showToast(`Error: ${err?.message || "Save failed"}`, true);
+      }
+    };
+    this.shadowRoot.getElementById("studioSaveBtn")?.addEventListener("click", () => saveStudio(false));
+    this.shadowRoot.getElementById("studioSaveForgeBtn")?.addEventListener("click", () => saveStudio(true));
   }
 }
 

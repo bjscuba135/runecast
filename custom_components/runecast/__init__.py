@@ -98,6 +98,8 @@ from .const import (
     SIGNAL_READERS_CHANGED,
     SIGNAL_SHARD_SCANNED,
 )
+from .library import normalize_uid, shard_item_to_payload
+from .library_store import async_get_library
 from .ndef import ShardPayload, category_rgb, encode_shard_payload, parse_shard_payload
 from .panel import async_register_panel_and_ws, async_unregister_panel
 from .registry import discover_rune_devices
@@ -671,9 +673,29 @@ class RuneCastRuntime:
         if not parse_shard_payload(raw_payload):
             raw_payload = event.data.get("name") or event.data.get("tag_id")
 
+        raw_uid = event.data.get("tag_id")
+        if not normalize_uid(raw_uid):
+            uid_entity = self._find_sibling_entity(device_id, "_current_card")
+            if uid_entity and (st := self.hass.states.get(uid_entity)):
+                raw_uid = st.state
+
         shard = parse_shard_payload(raw_payload)
+        matched_library_id: str | None = None
+        if shard is None and raw_uid:
+            library = _domain_store(self.hass).get("library")
+            if library is not None and (lib_item := library.find_by_uid(raw_uid)):
+                shard = shard_item_to_payload(lib_item)
+                matched_library_id = str(lib_item["id"])
+                _LOGGER.debug(
+                    "Resolved read-only NFC UID %s via RuneShard Library (%s)",
+                    normalize_uid(raw_uid),
+                    lib_item.get("title"),
+                )
+
         if shard is None:
-            _LOGGER.debug("Ignoring unrecognised tag payload: %r", raw_payload)
+            _LOGGER.debug(
+                "Ignoring unrecognised tag payload: %r (uid=%r)", raw_payload, raw_uid
+            )
             return
 
         debounce = float(self.config.get(CONF_DEBOUNCE_SECONDS, DEFAULT_DEBOUNCE_SECONDS))
@@ -743,6 +765,8 @@ class RuneCastRuntime:
             "target_player": effective_target,
             "volume": effective_vol,
             "sleep_minutes": shard.sleep_minutes,
+            "library_id": matched_library_id,
+            "tag_uid": normalize_uid(raw_uid),
         }
         self.hass.bus.async_fire(EVENT_SHARD_SCANNED, event_payload)
         if device_id:
@@ -1078,6 +1102,26 @@ class RuneCastRuntime:
                 blocking=False,
             )
 
+    async def async_cast_from_library(
+        self,
+        shard: ShardPayload,
+        *,
+        device_id: str | None = None,
+        target_player: str | None = None,
+        volume_override: int | None = None,
+        sleep_override: int | None = None,
+    ) -> None:
+        """Execute a library shard using an optional room device's full route."""
+        route = self._resolve_device_route(device_id) if device_id else None
+        await self.async_execute_shard(
+            shard,
+            player_override=target_player,
+            volume_override=volume_override,
+            sleep_override=sleep_override,
+            route=route,
+            device_id=device_id,
+        )
+
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up a RuneCast hub or individual Reader config entry."""
@@ -1115,6 +1159,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         async_dispatcher_send(hass, SIGNAL_READERS_CHANGED)
         return True
 
+    await async_get_library(hass)
     runtime = RuneCastRuntime(hass, entry)
     await runtime.async_start()
     store["runtimes"][entry.entry_id] = runtime

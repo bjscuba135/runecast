@@ -8,7 +8,7 @@ DOMAIN = "runecast"
 FLASHER_URL = "https://bjscuba135.github.io/runecast/"
 PANEL_URL_PATH = "runecast"
 PANEL_STATIC_URL = "/runecast-static/runecast-panel.js"
-PANEL_VERSION = "0.1.0-beta.18"
+PANEL_VERSION = "0.1.0-beta.19"
 
 # Config / Options keys
 CONF_NAME = "name"
