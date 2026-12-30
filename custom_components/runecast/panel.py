@@ -117,6 +117,18 @@ def _read_last_shard_for_device(
     return None, None
 
 
+def _find_esphome_entry_id(hass: HomeAssistant, device_id: str) -> str | None:
+    """Return the ESPHome ConfigEntry ID owning this device, if any."""
+    dev = dr.async_get(hass).async_get(device_id)
+    if dev is None:
+        return None
+    for ce_id in dev.config_entries:
+        entry = hass.config_entries.async_get_entry(ce_id)
+        if entry is not None and entry.domain == "esphome":
+            return entry.entry_id
+    return None
+
+
 def _list_entities_for_domain(hass: HomeAssistant, domain: str) -> list[dict[str, str]]:
     items: list[dict[str, str]] = []
     for st in hass.states.async_all(domain):
@@ -169,6 +181,7 @@ async def ws_runecast_overview(
         return {
             "device_id": dev.device_id,
             "entry_id": reader_entry.entry_id if reader_entry else None,
+            "esphome_entry_id": _find_esphome_entry_id(hass, dev.device_id),
             "name": dev.name,
             "role": dev.role,
             "role_label": dev.role_label,
@@ -212,6 +225,7 @@ async def ws_runecast_overview(
             {
                 "device_id": dev_id,
                 "entry_id": reader_entry.entry_id if reader_entry else None,
+                "esphome_entry_id": _find_esphome_entry_id(hass, dev_id),
                 "name": str(name),
                 "role": reader_entry.data.get(CONF_READER_ROLE, "custom")
                 if reader_entry
@@ -278,7 +292,10 @@ async def ws_runecast_overview(
                 hass,
                 allowed_players=hub_merged.get(CONF_ALLOWED_PLAYERS),
             ),
+            "all_media_players": _list_entities_for_domain(hass, "media_player"),
             "lights": _list_entities_for_domain(hass, "light"),
+            "remotes": _list_entities_for_domain(hass, "remote"),
+            "buttons": _list_entities_for_domain(hass, "button"),
             "action_labels": [
                 {"label": lbl, "type": stype, "fixed_cmd": fixed}
                 for lbl, (stype, fixed) in ACTION_LABELS.items()
@@ -318,8 +335,11 @@ async def ws_runecast_save_reader(
 
     reader_entries = _reader_entries_by_device(hass)
     if device_id in reader_entries:
+        from . import _prune_hub_reader_override
+
         entry = reader_entries[device_id]
         hass.config_entries.async_update_entry(entry, options=reader_cfg)
+        _prune_hub_reader_override(hass, device_id)
         connection.send_result(msg["id"], {"ok": True, "mode": "reader_entry"})
         return
 
@@ -336,6 +356,170 @@ async def ws_runecast_save_reader(
     connection.send_result(msg["id"], {"ok": True, "mode": "hub_override"})
 
 
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "runecast/save_hub",
+        vol.Required("default_player"): str,
+        vol.Optional("allowed_players", default=[]): [str],
+        vol.Optional("led_light"): vol.Any(str, None),
+        vol.Required("runebound_mode"): bool,
+        vol.Required("debounce_seconds"): vol.All(
+            vol.Coerce(int), vol.Range(min=0, max=30)
+        ),
+        vol.Required("plex_films_library"): str,
+        vol.Required("plex_tv_library"): str,
+        vol.Optional("apple_tv_remote"): vol.Any(str, None),
+        vol.Optional("plex_scan_button"): vol.Any(str, None),
+    }
+)
+@websocket_api.async_response
+async def ws_runecast_save_hub(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Save hub-wide default settings directly from the RuneCast panel."""
+    hub_entry = _find_hub_entry(hass)
+    if hub_entry is None:
+        connection.send_error(msg["id"], "not_found", "No RuneCast hub entry found")
+        return
+
+    updated_options = dict(hub_entry.options)
+    updated_options[CONF_DEFAULT_PLAYER] = msg["default_player"].strip()
+    updated_options[CONF_ALLOWED_PLAYERS] = [
+        str(eid).strip() for eid in (msg.get("allowed_players") or []) if str(eid).strip()
+    ]
+    led_val = msg.get("led_light")
+    updated_options[CONF_LED_LIGHT] = led_val.strip() if isinstance(led_val, str) else ""
+    updated_options[CONF_RUNEBOUND_MODE] = bool(msg["runebound_mode"])
+    updated_options[CONF_DEBOUNCE_SECONDS] = int(msg["debounce_seconds"])
+    updated_options[CONF_PLEX_FILMS_LIBRARY] = (
+        msg["plex_films_library"].strip() or DEFAULT_PLEX_FILMS_LIBRARY
+    )
+    updated_options[CONF_PLEX_TV_LIBRARY] = (
+        msg["plex_tv_library"].strip() or DEFAULT_PLEX_TV_LIBRARY
+    )
+    remote_val = msg.get("apple_tv_remote")
+    updated_options[CONF_APPLE_TV_REMOTE] = (
+        remote_val.strip() if isinstance(remote_val, str) else ""
+    )
+    scan_val = msg.get("plex_scan_button")
+    updated_options[CONF_PLEX_SCAN_BUTTON] = (
+        scan_val.strip() if isinstance(scan_val, str) else ""
+    )
+
+    hass.config_entries.async_update_entry(hub_entry, options=updated_options)
+    connection.send_result(msg["id"], {"ok": True})
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "runecast/reset_reader",
+        vol.Required("device_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_runecast_reset_reader(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Reset a reader's routing to clean room-suggested defaults."""
+    from . import _prune_hub_reader_override, get_all_configured_readers
+
+    device_id: str = msg["device_id"]
+    hub_entry = _find_hub_entry(hass)
+    hub_merged: dict[str, Any] = (
+        {**hub_entry.data, **hub_entry.options} if hub_entry is not None else {}
+    )
+    detected = discover_rune_devices(
+        hass,
+        configured_readers=get_all_configured_readers(hass, hub_entry),
+        hub_default_player=hub_merged.get(CONF_DEFAULT_PLAYER),
+    )
+    match = next((d for d in detected if d.device_id == device_id), None)
+    suggested_player = (
+        (match.suggested_player if match is not None else None)
+        or hub_merged.get(CONF_DEFAULT_PLAYER)
+        or ""
+    )
+    reset_cfg: dict[str, Any] = {
+        CONF_READER_PLAYER: str(suggested_player),
+        CONF_READER_LED: "",
+        CONF_READER_RUNEBOUND: bool(
+            hub_merged.get(CONF_RUNEBOUND_MODE, DEFAULT_RUNEBOUND_MODE)
+        ),
+        CONF_READER_VOLUME: DEFAULT_READER_VOLUME,
+    }
+
+    reader_entries = _reader_entries_by_device(hass)
+    if device_id in reader_entries:
+        hass.config_entries.async_update_entry(
+            reader_entries[device_id], options=reset_cfg
+        )
+        _prune_hub_reader_override(hass, device_id)
+        connection.send_result(msg["id"], {"ok": True, "settings": reset_cfg})
+        return
+
+    if hub_entry is None:
+        connection.send_error(msg["id"], "not_found", "No RuneCast hub entry found")
+        return
+
+    updated_options = dict(hub_entry.options)
+    readers_map = dict(updated_options.get(CONF_READERS) or {})
+    readers_map[device_id] = reset_cfg
+    updated_options[CONF_READERS] = readers_map
+    hass.config_entries.async_update_entry(hub_entry, options=updated_options)
+    connection.send_result(msg["id"], {"ok": True, "settings": reset_cfg})
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "runecast/remove_reader",
+        vol.Required("device_id"): str,
+        vol.Optional("remove_esphome", default=False): bool,
+    }
+)
+@websocket_api.async_response
+async def ws_runecast_remove_reader(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Remove a RuneCast reader entry (and optionally its ESPHome device)."""
+    from . import _prune_hub_reader_override
+
+    device_id: str = msg["device_id"]
+    remove_esphome: bool = bool(msg.get("remove_esphome", False))
+
+    esphome_entry_id = _find_esphome_entry_id(hass, device_id) if remove_esphome else None
+
+    removed_reader = False
+    reader_entries = _reader_entries_by_device(hass)
+    if device_id in reader_entries:
+        await hass.config_entries.async_remove(reader_entries[device_id].entry_id)
+        removed_reader = True
+
+    _prune_hub_reader_override(hass, device_id)
+
+    removed_esphome = False
+    if remove_esphome and esphome_entry_id:
+        await hass.config_entries.async_remove(esphome_entry_id)
+        removed_esphome = True
+
+    connection.send_result(
+        msg["id"],
+        {
+            "ok": True,
+            "removed_reader": removed_reader,
+            "removed_esphome": removed_esphome,
+        },
+    )
+
+
 async def async_register_panel_and_ws(hass: HomeAssistant) -> None:
     """Register static panel assets, WebSocket commands, and sidebar panel once."""
     store = hass.data.setdefault(DOMAIN, {})
@@ -343,6 +527,9 @@ async def async_register_panel_and_ws(hass: HomeAssistant) -> None:
     if not store.get("ws_registered"):
         websocket_api.async_register_command(hass, ws_runecast_overview)
         websocket_api.async_register_command(hass, ws_runecast_save_reader)
+        websocket_api.async_register_command(hass, ws_runecast_save_hub)
+        websocket_api.async_register_command(hass, ws_runecast_reset_reader)
+        websocket_api.async_register_command(hass, ws_runecast_remove_reader)
         store["ws_registered"] = True
 
     if not store.get("static_registered"):

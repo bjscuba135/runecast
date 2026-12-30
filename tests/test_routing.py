@@ -28,6 +28,7 @@ routing_mod = importlib.util.module_from_spec(routing_spec)
 sys.modules["runecast_routing_test_pkg.routing"] = routing_mod
 routing_spec.loader.exec_module(routing_mod)
 
+build_player_option_map = routing_mod.build_player_option_map
 classify_media_player = routing_mod.classify_media_player
 filter_media_players = routing_mod.filter_media_players
 merge_reader_maps = routing_mod.merge_reader_maps
@@ -256,6 +257,25 @@ class TestRuneCastRouting(unittest.TestCase):
         # Fallback to all players if home has zero MA/TV entities
         only_raw = [players[0]]
         self.assertEqual([p["entity_id"] for p in filter_media_players(only_raw)], ["media_player.raw_voice"])
+
+    def test_build_player_option_map_disambiguates_duplicates(self) -> None:
+        players = [
+            {"entity_id": "media_player.room_a", "name": "Room Speaker", "kind": "Music Assistant"},
+            {"entity_id": "media_player.lounge_tv", "name": "Lounge TV", "kind": "TV"},
+            {"entity_id": "media_player.lounge_tv_2", "name": "lounge tv", "kind": "TV"},
+        ]
+        label_to_eid, eid_to_label = build_player_option_map(players)
+        self.assertEqual(
+            list(label_to_eid.keys()),
+            [
+                "Room Speaker",
+                "Lounge TV (lounge_tv)",
+                "lounge tv (lounge_tv_2)",
+            ],
+        )
+        self.assertEqual(label_to_eid["Room Speaker"], "media_player.room_a")
+        self.assertEqual(eid_to_label["media_player.lounge_tv"], "Lounge TV (lounge_tv)")
+        self.assertEqual(eid_to_label["media_player.lounge_tv_2"], "lounge tv (lounge_tv_2)")
 
 
 if __name__ == "__main__":

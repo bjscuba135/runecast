@@ -18,37 +18,9 @@
           "plex_scan_button": "Optional Plex scan-clients button entity"
         }
       },
-      "integration_discovery_confirm": {
-        "title": "Add {device_name} ({device_role})",
-        "description": "RuneCast detected **{device_name}** as a **{device_role}** (Area: **{area_name}**). Room defaults are pre-filled below — confirm to add it as a RuneCast device.",
-        "data": {
-          "target_player": "Target media player",
-          "led_light": "Optional RGB Rune Ring light",
-          "runebound_mode": "Enable Runebound Mode (pause when RuneShard is removed)",
-          "default_volume": "Default volume (%, 0 = leave unchanged)"
-        }
-      }
-    },
-    "abort": {
-      "already_configured": "RuneCast is already set up. Open Configure to route newly discovered readers."
-    }
-  },
-  "options": {
-    "step": {
-      "init": {
-        "title": "RuneCast Options",
-        "description": "Manage hub defaults or configure per-reader room routing overrides.",
-        "menu_options": {
-          "hub_settings": "Main hub settings",
-          "route_runebox": "RuneBoxes",
-          "route_runetap": "RuneTaps",
-          "route_runeforge": "RuneForges",
-          "add_custom_reader": "Other NFC devices",
-          "remove_reader": "Remove reader routing"
-        }
-      },
-      "hub_settings": {
-        "title": "Hub defaults",
+      "reconfigure_hub": {
+        "title": "Reconfigure RuneCast Hub",
+        "description": "Update hub-wide defaults. Manage individual RuneBoxes, RuneTaps, and RuneForges from the RuneCast sidebar panel.",
         "data": {
           "default_player": "Default media player",
           "allowed_players": "Curated speakers for dropdowns (leave empty for Music Assistant + TVs)",
@@ -61,30 +33,9 @@
           "plex_scan_button": "Optional Plex scan-clients button entity"
         }
       },
-      "route_runebox": {
-        "title": "RuneBoxes",
-        "description": "Choose a detected RuneBox to configure its speaker, RGB Rune Ring, Runebound Mode, and default volume.",
-        "data": {
-          "device_id": "RuneBox device"
-        }
-      },
-      "route_runetap": {
-        "title": "RuneTaps",
-        "description": "Choose a detected RuneTap to configure its speaker, RGB Rune Ring, Runebound Mode, and default volume.",
-        "data": {
-          "device_id": "RuneTap device"
-        }
-      },
-      "route_runeforge": {
-        "title": "RuneForges",
-        "description": "Choose a detected RuneForge writer/reader to configure its speaker, RGB Rune Ring, Runebound Mode, and default volume.",
-        "data": {
-          "device_id": "RuneForge device"
-        }
-      },
-      "configure_reader": {
-        "title": "Configure {device_name}",
-        "description": "Detected as **{device_role}** (Area: **{area_name}**). Room defaults are pre-filled where available and take priority over sibling entities and hub defaults.",
+      "reconfigure_reader": {
+        "title": "Reconfigure {device_name} ({device_role})",
+        "description": "Update the speaker, RGB Rune Ring, Runebound Mode, and default volume for this RuneCast device.",
         "data": {
           "target_player": "Target media player",
           "led_light": "Optional RGB Rune Ring light",
@@ -92,22 +43,37 @@
           "default_volume": "Default volume (%, 0 = leave unchanged)"
         }
       },
-      "add_custom_reader": {
-        "title": "Add custom reader device",
-        "description": "Route any Home Assistant device (for example a phone or custom tag reader) to its own speaker, RGB Rune Ring, Runebound Mode, and default volume.",
+      "integration_discovery_confirm": {
+        "title": "Add {device_name} ({device_role})",
+        "description": "RuneCast detected **{device_name}** as a **{device_role}** (Area: **{area_name}**). Room defaults are pre-filled below — confirm to add it as a RuneCast device.",
         "data": {
-          "device_id": "NFC reader device",
           "target_player": "Target media player",
           "led_light": "Optional RGB Rune Ring light",
           "runebound_mode": "Enable Runebound Mode (pause when RuneShard is removed)",
           "default_volume": "Default volume (%, 0 = leave unchanged)"
         }
-      },
-      "remove_reader": {
-        "title": "Remove reader routing",
-        "description": "Remove a saved per-reader override so the reader falls back to its sibling entities or hub defaults.",
+      }
+    },
+    "abort": {
+      "already_configured": "RuneCast is already set up. Open the RuneCast sidebar panel to manage devices.",
+      "reconfigure_successful": "RuneCast configuration updated."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "RuneCast Hub Defaults",
+        "description": "Manage hub-wide defaults. Per-device routing, reset, and removal are consolidated in the RuneCast sidebar panel.",
         "data": {
-          "device_id": "Reader routing to remove"
+          "default_player": "Default media player",
+          "allowed_players": "Curated speakers for dropdowns (leave empty for Music Assistant + TVs)",
+          "led_light": "Optional RGB Rune Ring light",
+          "runebound_mode": "Enable Runebound Mode (pause when RuneShard is removed)",
+          "debounce_seconds": "Duplicate scan debounce (seconds)",
+          "plex_films_library": "Default Plex Films library",
+          "plex_tv_library": "Default Plex TV library",
+          "apple_tv_remote": "Optional Apple TV remote entity",
+          "plex_scan_button": "Optional Plex scan-clients button entity"
         }
       },
       "reader_options": {
@@ -120,10 +86,6 @@
           "default_volume": "Default volume (%, 0 = leave unchanged)"
         }
       }
-    },
-    "abort": {
-      "no_readers": "No per-reader routing overrides are configured.",
-      "no_detected_devices": "No RuneCast devices were automatically detected in Home Assistant."
     }
   },
   "entity": {

@@ -275,3 +275,36 @@ def filter_media_players(
         {"entity_id": item["entity_id"], "name": item["name"], "kind": item["kind"]}
         for item in results
     ]
+
+
+def build_player_option_map(
+    players: list[dict[str, str]],
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Build friendly display labels for HA Select entities.
+
+    Returns ``(label_to_entity_id, entity_id_to_label)`` preserving input order.
+    Colliding friendly names (case-insensitive) are disambiguated with the
+    entity slug in parentheses.
+    """
+    counts: dict[str, int] = {}
+    for p in players:
+        key = str(p.get("name") or p.get("entity_id") or "").strip().lower()
+        counts[key] = counts.get(key, 0) + 1
+
+    label_to_eid: dict[str, str] = {}
+    eid_to_label: dict[str, str] = {}
+    for p in players:
+        eid = str(p.get("entity_id") or "").strip()
+        if not eid:
+            continue
+        raw_name = str(p.get("name") or eid).strip()
+        key = raw_name.lower()
+        if counts.get(key, 0) > 1:
+            slug = eid.removeprefix("media_player.")
+            label = f"{raw_name} ({slug})"
+        else:
+            label = raw_name
+        label_to_eid[label] = eid
+        eid_to_label[eid] = label
+
+    return label_to_eid, eid_to_label

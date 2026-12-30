@@ -144,6 +144,21 @@ def _sync_reader_store(hass: HomeAssistant, entry: ConfigEntry) -> str:
     return device_id
 
 
+def _prune_hub_reader_override(hass: HomeAssistant, device_id: str) -> None:
+    """Remove any stale hub-level route duplicate for a device_id."""
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        if entry.data.get(CONF_ENTRY_TYPE, ENTRY_TYPE_HUB) != ENTRY_TYPE_HUB:
+            continue
+        readers = entry.options.get(CONF_READERS)
+        if not isinstance(readers, dict) or device_id not in readers:
+            continue
+        updated_opts = dict(entry.options)
+        updated_readers = dict(readers)
+        updated_readers.pop(device_id, None)
+        updated_opts[CONF_READERS] = updated_readers
+        hass.config_entries.async_update_entry(entry, options=updated_opts)
+
+
 def async_update_reader_settings(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -163,6 +178,9 @@ def async_update_reader_settings(
     led_val = merged.get(CONF_READER_LED)
     new_opts[CONF_READER_LED] = led_val.strip() if isinstance(led_val, str) else ""
     hass.config_entries.async_update_entry(entry, options=new_opts)
+    device_id = merged.get(CONF_READER_DEVICE)
+    if device_id:
+        _prune_hub_reader_override(hass, str(device_id))
 
 
 class RuneCastRuntime:
@@ -659,6 +677,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     if entry_type == ENTRY_TYPE_READER:
         device_id = _sync_reader_store(hass, entry)
+        _prune_hub_reader_override(hass, device_id)
         ent_reg = er.async_get(hass)
         old_speaker_ent = ent_reg.async_get_entity_id(
             "sensor", DOMAIN, f"{entry.entry_id}_routed_speaker"

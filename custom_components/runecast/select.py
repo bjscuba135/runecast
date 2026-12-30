@@ -18,6 +18,7 @@ from .const import (
     SIGNAL_READERS_CHANGED,
 )
 from .registry import build_reader_device_info, get_filtered_media_players
+from .routing import build_player_option_map
 
 
 async def async_setup_entry(
@@ -46,34 +47,46 @@ class RuneCastTargetSpeakerSelect(SelectEntity):
         self._attr_unique_id = f"{entry.entry_id}_target_speaker"
         self._attr_device_info = build_reader_device_info(hass, entry)
 
-    @property
-    def current_option(self) -> str | None:
+    def _current_entity_id(self) -> str | None:
         merged = {**self._entry.data, **self._entry.options}
         val = merged.get(CONF_READER_PLAYER)
         return str(val) if val else None
 
-    @property
-    def options(self) -> list[str]:
+    def _option_maps(self) -> tuple[dict[str, str], dict[str, str]]:
         from . import get_hub_allowed_players
 
         filtered = get_filtered_media_players(
             self.hass,
             allowed_players=get_hub_allowed_players(self.hass),
-            include_entity_id=self.current_option,
+            include_entity_id=self._current_entity_id(),
         )
-        players = [item["entity_id"] for item in filtered]
-        return players or ["unassigned"]
+        return build_player_option_map(filtered)
+
+    @property
+    def current_option(self) -> str | None:
+        eid = self._current_entity_id()
+        if not eid:
+            return None
+        _label_to_eid, eid_to_label = self._option_maps()
+        return eid_to_label.get(eid, eid)
+
+    @property
+    def options(self) -> list[str]:
+        label_to_eid, _eid_to_label = self._option_maps()
+        return list(label_to_eid.keys()) or ["Unassigned"]
 
     async def async_select_option(self, option: str) -> None:
         """Persist the chosen default target media_player."""
-        if option == "unassigned":
+        if option.lower() == "unassigned":
             return
         from . import async_update_reader_settings
 
+        label_to_eid, _eid_to_label = self._option_maps()
+        target = label_to_eid.get(option, option)
         async_update_reader_settings(
             self.hass,
             self._entry,
-            {CONF_READER_PLAYER: option},
+            {CONF_READER_PLAYER: target},
         )
 
     async def async_added_to_hass(self) -> None:

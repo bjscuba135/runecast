@@ -135,6 +135,8 @@ class RuneCastPanel extends HTMLElement {
     this._error = "";
     this._toastTimer = null;
     this._renderedOnce = false;
+    this._editingHub = false;
+    this._confirmRemoveId = null;
   }
 
   set hass(hass) {
@@ -776,6 +778,124 @@ class RuneCastPanel extends HTMLElement {
           color: var(--rc-muted);
           font-size: 13px;
         }
+        .btn-row {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          flex-wrap: wrap;
+        }
+        .btn-row .btn-save {
+          flex: 1 1 120px;
+          justify-content: center;
+        }
+        .btn-danger {
+          background: rgba(239, 68, 68, 0.14);
+          border-color: rgba(239, 68, 68, 0.42);
+          color: #fca5a5;
+        }
+        .btn-danger:hover {
+          background: rgba(239, 68, 68, 0.24);
+          border-color: #ef4444;
+          color: #fee2e2;
+        }
+        .btn-danger-solid {
+          background: linear-gradient(135deg, #ef4444, #dc2626);
+          border-color: #f87171;
+          color: #fff;
+          font-weight: 700;
+        }
+        .btn-danger-solid:hover {
+          background: linear-gradient(135deg, #f87171, #ef4444);
+          border-color: #fca5a5;
+        }
+        .confirm-panel {
+          margin-top: 10px;
+          padding: 13px 14px;
+          border-radius: 12px;
+          background: rgba(239, 68, 68, 0.08);
+          border: 1px solid rgba(239, 68, 68, 0.38);
+          display: flex;
+          flex-direction: column;
+          gap: 10px;
+          font-size: 12px;
+          color: #fecaca;
+        }
+        .confirm-panel p {
+          margin: 0;
+          line-height: 1.45;
+        }
+        .check-line {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          font-size: 12px;
+          color: var(--rc-text);
+          cursor: pointer;
+        }
+        .check-line input[type="checkbox"] {
+          accent-color: #ef4444;
+          width: 15px;
+          height: 15px;
+          flex-shrink: 0;
+        }
+        .hub-form-grid {
+          display: grid;
+          grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+          gap: 14px;
+        }
+        .filter-mode-row {
+          display: flex;
+          gap: 14px;
+          flex-wrap: wrap;
+          padding: 8px 12px;
+          border-radius: 10px;
+          background: var(--rc-inset);
+          border: 1px solid rgba(255, 255, 255, 0.06);
+          font-size: 13px;
+        }
+        .filter-mode-row label {
+          display: inline-flex;
+          align-items: center;
+          gap: 7px;
+          cursor: pointer;
+          text-transform: none;
+          letter-spacing: 0;
+          font-weight: 500;
+          color: var(--rc-text);
+        }
+        .speaker-checklist {
+          max-height: 210px;
+          overflow-y: auto;
+          padding: 8px 10px;
+          border-radius: 10px;
+          background: var(--rc-inset);
+          border: 1px solid rgba(255, 255, 255, 0.1);
+          display: grid;
+          grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+          gap: 6px 12px;
+        }
+        .speaker-checklist label {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          font-size: 12px;
+          color: var(--rc-text);
+          cursor: pointer;
+          text-transform: none;
+          letter-spacing: 0;
+          font-weight: 500;
+          padding: 3px 0;
+        }
+        .speaker-checklist label span.muted-id {
+          color: var(--rc-muted);
+          font-size: 11px;
+        }
+        .speaker-checklist input[type="checkbox"] {
+          accent-color: var(--rc-amber);
+          width: 14px;
+          height: 14px;
+          flex-shrink: 0;
+        }
         .toast {
           position: fixed;
           bottom: 24px;
@@ -847,7 +967,7 @@ class RuneCastPanel extends HTMLElement {
       const sel = item.entity_id === selected ? " selected" : "";
       if (sel) found = true;
       const tag = item.kind ? ` · ${item.kind}` : "";
-      html += `<option value="${escapeHtml(item.entity_id)}"${sel}>${escapeHtml(item.name)}${escapeHtml(tag)} (${escapeHtml(item.entity_id)})</option>`;
+      html += `<option value="${escapeHtml(item.entity_id)}"${sel}>${escapeHtml(item.name)}${escapeHtml(tag)} — ${escapeHtml(item.entity_id)}</option>`;
     }
     if (selected && !found) {
       html += `<option value="${escapeHtml(selected)}" selected>${escapeHtml(selected)} (current)</option>`;
@@ -977,10 +1097,30 @@ class RuneCastPanel extends HTMLElement {
               <span class="toggle-track"></span>
             </span>
           </label>
-          <div style="margin-top:12px">
-            <button class="btn" type="submit" style="width:100%;justify-content:center">Save routing</button>
+          <div class="btn-row" style="margin-top:12px">
+            <button class="btn btn-primary btn-save" type="submit">Save</button>
+            <button class="btn" type="button" data-reset-id="${escapeHtml(dev.device_id)}" data-device-name="${escapeHtml(dev.name)}">Reset Defaults</button>
+            <button class="btn btn-danger" type="button" data-open-remove="${escapeHtml(dev.device_id)}">Remove</button>
           </div>
         </form>
+        ${
+          this._confirmRemoveId === dev.device_id
+            ? `
+          <div class="confirm-panel" data-remove-panel="${escapeHtml(dev.device_id)}">
+            <p>Remove <strong>${escapeHtml(dev.name)}</strong> from RuneCast? Its routing settings and RuneCast entities will be cleared.</p>
+            ${
+              dev.esphome_entry_id
+                ? `<label class="check-line"><input type="checkbox" data-remove-esphome /><span>Also remove underlying ESPHome device from Home Assistant</span></label>`
+                : ""
+            }
+            <div class="btn-row">
+              <button class="btn btn-danger-solid" type="button" data-confirm-remove="${escapeHtml(dev.device_id)}" data-device-name="${escapeHtml(dev.name)}">Confirm Remove</button>
+              <button class="btn" type="button" data-cancel-remove>Cancel</button>
+            </div>
+          </div>
+        `
+            : ""
+        }
         ${writerHtml}
       </div>
     `;
@@ -1058,6 +1198,98 @@ class RuneCastPanel extends HTMLElement {
       </div>
     `;
 
+    const allPlayers = this._data.all_media_players || this._data.media_players || [];
+    const filteredPlayers = this._data.media_players || allPlayers;
+    const lights = this._data.lights || [];
+    const remotes = this._data.remotes || [];
+    const buttons = this._data.buttons || [];
+    const allowedSet = new Set(hub.allowed_players || []);
+    const isCustomFilter = allowedSet.size > 0;
+
+    const findPlayerLabel = (eid) => {
+      if (!eid) return "Not set";
+      const match = allPlayers.find((p) => p.entity_id === eid);
+      return match ? `${match.name} — ${eid}` : eid;
+    };
+
+    const mainSettingsBody = this._editingHub
+      ? `
+        <form class="hub-form" id="hubSettingsForm">
+          <div class="hub-form-grid">
+            <div class="field">
+              <label>Default Speaker</label>
+              <select name="default_player" required>${this._buildOptions(filteredPlayers, hub.default_player, "Select a media player…")}</select>
+            </div>
+            <div class="field">
+              <label>Default RGB Rune Ring</label>
+              <select name="led_light">${this._buildOptions(lights, hub.led_light, "None")}</select>
+            </div>
+            <div class="field">
+              <label>Scan Debounce (seconds)</label>
+              <input type="number" name="debounce_seconds" min="0" max="30" step="1" value="${escapeHtml(hub.debounce_seconds)}" />
+            </div>
+            <div class="field">
+              <label>Plex Films Library</label>
+              <input type="text" name="plex_films_library" value="${escapeHtml(hub.plex_films_library)}" />
+            </div>
+            <div class="field">
+              <label>Plex TV Library</label>
+              <input type="text" name="plex_tv_library" value="${escapeHtml(hub.plex_tv_library)}" />
+            </div>
+            <div class="field">
+              <label>Apple TV Remote</label>
+              <select name="apple_tv_remote">${this._buildOptions(remotes, hub.apple_tv_remote, "None")}</select>
+            </div>
+            <div class="field">
+              <label>Plex Scan Clients Button</label>
+              <select name="plex_scan_button">${this._buildOptions(buttons, hub.plex_scan_button, "None")}</select>
+            </div>
+          </div>
+          <label class="toggle-row" style="margin-top:14px">
+            <span>Default Runebound Mode <span style="color:var(--rc-muted);font-size:11px">(pause when RuneShard is lifted)</span></span>
+            <span class="toggle-switch">
+              <input type="checkbox" name="runebound_mode" ${hub.runebound_mode ? "checked" : ""} />
+              <span class="toggle-track"></span>
+            </span>
+          </label>
+          <div class="field" style="margin-top:14px">
+            <label>Speaker Dropdown Filter</label>
+            <div class="filter-mode-row">
+              <label><input type="radio" name="filter_mode" value="auto" ${!isCustomFilter ? "checked" : ""} /> Auto (Music Assistant + TVs)</label>
+              <label><input type="radio" name="filter_mode" value="custom" ${isCustomFilter ? "checked" : ""} /> Custom speaker list</label>
+            </div>
+            <div class="speaker-checklist" id="allowedPlayersList" style="display:${isCustomFilter ? "grid" : "none"};margin-top:8px">
+              ${allPlayers
+                .map(
+                  (p) => `
+                <label>
+                  <input type="checkbox" name="allowed_player" value="${escapeHtml(p.entity_id)}" ${allowedSet.has(p.entity_id) ? "checked" : ""} />
+                  <span>${escapeHtml(p.name)} <span class="muted-id">(${escapeHtml(p.entity_id)})</span></span>
+                </label>`
+                )
+                .join("")}
+            </div>
+          </div>
+          <div class="btn-row" style="margin-top:16px">
+            <button class="btn btn-primary" type="submit">Save Hub Settings</button>
+            <button class="btn" type="button" id="cancelHubEditBtn">Cancel</button>
+          </div>
+        </form>
+      `
+      : `
+        <div class="kv-grid">
+          <div class="kv"><div class="kv-label">Hub Name</div><div class="kv-val">${escapeHtml(hub.title)}</div></div>
+          <div class="kv"><div class="kv-label">Default Player</div><div class="kv-val">${escapeHtml(findPlayerLabel(hub.default_player))}</div></div>
+          <div class="kv"><div class="kv-label">Default Rune Ring</div><div class="kv-val">${escapeHtml(hub.led_light || "None")}</div></div>
+          <div class="kv"><div class="kv-label">Runebound Mode</div><div class="kv-val">${hub.runebound_mode ? "Enabled" : "Disabled"}</div></div>
+          <div class="kv"><div class="kv-label">Scan Debounce</div><div class="kv-val">${escapeHtml(hub.debounce_seconds)}s</div></div>
+          <div class="kv"><div class="kv-label">Plex Films Library</div><div class="kv-val">${escapeHtml(hub.plex_films_library)}</div></div>
+          <div class="kv"><div class="kv-label">Plex TV Library</div><div class="kv-val">${escapeHtml(hub.plex_tv_library)}</div></div>
+          <div class="kv"><div class="kv-label">Apple TV Remote</div><div class="kv-val">${escapeHtml(hub.apple_tv_remote || "None")}</div></div>
+          <div class="kv"><div class="kv-label">Speaker Filter</div><div class="kv-val">${isCustomFilter ? `Custom (${escapeHtml(hub.allowed_players.length)} selected)` : "Auto (Music Assistant + TVs)"}</div></div>
+        </div>
+      `;
+
     const mainSettingsHtml = `
       <section style="--accent:#F59E0B">
         <div class="section-header">
@@ -1065,20 +1297,10 @@ class RuneCastPanel extends HTMLElement {
             <span class="section-icon">${ROLE_ICONS.hub}</span>
             <span>Main Settings</span>
           </h2>
-          <a class="btn" href="/config/integrations/integration/runecast">Edit Hub Defaults</a>
+          <button class="btn" type="button" id="toggleHubEditBtn">${this._editingHub ? "Close Editor" : "Edit Hub Settings"}</button>
         </div>
         <div class="card">
-          <div class="kv-grid">
-            <div class="kv"><div class="kv-label">Hub Name</div><div class="kv-val">${escapeHtml(hub.title)}</div></div>
-            <div class="kv"><div class="kv-label">Default Player</div><div class="kv-val">${escapeHtml(hub.default_player || "Not set")}</div></div>
-            <div class="kv"><div class="kv-label">Default Rune Ring</div><div class="kv-val">${escapeHtml(hub.led_light || "None")}</div></div>
-            <div class="kv"><div class="kv-label">Runebound Mode</div><div class="kv-val">${hub.runebound_mode ? "Enabled" : "Disabled"}</div></div>
-            <div class="kv"><div class="kv-label">Scan Debounce</div><div class="kv-val">${escapeHtml(hub.debounce_seconds)}s</div></div>
-            <div class="kv"><div class="kv-label">Plex Films Library</div><div class="kv-val">${escapeHtml(hub.plex_films_library)}</div></div>
-            <div class="kv"><div class="kv-label">Plex TV Library</div><div class="kv-val">${escapeHtml(hub.plex_tv_library)}</div></div>
-            <div class="kv"><div class="kv-label">Apple TV Remote</div><div class="kv-val">${escapeHtml(hub.apple_tv_remote || "None")}</div></div>
-            <div class="kv"><div class="kv-label">Speaker Filter</div><div class="kv-val">${hub.allowed_players?.length ? `Custom (${escapeHtml(hub.allowed_players.length)} selected)` : "Auto (Music Assistant + TVs)"}</div></div>
-          </div>
+          ${mainSettingsBody}
         </div>
       </section>
     `;
@@ -1194,6 +1416,124 @@ class RuneCastPanel extends HTMLElement {
   }
 
   _bindForms() {
+    const toggleHubBtn = this.shadowRoot.getElementById("toggleHubEditBtn");
+    if (toggleHubBtn) {
+      toggleHubBtn.addEventListener("click", () => {
+        this._editingHub = !this._editingHub;
+        this._renderBody();
+      });
+    }
+
+    const cancelHubBtn = this.shadowRoot.getElementById("cancelHubEditBtn");
+    if (cancelHubBtn) {
+      cancelHubBtn.addEventListener("click", () => {
+        this._editingHub = false;
+        this._renderBody();
+      });
+    }
+
+    const hubForm = this.shadowRoot.getElementById("hubSettingsForm");
+    if (hubForm) {
+      const checklist = hubForm.querySelector("#allowedPlayersList");
+      hubForm.querySelectorAll('input[name="filter_mode"]').forEach((radio) => {
+        radio.addEventListener("change", () => {
+          if (checklist) {
+            checklist.style.display =
+              hubForm.querySelector('input[name="filter_mode"]:checked')?.value === "custom"
+                ? "grid"
+                : "none";
+          }
+        });
+      });
+
+      hubForm.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const fd = new FormData(hubForm);
+        const filterMode = String(fd.get("filter_mode") || "auto");
+        const allowedPlayers =
+          filterMode === "custom"
+            ? Array.from(hubForm.querySelectorAll('input[name="allowed_player"]:checked')).map(
+                (el) => el.value
+              )
+            : [];
+        const payload = {
+          type: "runecast/save_hub",
+          default_player: String(fd.get("default_player") || ""),
+          allowed_players: allowedPlayers,
+          led_light: String(fd.get("led_light") || "") || null,
+          runebound_mode: Boolean(hubForm.querySelector('[name="runebound_mode"]')?.checked),
+          debounce_seconds: Number(fd.get("debounce_seconds") || 0),
+          plex_films_library: String(fd.get("plex_films_library") || ""),
+          plex_tv_library: String(fd.get("plex_tv_library") || ""),
+          apple_tv_remote: String(fd.get("apple_tv_remote") || "") || null,
+          plex_scan_button: String(fd.get("plex_scan_button") || "") || null,
+        };
+        try {
+          await this._hass.callWS(payload);
+          this._editingHub = false;
+          this._showToast("Hub settings saved");
+          await this._loadOverview();
+        } catch (err) {
+          this._showToast(`Error: ${err?.message || "Save failed"}`, true);
+        }
+      });
+    }
+
+    this.shadowRoot.querySelectorAll("[data-reset-id]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const deviceId = btn.dataset.resetId;
+        const devName = btn.dataset.deviceName || "device";
+        try {
+          await this._hass.callWS({ type: "runecast/reset_reader", device_id: deviceId });
+          this._confirmRemoveId = null;
+          this._showToast(`Reset ${devName} to room defaults`);
+          await this._loadOverview();
+        } catch (err) {
+          this._showToast(`Error: ${err?.message || "Reset failed"}`, true);
+        }
+      });
+    });
+
+    this.shadowRoot.querySelectorAll("[data-open-remove]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const deviceId = btn.dataset.openRemove;
+        this._confirmRemoveId = this._confirmRemoveId === deviceId ? null : deviceId;
+        this._renderBody();
+      });
+    });
+
+    this.shadowRoot.querySelectorAll("[data-cancel-remove]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        this._confirmRemoveId = null;
+        this._renderBody();
+      });
+    });
+
+    this.shadowRoot.querySelectorAll("[data-confirm-remove]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const deviceId = btn.dataset.confirmRemove;
+        const devName = btn.dataset.deviceName || "device";
+        const panel = this.shadowRoot.querySelector(`[data-remove-panel="${CSS.escape(deviceId)}"]`);
+        const removeEsp = Boolean(panel?.querySelector("[data-remove-esphome]")?.checked);
+        try {
+          await this._hass.callWS({
+            type: "runecast/remove_reader",
+            device_id: deviceId,
+            remove_esphome: removeEsp,
+          });
+          this._confirmRemoveId = null;
+          this._showToast(
+            removeEsp
+              ? `Removed ${devName} from RuneCast & ESPHome`
+              : `Removed ${devName} from RuneCast`
+          );
+          await this._loadOverview();
+        } catch (err) {
+          this._showToast(`Error: ${err?.message || "Remove failed"}`, true);
+        }
+      });
+    });
+
     this.shadowRoot.querySelectorAll(".routing-form").forEach((form) => {
       const slider = form.querySelector('input[name="default_volume"]');
       const readout = form.querySelector("[data-vol-readout]");
