@@ -72,6 +72,9 @@ binary_sensor:
         - text_sensor.template.publish:
             id: nfc_card_ndef
             state: ""
+        - text_sensor.template.publish:
+            id: nfc_card_tag_type
+            state: ""
 
 text_sensor:
   - platform: template
@@ -84,6 +87,11 @@ text_sensor:
     id: nfc_card_ndef
     icon: mdi:nfc-variant-outline
 
+  - platform: template
+    name: "Card Tag Type"
+    id: nfc_card_tag_type
+    icon: mdi:chip
+
 pn532_i2c:
   - id: nfc_pn532
     update_interval: 500ms
@@ -92,6 +100,7 @@ pn532_i2c:
         - lambda: |-
             bool same_card = id(nfc_card_present).state && (x == id(nfc_current_card).state);
             std::string prev_ndef = id(nfc_card_ndef).state;
+            std::string tag_type = tag.get_tag_type();
             std::string new_ndef = "";
             if (tag.has_ndef_message()) {
               auto message = tag.get_ndef_message();
@@ -107,6 +116,13 @@ pn532_i2c:
             id(nfc_card_present).publish_state(true);
             if (!same_card) {
               id(nfc_current_card).publish_state(x);
+            }
+            if (!tag_type.empty()) {
+              if (tag_type != id(nfc_card_tag_type).state) {
+                id(nfc_card_tag_type).publish_state(tag_type);
+              }
+            } else if (!same_card) {
+              id(nfc_card_tag_type).publish_state("");
             }
             if (!new_ndef.empty()) {
               if (new_ndef != prev_ndef) {

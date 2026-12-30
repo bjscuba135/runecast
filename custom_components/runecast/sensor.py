@@ -169,6 +169,7 @@ class RuneCastReaderLastShardSensor(RestoreEntity, SensorEntity):
                     "sleep_minutes",
                     "library_id",
                     "tag_uid",
+                    "tag_type",
                 )
                 self._attr_extra_state_attributes = {
                     k: last_state.attributes.get(k)
@@ -192,6 +193,7 @@ class RuneCastReaderLastShardSensor(RestoreEntity, SensorEntity):
                 "sleep_minutes": info.get("sleep_minutes"),
                 "library_id": info.get("library_id"),
                 "tag_uid": info.get("tag_uid"),
+                "tag_type": info.get("tag_type"),
             }
             self.async_write_ha_state()
 

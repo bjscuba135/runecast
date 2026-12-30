@@ -23,6 +23,7 @@ for _name in ("const", "ndef", "library"):
 
 lib_mod = sys.modules["runecast_lib_test_pkg.library"]
 MAX_ARTWORK_DATA_URL_CHARS = lib_mod.MAX_ARTWORK_DATA_URL_CHARS
+classify_nfc_tag = lib_mod.classify_nfc_tag
 delete_shard_item = lib_mod.delete_shard_item
 filter_shard_items = lib_mod.filter_shard_items
 find_shard_by_uid = lib_mod.find_shard_by_uid
@@ -204,6 +205,33 @@ class TestRuneShardLibrary(unittest.TestCase):
         remaining2, deleted2 = delete_shard_item(remaining, "missing")
         self.assertFalse(deleted2)
         self.assertEqual(len(remaining2), 2)
+
+    def test_classify_nfc_tag(self) -> None:
+        mc_hw = classify_nfc_tag("A9-26-9B-E6", "Mifare Classic")
+        self.assertEqual(mc_hw["label"], "MIFARE Classic")
+        self.assertEqual(mc_hw["tone"], "warn")
+
+        nxp_hw = classify_nfc_tag("04:11:22:33:44:55:66", "NFC Forum Type 2")
+        self.assertEqual(nxp_hw["label"], "NTAG / Type 2 (NXP)")
+        self.assertEqual(nxp_hw["tone"], "good")
+
+        t2_hw = classify_nfc_tag("08-11-22-33-44-55-66", "NFC Forum Type 2")
+        self.assertEqual(t2_hw["label"], "NFC Forum Type 2")
+        self.assertEqual(t2_hw["tone"], "good")
+
+        exact_hw = classify_nfc_tag("04-AA-BB-CC-DD-EE-FF", "NTAG215")
+        self.assertEqual(exact_hw["label"], "NTAG215")
+        self.assertEqual(exact_hw["tone"], "good")
+
+        # UID-only fallbacks
+        self.assertEqual(classify_nfc_tag("04:AA:BB:CC:DD:EE:FF")["label"], "NTAG21x / Type 2 (7B)")
+        self.assertEqual(classify_nfc_tag("04:AA:BB:CC:DD:EE:FF")["tone"], "good")
+        self.assertEqual(classify_nfc_tag("12:34:56:78:9A:BC:DE")["label"], "NFC Type 2 (7B)")
+        self.assertEqual(classify_nfc_tag("A9-E7-A2-E6")["label"], "MIFARE Classic (4B)")
+        self.assertEqual(classify_nfc_tag("A9-E7-A2-E6")["tone"], "warn")
+        self.assertEqual(classify_nfc_tag("0102030405060708090A")["label"], "ISO-14443A (10B)")
+        self.assertEqual(classify_nfc_tag("unknown")["label"], "")
+        self.assertEqual(classify_nfc_tag("")["label"], "")
 
 
 if __name__ == "__main__":

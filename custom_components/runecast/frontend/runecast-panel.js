@@ -98,6 +98,59 @@ function normalizeUidClient(raw) {
   return text.replace(/[\s:_.-]+/g, "").toUpperCase();
 }
 
+function classifyNfcTagClient(rawUid, hwTagType) {
+  const uid = normalizeUidClient(rawUid);
+  const hwRaw = String(hwTagType ?? "").trim();
+  const hw = ["unknown", "unavailable", "none"].includes(hwRaw.toLowerCase()) ? "" : hwRaw;
+
+  if (hw) {
+    const low = hw.toLowerCase();
+    if (low.includes("mifare classic")) {
+      return {
+        label: "MIFARE Classic",
+        tone: "warn",
+        hint: "4-byte MIFARE Classic — may need Format Card (NDEF); NTAG215 recommended",
+      };
+    }
+    if (low.includes("type 2") || low.includes("ntag") || low.includes("ultralight")) {
+      const label = low.includes("ntag")
+        ? hw
+        : uid.length === 14 && uid.startsWith("04")
+        ? "NTAG / Type 2 (NXP)"
+        : "NFC Forum Type 2";
+      return {
+        label,
+        tone: "good",
+        hint: "Fast, reliable NDEF read/write",
+      };
+    }
+    return { label: hw, tone: "neutral", hint: "" };
+  }
+
+  if (!uid) return { label: "", tone: "neutral", hint: "" };
+  if (uid.length === 14 && uid.startsWith("04")) {
+    return {
+      label: "NTAG21x / Type 2 (7B)",
+      tone: "good",
+      hint: "NXP 7-byte UID — fast, reliable NDEF read/write",
+    };
+  }
+  if (uid.length === 14) {
+    return { label: "NFC Type 2 (7B)", tone: "good", hint: "7-byte ISO-14443A tag" };
+  }
+  if (uid.length === 8) {
+    return {
+      label: "MIFARE Classic (4B)",
+      tone: "warn",
+      hint: "4-byte UID — may need Format Card (NDEF); NTAG215 recommended",
+    };
+  }
+  if (uid.length === 20) {
+    return { label: "ISO-14443A (10B)", tone: "neutral", hint: "" };
+  }
+  return { label: "NFC Tag", tone: "neutral", hint: "" };
+}
+
 function roundedRectPath(ctx, x, y, w, h, r) {
   const rad = Math.min(r, w / 2, h / 2);
   ctx.beginPath();
@@ -715,6 +768,7 @@ class RuneCastPanel extends HTMLElement {
     const cardPresent = presentSt?.state === "on";
     const ndefSt = this._stateObj(dev.card_ndef_entity);
     const uidSt = this._stateObj(dev.card_uid_entity);
+    const tagTypeSt = this._stateObj(dev.card_tag_type_entity);
     const lastSt = this._stateObj(dev.last_shard_entity);
 
     const ndefVal =
@@ -722,6 +776,10 @@ class RuneCastPanel extends HTMLElement {
         ? ndefSt.state
         : "";
     const cardUid = normalizeUidClient(uidSt?.state);
+    const hwTagType = tagTypeSt?.state || "";
+    const tagInfo = cardPresent
+      ? classifyNfcTagClient(cardUid, hwTagType)
+      : { label: "", tone: "neutral", hint: "" };
     const lastVal =
       lastSt?.state && !["unknown", "unavailable", ""].includes(lastSt.state)
         ? lastSt.state
@@ -744,6 +802,9 @@ class RuneCastPanel extends HTMLElement {
             isBlankCard: false,
             isUidMapped: false,
             cardUid,
+            tagTypeLabel: tagInfo.label,
+            tagTypeTone: tagInfo.tone,
+            tagTypeHint: tagInfo.hint,
             hasShardData: Boolean(info.raw),
             type: info.type,
             media: info.media,
@@ -765,6 +826,9 @@ class RuneCastPanel extends HTMLElement {
           isBlankCard: false,
           isUidMapped: true,
           cardUid,
+          tagTypeLabel: tagInfo.label,
+          tagTypeTone: tagInfo.tone,
+          tagTypeHint: tagInfo.hint,
           hasShardData: true,
           type: mType,
           media: uidMatch.title || uidMatch.media || "",
@@ -782,6 +846,9 @@ class RuneCastPanel extends HTMLElement {
         isBlankCard: true,
         isUidMapped: false,
         cardUid,
+        tagTypeLabel: tagInfo.label,
+        tagTypeTone: tagInfo.tone,
+        tagTypeHint: tagInfo.hint,
         hasShardData: false,
         type: null,
         media: "",
@@ -801,6 +868,9 @@ class RuneCastPanel extends HTMLElement {
       isBlankCard: false,
       isUidMapped: false,
       cardUid,
+      tagTypeLabel: "",
+      tagTypeTone: "neutral",
+      tagTypeHint: "",
       hasShardData: Boolean(info.raw),
       type: info.type,
       media: info.media,
@@ -866,6 +936,7 @@ class RuneCastPanel extends HTMLElement {
         dev.card_present_entity,
         dev.card_ndef_entity,
         dev.card_uid_entity,
+        dev.card_tag_type_entity,
         dev.writer_status_entity,
         dev.last_shard_entity,
         dev.target_player,
@@ -1188,6 +1259,23 @@ class RuneCastPanel extends HTMLElement {
         .chip-paused { background: rgba(245,158,11,0.16); color: #fbbf24; border: 1px solid rgba(245,158,11,0.4); }
         .chip-shard { background: rgba(56,189,248,0.14); color: #7dd3fc; border: 1px solid rgba(56,189,248,0.35); }
         .chip-blank { background: rgba(148,163,184,0.16); color: #e2e8f0; border: 1px dashed rgba(148,163,184,0.48); }
+        .tag-chip {
+          display: inline-flex;
+          align-items: center;
+          font-size: 9px;
+          font-weight: 800;
+          letter-spacing: 0.04em;
+          padding: 2px 7px;
+          border-radius: 999px;
+          white-space: nowrap;
+          flex-shrink: 0;
+          border: 1px solid rgba(148,163,184,0.3);
+          background: rgba(148,163,184,0.12);
+          color: #cbd5e1;
+        }
+        .tag-chip.good { border-color: rgba(16,185,129,0.45); background: rgba(16,185,129,0.14); color: #6ee7b7; }
+        .tag-chip.warn { border-color: rgba(245,158,11,0.48); background: rgba(245,158,11,0.14); color: #fcd34d; }
+        .tag-chip.neutral { border-color: rgba(148,163,184,0.32); background: rgba(148,163,184,0.14); color: #cbd5e1; }
         .chip-test { background: rgba(245,158,11,0.18); color: #fcd34d; border: 1px solid rgba(245,158,11,0.5); letter-spacing: 0.04em; }
         .writer-status-box {
           display: flex;
@@ -1815,8 +1903,12 @@ class RuneCastPanel extends HTMLElement {
     const lastLabel = shard.hasShardData
       ? `Last scanned: ${escapeHtml(shard.raw)}`
       : "No scans recorded yet";
+    const chipHtml =
+      shard.cardPresent && shard.tagTypeLabel
+        ? ` <span class="tag-chip ${escapeHtml(shard.tagTypeTone)}" title="${escapeHtml(shard.tagTypeHint)}">${escapeHtml(shard.tagTypeLabel)}</span>`
+        : "";
     return `
-      <span class="test-banner-title">${dev.testing_mode ? "Dry-Run Verification · Active" : "Dry-Run Verification"}</span>
+      <span class="test-banner-title">${dev.testing_mode ? "Dry-Run Verification · Active" : "Dry-Run Verification"}${chipHtml}</span>
       <span class="test-banner-msg">${title}</span>
       <span class="hint">${lastLabel}</span>
     `;
@@ -1894,12 +1986,19 @@ class RuneCastPanel extends HTMLElement {
             <h3 class="card-title">${escapeHtml(dev.name)}</h3>
             <span class="tile-area">${escapeHtml(dev.area)}</span>
           </div>
-          <div class="tile-shard-row" style="--shard-color:${shard.cardPresent || shard.hasShardData ? shard.color : "rgba(148,163,184,0.35)"}">
-            <span class="tile-shard-icon">${shard.hasShardData ? iconForShard(shard.type) : ROLE_ICONS[dev.role] || ROLE_ICONS.other}</span>
-            <span class="tile-shard-text">
-              <span class="tile-shard-label">${escapeHtml(shardLabel)}</span>
-              ${escapeHtml(shardText)}
-            </span>
+          <div class="tile-shard-row" style="--shard-color:${shard.cardPresent || shard.hasShardData ? shard.color : "rgba(148,163,184,0.35)"};justify-content:space-between">
+            <div style="display:flex;align-items:center;gap:9px;min-width:0;flex:1">
+              <span class="tile-shard-icon">${shard.hasShardData ? iconForShard(shard.type) : ROLE_ICONS[dev.role] || ROLE_ICONS.other}</span>
+              <span class="tile-shard-text">
+                <span class="tile-shard-label">${escapeHtml(shardLabel)}</span>
+                ${escapeHtml(shardText)}
+              </span>
+            </div>
+            ${
+              shard.cardPresent && shard.tagTypeLabel
+                ? `<span class="tag-chip ${escapeHtml(shard.tagTypeTone)}" title="${escapeHtml(shard.tagTypeHint)}">${escapeHtml(shard.tagTypeLabel)}</span>`
+                : ""
+            }
           </div>
           <div class="tile-mini-player">
             ${thumbHtml}
@@ -2015,11 +2114,15 @@ class RuneCastPanel extends HTMLElement {
       pState ? pState.charAt(0).toUpperCase() + pState.slice(1) : "",
     ].filter(Boolean);
 
+    const tagChipHtml =
+      shard.cardPresent && shard.tagTypeLabel
+        ? ` <span class="tag-chip ${escapeHtml(shard.tagTypeTone)}" title="${escapeHtml(shard.tagTypeHint)}">${escapeHtml(shard.tagTypeLabel)}</span>`
+        : "";
     const shardBanner = shard.isBlankCard
       ? `
         <div class="blank-callout">
           <div style="display:flex;flex-direction:column;gap:3px;min-width:0;flex:1">
-            <span class="test-banner-title" style="color:#e2e8f0">Blank / Unlinked Tag Detected</span>
+            <span class="test-banner-title" style="color:#e2e8f0">Blank / Unlinked Tag Detected${tagChipHtml}</span>
             <span class="hint" style="font-size:12px">This card${shard.cardUid ? ` (UID: <strong>${escapeHtml(shard.cardUid)}</strong>)` : ""} has no RuneShard data and isn't linked in your Library yet.</span>
           </div>
           <div class="btn-row">
@@ -2035,7 +2138,7 @@ class RuneCastPanel extends HTMLElement {
             <span class="tile-shard-icon">${iconForShard(shard.type)}</span>
             <span class="tile-shard-text">
               <span class="tile-shard-label">${shard.cardPresent ? (shard.isUidMapped ? "UID Linked" : "Inserted") : "Last Shard"} · ${escapeHtml(shard.meta ? shard.meta.label : "Shard")}</span>
-              ${escapeHtml(shard.media || shard.raw)}
+              ${escapeHtml(shard.media || shard.raw)}${tagChipHtml}
             </span>
           </div>
           <button type="button" class="btn btn-sm" id="saveScannedToLibBtn">+ Save to Library</button>

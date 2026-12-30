@@ -62,6 +62,61 @@ def normalize_uid(raw: str | None) -> str:
     return _UID_SEP_RE.sub("", text).upper()
 
 
+def classify_nfc_tag(
+    raw_uid: str | None, hardware_tag_type: str | None = None
+) -> dict[str, str]:
+    """Classify an NFC tag from firmware ``tag_type`` and/or UID length."""
+    uid = normalize_uid(raw_uid)
+    hw_raw = str(hardware_tag_type or "").strip()
+    hw = "" if hw_raw.lower() in _IGNORE_TOKENS else hw_raw
+
+    if hw:
+        hw_low = hw.lower()
+        if "mifare classic" in hw_low:
+            return {
+                "label": "MIFARE Classic",
+                "tone": "warn",
+                "hint": "4-byte MIFARE Classic — may need Format Card (NDEF); NTAG215 recommended",
+            }
+        if "type 2" in hw_low or "ntag" in hw_low or "ultralight" in hw_low:
+            if "ntag" in hw_low:
+                label = hw
+            elif len(uid) == 14 and uid.startswith("04"):
+                label = "NTAG / Type 2 (NXP)"
+            else:
+                label = "NFC Forum Type 2"
+            return {
+                "label": label,
+                "tone": "good",
+                "hint": "Fast, reliable NDEF read/write",
+            }
+        return {"label": hw, "tone": "neutral", "hint": ""}
+
+    if not uid:
+        return {"label": "", "tone": "neutral", "hint": ""}
+    if len(uid) == 14 and uid.startswith("04"):
+        return {
+            "label": "NTAG21x / Type 2 (7B)",
+            "tone": "good",
+            "hint": "NXP 7-byte UID — fast, reliable NDEF read/write",
+        }
+    if len(uid) == 14:
+        return {
+            "label": "NFC Type 2 (7B)",
+            "tone": "good",
+            "hint": "7-byte ISO-14443A tag",
+        }
+    if len(uid) == 8:
+        return {
+            "label": "MIFARE Classic (4B)",
+            "tone": "warn",
+            "hint": "4-byte UID — may need Format Card (NDEF); NTAG215 recommended",
+        }
+    if len(uid) == 20:
+        return {"label": "ISO-14443A (10B)", "tone": "neutral", "hint": ""}
+    return {"label": "NFC Tag", "tone": "neutral", "hint": ""}
+
+
 def normalize_card_style(raw: dict[str, Any] | None) -> dict[str, Any]:
     """Validate and fill defaults for CR80 Card Studio visual metadata."""
     src = raw if isinstance(raw, dict) else {}

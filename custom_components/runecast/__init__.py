@@ -98,7 +98,7 @@ from .const import (
     SIGNAL_READERS_CHANGED,
     SIGNAL_SHARD_SCANNED,
 )
-from .library import normalize_uid, shard_item_to_payload
+from .library import classify_nfc_tag, normalize_uid, shard_item_to_payload
 from .library_store import async_get_library
 from .ndef import ShardPayload, category_rgb, encode_shard_payload, parse_shard_payload
 from .panel import async_register_panel_and_ws, async_unregister_panel
@@ -773,6 +773,12 @@ class RuneCastRuntime:
         else:
             await self.async_execute_shard(shard, route=route, device_id=device_id)
 
+        tag_type_entity = self._find_sibling_entity(device_id, "_card_tag_type")
+        hw_tag_type: str | None = None
+        if tag_type_entity and (st := self.hass.states.get(tag_type_entity)):
+            hw_tag_type = st.state
+        tag_info = classify_nfc_tag(raw_uid, hw_tag_type)
+
         event_payload = {
             "device_id": device_id,
             "device_name": dev_name,
@@ -787,6 +793,7 @@ class RuneCastRuntime:
             "sleep_minutes": shard.sleep_minutes,
             "library_id": matched_library_id,
             "tag_uid": normalize_uid(raw_uid),
+            "tag_type": tag_info["label"],
         }
         self.hass.bus.async_fire(EVENT_SHARD_SCANNED, event_payload)
         if device_id:

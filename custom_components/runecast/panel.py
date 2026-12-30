@@ -383,6 +383,9 @@ async def ws_runecast_overview(
             "card_uid_entity": _find_device_entity(
                 hass, dev.device_id, "sensor", "_current_card"
             ),
+            "card_tag_type_entity": _find_device_entity(
+                hass, dev.device_id, "sensor", "_card_tag_type"
+            ),
             "writer_status_entity": _find_device_entity(
                 hass, dev.device_id, "sensor", "_writer_status"
             ),
@@ -484,6 +487,9 @@ async def ws_runecast_overview(
                 ),
                 "card_uid_entity": _find_device_entity(
                     hass, dev_id, "sensor", "_current_card"
+                ),
+                "card_tag_type_entity": _find_device_entity(
+                    hass, dev_id, "sensor", "_card_tag_type"
                 ),
                 "writer_status_entity": _find_device_entity(
                     hass, dev_id, "sensor", "_writer_status"
