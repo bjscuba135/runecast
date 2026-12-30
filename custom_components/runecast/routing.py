@@ -87,11 +87,14 @@ def resolve_reader_route(
         or _clean_str(hub_config.get(CONF_DEFAULT_PLAYER))
     )
 
-    led_light = (
-        _clean_str(reader_cfg.get(CONF_READER_LED))
-        or _clean_str(sibling_led)
-        or _clean_str(hub_config.get(CONF_LED_LIGHT))
-    )
+    if CONF_READER_LED in reader_cfg and reader_cfg[CONF_READER_LED] == "":
+        led_light = None
+    else:
+        led_light = (
+            _clean_str(reader_cfg.get(CONF_READER_LED))
+            or _clean_str(sibling_led)
+            or _clean_str(hub_config.get(CONF_LED_LIGHT))
+        )
 
     if CONF_READER_RUNEBOUND in reader_cfg and reader_cfg[CONF_READER_RUNEBOUND] is not None:
         runebound_mode = bool(reader_cfg[CONF_READER_RUNEBOUND])

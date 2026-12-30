@@ -138,8 +138,8 @@ def _sync_reader_store(hass: HomeAssistant, entry: ConfigEntry) -> str:
             merged.get(CONF_READER_VOLUME, DEFAULT_READER_VOLUME) or 0
         ),
     }
-    if merged.get(CONF_READER_LED):
-        reader_cfg[CONF_READER_LED] = merged.get(CONF_READER_LED)
+    led_val = merged.get(CONF_READER_LED)
+    reader_cfg[CONF_READER_LED] = led_val.strip() if isinstance(led_val, str) else ""
     store["readers"][device_id] = reader_cfg
     return device_id
 
@@ -161,8 +161,7 @@ def async_update_reader_settings(
         ),
     }
     led_val = merged.get(CONF_READER_LED)
-    if isinstance(led_val, str) and led_val.strip():
-        new_opts[CONF_READER_LED] = led_val.strip()
+    new_opts[CONF_READER_LED] = led_val.strip() if isinstance(led_val, str) else ""
     hass.config_entries.async_update_entry(entry, options=new_opts)
 
 
@@ -191,14 +190,26 @@ class RuneCastRuntime:
 
     def _trigger_reader_discoveries(self) -> None:
         configured = get_all_configured_readers(self.hass, self.entry)
+        reader_entry_ids = {
+            str(e.data.get(CONF_READER_DEVICE))
+            for e in self.hass.config_entries.async_entries(DOMAIN)
+            if e.data.get(CONF_ENTRY_TYPE) == ENTRY_TYPE_READER
+            and e.data.get(CONF_READER_DEVICE)
+        }
         detected = discover_rune_devices(
             self.hass,
             configured_readers=configured,
             hub_default_player=self.config.get(CONF_DEFAULT_PLAYER),
         )
         for dev in detected:
-            if dev.is_configured:
+            if dev.device_id in reader_entry_ids:
                 continue
+            existing_cfg = configured.get(dev.device_id)
+            suggested_player = (
+                existing_cfg.get(CONF_READER_PLAYER)
+                if isinstance(existing_cfg, dict)
+                else None
+            ) or dev.suggested_player or ""
             discovery_flow.async_create_flow(
                 self.hass,
                 DOMAIN,
@@ -210,7 +221,7 @@ class RuneCastRuntime:
                     CONF_READER_ROLE: dev.role,
                     CONF_READER_ROLE_LABEL: dev.role_label,
                     CONF_READER_AREA: dev.area_name or "Unassigned",
-                    CONF_READER_PLAYER: dev.suggested_player or "",
+                    CONF_READER_PLAYER: suggested_player,
                     CONF_READER_LED: dev.detected_led or "",
                 },
             )

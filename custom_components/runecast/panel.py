@@ -161,6 +161,11 @@ async def ws_runecast_overview(
             hass, dev.device_id, reader_entry
         )
         has_runebound = CONF_READER_RUNEBOUND in cfg and cfg[CONF_READER_RUNEBOUND] is not None
+        effective_led = (
+            str(cfg.get(CONF_READER_LED) or "").strip()
+            if dev.is_configured
+            else str(dev.detected_led or "").strip()
+        )
         return {
             "device_id": dev.device_id,
             "entry_id": reader_entry.entry_id if reader_entry else None,
@@ -178,7 +183,7 @@ async def ws_runecast_overview(
             or hub_merged.get(CONF_DEFAULT_PLAYER)
             or "",
             "suggested_player": dev.suggested_player or "",
-            "led_light": cfg.get(CONF_READER_LED) or dev.detected_led or "",
+            "led_light": effective_led,
             "runebound_mode": bool(cfg[CONF_READER_RUNEBOUND])
             if has_runebound
             else bool(hub_merged.get(CONF_RUNEBOUND_MODE, DEFAULT_RUNEBOUND_MODE)),
@@ -309,8 +314,7 @@ async def ws_runecast_save_reader(
         CONF_READER_VOLUME: int(msg["default_volume"]),
     }
     led_light = msg.get("led_light")
-    if isinstance(led_light, str) and led_light.strip():
-        reader_cfg[CONF_READER_LED] = led_light.strip()
+    reader_cfg[CONF_READER_LED] = led_light.strip() if isinstance(led_light, str) else ""
 
     reader_entries = _reader_entries_by_device(hass)
     if device_id in reader_entries:

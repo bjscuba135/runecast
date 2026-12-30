@@ -237,8 +237,9 @@ class RuneCastConfigFlow(ConfigFlow, domain=DOMAIN):
                     user_input.get(CONF_READER_VOLUME, DEFAULT_READER_VOLUME) or 0
                 ),
             }
-            if user_input.get(CONF_READER_LED):
-                entry_data[CONF_READER_LED] = user_input[CONF_READER_LED]
+            entry_data[CONF_READER_LED] = str(
+                user_input.get(CONF_READER_LED) or ""
+            ).strip()
             return self.async_create_entry(
                 title=format_reader_title(role_label, name),
                 data=entry_data,
@@ -316,8 +317,9 @@ class RuneCastReaderOptionsFlow(OptionsFlow):
                     user_input.get(CONF_READER_VOLUME, DEFAULT_READER_VOLUME) or 0
                 ),
             }
-            if user_input.get(CONF_READER_LED):
-                updated[CONF_READER_LED] = user_input[CONF_READER_LED]
+            updated[CONF_READER_LED] = str(
+                user_input.get(CONF_READER_LED) or ""
+            ).strip()
             return self.async_create_entry(title="", data=updated)
 
         merged: dict[str, Any] = {**self.config_entry.data, **self.config_entry.options}
@@ -348,7 +350,7 @@ class RuneCastReaderOptionsFlow(OptionsFlow):
                 ): player_sel,
                 vol.Optional(
                     CONF_READER_LED,
-                    description={"suggested_value": merged.get(CONF_READER_LED)},
+                    description={"suggested_value": merged.get(CONF_READER_LED) or None},
                 ): selector.EntitySelector(
                     selector.EntitySelectorConfig(domain="light")
                 ),
@@ -401,8 +403,9 @@ class RuneCastOptionsFlow(OptionsFlow):
                 user_input.get(CONF_READER_VOLUME, DEFAULT_READER_VOLUME) or 0
             ),
         }
-        if user_input.get(CONF_READER_LED):
-            reader_cfg[CONF_READER_LED] = user_input[CONF_READER_LED]
+        reader_cfg[CONF_READER_LED] = str(
+            user_input.get(CONF_READER_LED) or ""
+        ).strip()
 
         readers[device_id] = reader_cfg
         updated[CONF_READERS] = readers
@@ -561,7 +564,11 @@ class RuneCastOptionsFlow(OptionsFlow):
                 selector.EntitySelectorConfig(domain="media_player")
             )
         )
-        default_led = existing.get(CONF_READER_LED) or device.detected_led
+        default_led = (
+            (existing.get(CONF_READER_LED) or None)
+            if CONF_READER_LED in existing
+            else device.detected_led
+        )
         default_runebound = (
             bool(existing[CONF_READER_RUNEBOUND])
             if CONF_READER_RUNEBOUND in existing

@@ -140,6 +140,25 @@ class TestRuneCastRouting(unittest.TestCase):
         self.assertEqual(route.target_player, "media_player.lounge")
         self.assertEqual(route.led_light, "light.hub_ring")
 
+    def test_explicit_empty_led_light_disables_ring(self) -> None:
+        hub = {
+            "default_player": "media_player.lounge",
+            "led_light": "light.hub_ring",
+            "readers": {
+                "dev-noring": {
+                    "target_player": "media_player.lounge",
+                    "led_light": "",
+                }
+            },
+        }
+        route = resolve_reader_route(
+            hub,
+            "dev-noring",
+            sibling_led="light.auto_detected_ring",
+        )
+        self.assertEqual(route.target_player, "media_player.lounge")
+        self.assertIsNone(route.led_light)
+
     def test_volume_priority_explicit_then_card_then_reader(self) -> None:
         self.assertEqual(resolve_effective_volume(40, 25, explicit_override=60), 60)
         self.assertEqual(resolve_effective_volume(40, 25, explicit_override=0), 0)

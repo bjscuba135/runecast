@@ -119,6 +119,11 @@ function ledRingSvg(color, active) {
   `;
 }
 
+function roleBadgeHtml(role, color, active) {
+  const icon = ROLE_ICONS[role] || ROLE_ICONS.other;
+  return `<div class="role-badge${active ? " is-active" : ""}" style="--badge-color:${color}" aria-hidden="true">${icon}</div>`;
+}
+
 class RuneCastPanel extends HTMLElement {
   constructor() {
     super();
@@ -453,6 +458,22 @@ class RuneCastPanel extends HTMLElement {
         }
         .led-ring.is-idle .center-led {
           animation: runePulse 3.2s ease-in-out infinite;
+        }
+        .role-badge {
+          width: 42px;
+          height: 42px;
+          border-radius: 12px;
+          background: #0d121c;
+          border: 1.5px solid rgba(255, 255, 255, 0.12);
+          color: var(--badge-color, var(--rc-amber));
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          flex-shrink: 0;
+        }
+        .role-badge.is-active {
+          border-color: var(--badge-color, var(--rc-amber));
+          box-shadow: 0 0 14px rgba(245, 158, 11, 0.25);
         }
         @keyframes runePulse {
           0%, 100% { opacity: 0.4; }
@@ -853,7 +874,10 @@ class RuneCastPanel extends HTMLElement {
     const shardType = inferShardType(dev.last_shard, dev.last_shard_type);
     const shardMeta = shardType ? CATEGORY_META[shardType] : null;
     const ringColor = shardMeta ? shardMeta.color : accentColor;
-    const ringSvg = ledRingSvg(ringColor, Boolean(shardMeta));
+    const hasRing = Boolean(dev.led_light);
+    const visualHtml = hasRing
+      ? ledRingSvg(ringColor, Boolean(shardMeta))
+      : roleBadgeHtml(dev.role, ringColor, Boolean(shardMeta));
 
     const lastShardHtml = dev.last_shard
       ? `
@@ -921,7 +945,7 @@ class RuneCastPanel extends HTMLElement {
       <div class="card" style="--accent:${accentColor}" data-device-id="${escapeHtml(dev.device_id)}">
         <div class="card-top">
           <div class="card-id">
-            ${ringSvg}
+            ${visualHtml}
             <div>
               <h3 class="card-title">${escapeHtml(dev.name)}</h3>
               <p class="card-sub">${escapeHtml(dev.role_label)} · Area: ${escapeHtml(dev.area)}</p>
@@ -937,7 +961,7 @@ class RuneCastPanel extends HTMLElement {
           </div>
           <div class="field" style="margin-top:10px">
             <label>RGB Rune Ring</label>
-            <select name="led_light">${this._buildOptions(lights, dev.led_light, "Hub default / none")}</select>
+            <select name="led_light">${this._buildOptions(lights, dev.led_light, "None (no Rune Ring)")}</select>
           </div>
           <div class="field" style="margin-top:10px">
             <div class="slider-head">
