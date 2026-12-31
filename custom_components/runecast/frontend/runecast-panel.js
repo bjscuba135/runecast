@@ -1167,6 +1167,7 @@ class RuneCastPanel extends HTMLElement {
       return;
     }
     if (!this._data) return;
+    this._syncUidMapAfterWriter();
 
     const sig = this._computeLiveSignature();
     if (sig === this._lastLiveSig) return;
@@ -1284,6 +1285,37 @@ class RuneCastPanel extends HTMLElement {
     const all = this._data?.all_media_players || this._data?.media_players || [];
     const hit = all.find((p) => p.entity_id === entityId);
     return hit ? hit.name : entityId;
+  }
+
+  // When a RuneForge finishes a write/erase, refresh our copy of the remembered
+  // content for that card (explicit Library UID bindings have an id and are kept).
+  _syncUidMapAfterWriter() {
+    if (!this._writerStatusSeen) this._writerStatusSeen = {};
+    for (const dev of this._allDevices()) {
+      const id = dev.writer_status_entity;
+      const status = id ? this._stateObj(id)?.state : undefined;
+      if (status === undefined) continue;
+      const prev = this._writerStatusSeen[id];
+      this._writerStatusSeen[id] = status;
+      if (prev === undefined || prev === status || ["unavailable", "unknown"].includes(prev)) continue;
+      const upper = String(status).toUpperCase();
+      if (!upper.startsWith("DONE")) continue;
+      const verifiedWrite = upper.includes("WRITTEN") && upper.includes("VERIFIED");
+      // Let the card UID / NDEF entities settle first
+      setTimeout(() => {
+        const map = this._data?.library_uid_map;
+        const uid = normalizeUidClient(this._stateObj(dev.card_uid_entity)?.state);
+        if (!map || !uid || map[uid]?.id) return;
+        const info = verifiedWrite ? inferShardInfo(this._stateObj(dev.card_ndef_entity)?.state, null) : null;
+        if (info?.type && info.media) {
+          map[uid] = { id: "", title: info.media, action_type: info.type, media: info.media };
+        } else {
+          delete map[uid];
+        }
+        this._lastLiveSig = "";
+        this.hass = this._hass;
+      }, 1000);
+    }
   }
 
   _syncLibraryUidMap() {

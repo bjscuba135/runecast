@@ -72,6 +72,22 @@ def normalize_uid(raw: str | None) -> str:
     return _UID_SEP_RE.sub("", text).upper()
 
 
+def uid_cache_action_for_writer_status(status: str | None) -> str:
+    """Return how a finished RuneForge session affects the UID->shard cache.
+
+    ``"store"``: the card was written and read back, so ``card_ndef`` is current.
+    ``"clear"``: the card changed (erase, format, or unverified write), so
+    whatever was cached for its UID is no longer true.
+    ``""``: nothing on the card changed.
+    """
+    text = str(status or "").strip().upper()
+    if not text.startswith("DONE"):
+        return ""
+    if "WRITTEN" in text and "VERIFIED" in text:
+        return "store"
+    return "clear"
+
+
 def classify_nfc_tag(
     raw_uid: str | None, hardware_tag_type: str | None = None
 ) -> dict[str, str]:

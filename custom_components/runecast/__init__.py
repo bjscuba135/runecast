@@ -100,7 +100,12 @@ from .const import (
     SIGNAL_READERS_CHANGED,
     SIGNAL_SHARD_SCANNED,
 )
-from .library import classify_nfc_tag, normalize_uid, shard_item_to_payload
+from .library import (
+    classify_nfc_tag,
+    normalize_uid,
+    shard_item_to_payload,
+    uid_cache_action_for_writer_status,
+)
 from .library_store import async_get_library
 from .ndef import (
     ShardPayload,
@@ -129,6 +134,8 @@ from .routing import (
 _LOGGER = logging.getLogger(__name__)
 
 EVENT_TAG_SCANNED = "tag_scanned"
+# Let the Forge's UID / NDEF entities settle after it reports DONE
+WRITER_CACHE_SYNC_SECONDS = 1.0
 HUB_PLATFORMS: list[Platform] = [Platform.SENSOR]
 READER_PLATFORMS: list[Platform] = [
     Platform.SENSOR,
@@ -339,6 +346,7 @@ class RuneCastRuntime:
         self._led_restore_cancels: dict[str, Any] = {}
         self._led_snapshots: dict[str, dict[str, Any]] = {}
         self._uid_shard_cache: dict[str, ShardPayload] = {}
+        self._uid_sync_cancels: dict[str, Any] = {}
         self._unsubs: list[Any] = []
 
     @property
@@ -425,6 +433,9 @@ class RuneCastRuntime:
             cancel()
         self._led_restore_cancels.clear()
         self._led_snapshots.clear()
+        for cancel in list(self._uid_sync_cancels.values()):
+            cancel()
+        self._uid_sync_cancels.clear()
 
     async def _invoke_entity_action(
         self,
@@ -690,6 +701,54 @@ class RuneCastRuntime:
             ) else fallback
         return self.config.get(CONF_DEFAULT_PLAYER)
 
+    def _remember_uid_shard(self, norm_uid: str, shard: ShardPayload | None) -> None:
+        """Cache a UID's current shard, or forget the UID when shard is None."""
+        panel_cache = _domain_store(self.hass)["uid_cache"]
+        if shard is None:
+            self._uid_shard_cache.pop(norm_uid, None)
+            panel_cache.pop(norm_uid, None)
+            return
+        self._uid_shard_cache[norm_uid] = shard
+        panel_cache[norm_uid] = {
+            "action_type": shard.type,
+            "media": shard.media,
+            "title": shard.media,
+        }
+
+    @callback
+    def _schedule_uid_cache_sync(self, entity_id: str, status: str) -> None:
+        """After a RuneForge write/erase, stop the UID cache replaying old content."""
+        action = uid_cache_action_for_writer_status(status)
+        ent = er.async_get(self.hass).async_get(entity_id) if action else None
+        device_id = ent.device_id if ent is not None else None
+        if not device_id:
+            return
+
+        @callback
+        def _sync(_now: Any) -> None:
+            self._uid_sync_cancels.pop(device_id, None)
+
+            def _sibling_state(suffix: str) -> Any:
+                eid = self._find_sibling_entity(device_id, suffix)
+                st = self.hass.states.get(eid) if eid else None
+                return st.state if st is not None else None
+
+            norm_uid = normalize_uid(_sibling_state("_current_card"))
+            if not norm_uid:
+                return
+            shard = (
+                parse_shard_payload(_sibling_state("_card_ndef"))
+                if action == "store"
+                else None
+            )
+            self._remember_uid_shard(norm_uid, shard)
+
+        if (old := self._uid_sync_cancels.pop(device_id, None)) is not None:
+            old()
+        self._uid_sync_cancels[device_id] = async_call_later(
+            self.hass, WRITER_CACHE_SYNC_SECONDS, _sync
+        )
+
     async def _handle_tag_scanned(self, event: Event) -> None:
         device_id = event.data.get("device_id")
         raw_payload: Any = None
@@ -713,12 +772,7 @@ class RuneCastRuntime:
         matched_library_id: str | None = None
         if shard is not None and norm_uid:
             # Cache valid NDEF reads keyed by UID so partial RF polls still resolve cleanly
-            self._uid_shard_cache[norm_uid] = shard
-            store["uid_cache"][norm_uid] = {
-                "action_type": shard.type,
-                "media": shard.media,
-                "title": shard.media,
-            }
+            self._remember_uid_shard(norm_uid, shard)
         elif shard is None and norm_uid:
             library = store.get("library")
             if library is not None and (lib_item := library.find_by_uid(norm_uid)):
@@ -857,6 +911,17 @@ class RuneCastRuntime:
                         and session.get("has_played")
                     ):
                         await self._end_video_session(dev_id)
+            return
+
+        if entity_id.endswith("_writer_status"):
+            # Ignore the old status being restored when a Forge reconnects
+            if (
+                old_state is not None
+                and new_state is not None
+                and old_state.state not in {"unavailable", "unknown"}
+                and old_state.state != new_state.state
+            ):
+                self._schedule_uid_cache_sync(entity_id, new_state.state)
             return
 
         if not entity_id.endswith("_card_present"):

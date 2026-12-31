@@ -524,6 +524,29 @@ class TestRuneShardLibrary(unittest.TestCase):
             "https://books.google.com/books/content?id=abc&zoom=2",
         )
 
+    def test_uid_cache_action_for_writer_status(self) -> None:
+        action = lib_mod.uid_cache_action_for_writer_status
+        self.assertEqual(
+            action("DONE \u2014 Card written & verified (NTAG21x, 52 B)"), "store"
+        )
+        # Erased, formatted, or written without read-back: never replay old content
+        for status in (
+            "DONE \u2014 Card erased & verified (NTAG21x)",
+            "DONE \u2014 Card erased (Read Mode)",
+            "DONE \u2014 Card formatted for NDEF (ready to write)",
+            "DONE \u2014 Card written (Read Mode)",
+        ):
+            self.assertEqual(action(status), "clear", status)
+        for status in (
+            None,
+            "",
+            "unavailable",
+            "STEP 3/4 \u00b7 WRITING \u2014 Erasing NTAG21x...",
+            "FAILED \u2014 Verification mismatch (keep card seated still and retry)",
+            "Cancelled (Read Mode)",
+        ):
+            self.assertEqual(action(status), "", status)
+
 
 if __name__ == "__main__":
     unittest.main()
