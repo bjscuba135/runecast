@@ -1052,6 +1052,7 @@ class RuneCastPanel extends HTMLElement {
     this._forgeLibQuery = "";
     this._forgeLibCategory = "all";
     this._pendingBurnConfirm = null;
+    this._lastBurnTarget = null;
     this._forgePrefill = null;
     this._overviewShardItems = new Map();
     this._prevOverviewShardKeys = new Map();
@@ -1108,12 +1109,13 @@ class RuneCastPanel extends HTMLElement {
         }
         const wsEl = this.shadowRoot?.querySelector("[data-writer-status-box]");
         if (wsEl) {
-          const info = this._writerStatusInfo(dev);
-          wsEl.className = `writer-status-box is-${info.tone}`;
-          const badgeEl = wsEl.querySelector("[data-ws-badge]");
-          const msgEl = wsEl.querySelector("[data-ws-msg]");
-          if (badgeEl) badgeEl.textContent = info.badge;
-          if (msgEl) msgEl.textContent = info.text;
+          const wrap = document.createElement("div");
+          wrap.innerHTML = this._renderWriterStatusBox(dev, altar).trim();
+          const nextWsEl = wrap.firstElementChild;
+          if (nextWsEl) {
+            wsEl.replaceWith(nextWsEl);
+            this._bindWriterStatusEvents(nextWsEl);
+          }
         }
       }
     }
@@ -1214,19 +1216,106 @@ class RuneCastPanel extends HTMLElement {
     const st = dev?.writer_status_entity ? this._stateObj(dev.writer_status_entity) : null;
     const raw = st?.state && !["unknown", "unavailable", ""].includes(st.state) ? String(st.state).trim() : "";
     const upper = raw.toUpperCase();
+    const isErase = upper.includes("ERASE");
+
     if (!raw) {
-      return { tone: "idle", badge: "Ready", text: "Read Mode — enter details below and arm RuneForge to write a card." };
+      return {
+        phase: "idle",
+        step: 0,
+        tone: "idle",
+        badge: "Ready",
+        title: "Read Mode",
+        detail: "Seat a blank card in the slot (or pick a shard below) to begin.",
+        raw: "",
+        isActive: false,
+        isErase: false,
+      };
     }
+
+    // Structured firmware flow: "STEP X/4 · PHASE — detail"
+    const stepMatch = raw.match(/^STEP\s+(\d)\/4\s*·\s*([A-Z]+)\s*[—–-]\s*(.+)$/i);
+    if (stepMatch) {
+      const stepNum = Number(stepMatch[1]);
+      const phaseKey = stepMatch[2].toLowerCase();
+      const detail = stepMatch[3].trim();
+      const phaseMap = {
+        preparing: { phase: "preparing", tone: "armed", badge: "Preparing", title: "Preparing RuneForge" },
+        waiting: { phase: "waiting", tone: "armed", badge: "Step 1 · Wait", title: isErase ? "Waiting for card to erase" : "Waiting for card" },
+        seating: { phase: "seating", tone: "busy", badge: "Step 2 · Seat", title: "Card detected — hold steady" },
+        writing: { phase: "writing", tone: "busy", badge: "Step 3 · Write", title: isErase ? "Erasing NTAG21x" : "Writing card" },
+        verifying: { phase: "verifying", tone: "busy", badge: "Step 4 · Verify", title: "Verifying written data" },
+      };
+      const meta = phaseMap[phaseKey] || { phase: "waiting", tone: "armed", badge: `Step ${stepNum}/4`, title: phaseKey };
+      return {
+        ...meta,
+        step: stepNum,
+        detail,
+        raw,
+        isActive: true,
+        isErase,
+      };
+    }
+
+    // Backwards-compatible legacy messages
     if (upper.startsWith("ARMED")) {
-      return { tone: "armed", badge: "Armed", text: raw };
+      const detail = raw.replace(/^ARMED\s*[—–-]\s*/i, "").trim() || raw;
+      return {
+        phase: "waiting",
+        step: 1,
+        tone: "armed",
+        badge: "Armed",
+        title: upper.includes("FORMAT") ? "Waiting for card to format" : isErase ? "Waiting for card to erase" : "Waiting for card",
+        detail,
+        raw,
+        isActive: true,
+        isErase,
+      };
     }
     if (upper.startsWith("DONE")) {
-      return { tone: "done", badge: "Done", text: raw };
+      const detail = raw.replace(/^DONE\s*[—–-]\s*/i, "").trim() || raw;
+      return {
+        phase: "done",
+        step: 4,
+        tone: "done",
+        badge: "Verified",
+        title: isErase ? "Card erased" : upper.includes("FORMAT") ? "Card formatted" : "Card written & verified",
+        detail,
+        raw,
+        isActive: false,
+        isErase,
+      };
     }
     if (upper.startsWith("FAILED") || upper.startsWith("ERROR")) {
-      return { tone: "error", badge: "Failed", text: raw };
+      const detail = raw.replace(/^(FAILED|ERROR)\s*[:—–-]\s*/i, "").trim() || raw;
+      let failStep = 3;
+      if (upper.includes("TIMED OUT") || upper.includes("CARD MOVED") || upper.includes("READ CARD HEADER") || upper.includes("UNKNOWN") || upper.includes("ENTER CARD")) {
+        failStep = 1;
+      } else if (upper.includes("VERIF")) {
+        failStep = 4;
+      }
+      return {
+        phase: "error",
+        step: failStep,
+        tone: "error",
+        badge: "Failed",
+        title: "Write did not complete",
+        detail,
+        raw,
+        isActive: false,
+        isErase,
+      };
     }
-    return { tone: "idle", badge: "Status", text: raw };
+    return {
+      phase: "idle",
+      step: 0,
+      tone: "idle",
+      badge: "Status",
+      title: raw,
+      detail: "",
+      raw,
+      isActive: false,
+      isErase,
+    };
   }
 
   _liveShardForDevice(dev) {
@@ -1793,28 +1882,37 @@ class RuneCastPanel extends HTMLElement {
         .chip-test { background: rgba(245,158,11,0.18); color: #fcd34d; border: 1px solid rgba(245,158,11,0.5); letter-spacing: 0.04em; }
         .writer-status-box {
           display: flex;
-          align-items: center;
-          justify-content: space-between;
-          gap: 12px;
-          flex-wrap: wrap;
-          padding: 13px 16px;
-          border-radius: 13px;
+          flex-direction: column;
+          gap: 13px;
+          padding: 15px 17px;
+          border-radius: 15px;
           background: var(--rc-inset);
           border: 1px solid rgba(148,163,184,0.24);
+          transition: border-color 0.2s ease, background 0.2s ease, box-shadow 0.2s ease;
         }
         .writer-status-box.is-armed {
           border-color: rgba(245,158,11,0.65);
-          background: linear-gradient(135deg, rgba(245,158,11,0.16), rgba(251,146,60,0.08));
+          background: linear-gradient(135deg, rgba(245,158,11,0.14), rgba(251,146,60,0.06));
+          box-shadow: 0 0 0 1px rgba(245,158,11,0.12), 0 8px 24px rgba(245,158,11,0.08);
+        }
+        .writer-status-box.is-busy {
+          border-color: rgba(56,189,248,0.62);
+          background: linear-gradient(135deg, rgba(56,189,248,0.14), rgba(14,165,233,0.06));
+          box-shadow: 0 0 0 1px rgba(56,189,248,0.12), 0 8px 24px rgba(56,189,248,0.09);
         }
         .writer-status-box.is-done {
-          border-color: rgba(16,185,129,0.55);
-          background: rgba(16,185,129,0.1);
+          border-color: rgba(16,185,129,0.58);
+          background: linear-gradient(135deg, rgba(16,185,129,0.13), rgba(5,150,105,0.05));
         }
         .writer-status-box.is-error {
-          border-color: rgba(239,68,68,0.6);
-          background: rgba(239,68,68,0.12);
+          border-color: rgba(239,68,68,0.62);
+          background: linear-gradient(135deg, rgba(239,68,68,0.14), rgba(185,28,28,0.05));
         }
-        .ws-main { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; flex-wrap: wrap; }
+        .ws-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+        .ws-main { display: flex; align-items: flex-start; gap: 11px; min-width: 0; flex: 1; }
+        .ws-copy { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
+        .ws-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+        .ws-title { font-size: 14px; font-weight: 800; color: var(--rc-text); }
         .ws-badge {
           font-size: 10px;
           font-weight: 800;
@@ -1827,9 +1925,95 @@ class RuneCastPanel extends HTMLElement {
           white-space: nowrap;
         }
         .writer-status-box.is-armed .ws-badge { background: rgba(245,158,11,0.26); color: #fcd34d; }
+        .writer-status-box.is-busy .ws-badge { background: rgba(56,189,248,0.24); color: #7dd3fc; }
         .writer-status-box.is-done .ws-badge { background: rgba(16,185,129,0.24); color: #6ee7b7; }
         .writer-status-box.is-error .ws-badge { background: rgba(239,68,68,0.28); color: #fca5a5; }
-        .ws-msg { font-size: 13px; color: var(--rc-text); word-break: break-word; }
+        .ws-msg { font-size: 12.5px; color: var(--rc-muted); word-break: break-word; line-height: 1.45; }
+        .writer-status-box.is-armed .ws-msg,
+        .writer-status-box.is-busy .ws-msg,
+        .writer-status-box.is-done .ws-msg,
+        .writer-status-box.is-error .ws-msg { color: rgba(241,245,249,0.9); }
+        .forge-stepper {
+          display: grid;
+          grid-template-columns: repeat(4, minmax(0, 1fr));
+          gap: 8px;
+        }
+        @media (max-width: 720px) {
+          .forge-stepper { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        }
+        .forge-step {
+          display: flex;
+          align-items: center;
+          gap: 9px;
+          padding: 9px 10px;
+          border-radius: 10px;
+          background: rgba(15,23,42,0.48);
+          border: 1px solid rgba(148,163,184,0.16);
+          min-width: 0;
+        }
+        .forge-step-dot {
+          width: 24px;
+          height: 24px;
+          border-radius: 999px;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          font-size: 11px;
+          font-weight: 800;
+          flex-shrink: 0;
+          background: rgba(148,163,184,0.14);
+          color: var(--rc-muted);
+          border: 1px solid rgba(148,163,184,0.28);
+        }
+        .forge-step-text { display: flex; flex-direction: column; min-width: 0; gap: 1px; }
+        .forge-step-label { font-size: 11.5px; font-weight: 700; color: var(--rc-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .forge-step-sub { font-size: 10.5px; color: rgba(148,163,184,0.78); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .forge-step.is-done { border-color: rgba(16,185,129,0.42); background: rgba(16,185,129,0.09); }
+        .forge-step.is-done .forge-step-dot { background: rgba(16,185,129,0.25); color: #6ee7b7; border-color: rgba(16,185,129,0.6); }
+        .forge-step.is-done .forge-step-label { color: #d1fae5; }
+        .forge-step.is-done .forge-step-sub { color: #6ee7b7; }
+        .forge-step.is-active { border-color: rgba(56,189,248,0.55); background: rgba(56,189,248,0.11); }
+        .forge-step.is-active .forge-step-dot { background: rgba(56,189,248,0.22); color: #7dd3fc; border-color: rgba(56,189,248,0.7); }
+        .forge-step.is-active .forge-step-label { color: #e0f2fe; }
+        .forge-step.is-active .forge-step-sub { color: #7dd3fc; }
+        .writer-status-box.is-armed .forge-step.is-active { border-color: rgba(245,158,11,0.58); background: rgba(245,158,11,0.12); }
+        .writer-status-box.is-armed .forge-step.is-active .forge-step-dot { background: rgba(245,158,11,0.24); color: #fcd34d; border-color: rgba(245,158,11,0.75); }
+        .writer-status-box.is-armed .forge-step.is-active .forge-step-label { color: #fef3c7; }
+        .writer-status-box.is-armed .forge-step.is-active .forge-step-sub { color: #fcd34d; }
+        .forge-step.is-error { border-color: rgba(239,68,68,0.58); background: rgba(239,68,68,0.12); }
+        .forge-step.is-error .forge-step-dot { background: rgba(239,68,68,0.28); color: #fca5a5; border-color: rgba(239,68,68,0.75); }
+        .forge-step.is-error .forge-step-label { color: #fee2e2; }
+        .forge-step.is-error .forge-step-sub { color: #fca5a5; }
+        .forge-spinner {
+          width: 11px;
+          height: 11px;
+          border-radius: 50%;
+          border: 2px solid currentColor;
+          border-top-color: transparent;
+          display: inline-block;
+          animation: rcSpin 0.75s linear infinite;
+        }
+        @keyframes rcSpin { to { transform: rotate(360deg); } }
+        .forge-flow-foot {
+          font-size: 12px;
+          padding: 8px 11px;
+          border-radius: 9px;
+          background: rgba(15,23,42,0.45);
+          border: 1px solid rgba(148,163,184,0.16);
+          color: var(--rc-muted);
+          line-height: 1.4;
+        }
+        .forge-flow-foot.is-done { background: rgba(16,185,129,0.1); border-color: rgba(16,185,129,0.34); color: #a7f3d0; }
+        .forge-flow-foot.is-error { background: rgba(239,68,68,0.1); border-color: rgba(239,68,68,0.34); color: #fecaca; }
+        .forge-howto-row { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+        .forge-howto-chip {
+          font-size: 11px;
+          color: var(--rc-muted);
+          padding: 4px 10px;
+          border-radius: 999px;
+          background: rgba(255,255,255,0.03);
+          border: 1px solid rgba(148,163,184,0.16);
+        }
         .blank-callout {
           display: flex;
           align-items: center;
@@ -2792,8 +2976,8 @@ class RuneCastPanel extends HTMLElement {
       return `
         <div class="altar-box is-blank" data-altar-status-box>
           <div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap;min-width:0">
-            <span class="altar-badge">Blank Card Ready</span>
-            <span>Unwritten card on <strong>${escapeHtml(dev.name)}</strong>${altar.uid ? ` (${escapeHtml(altar.uid)})` : ""} — burning will write immediately.</span>
+            <span class="altar-badge">Blank Card Seated &amp; Ready</span>
+            <span>Seated on <strong>${escapeHtml(dev.name)}</strong>${altar.uid ? ` (${escapeHtml(altar.uid)})` : ""} — pick a shard below and click <strong>✦ Burn</strong> to write immediately in place.</span>
             ${chipHtml}
           </div>
         </div>
@@ -2803,8 +2987,8 @@ class RuneCastPanel extends HTMLElement {
       return `
         <div class="altar-box is-populated" data-altar-status-box>
           <div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap;min-width:0">
-            <span class="altar-badge">Card On Altar</span>
-            <span><strong>${escapeHtml(altar.title)}</strong> is currently on <strong>${escapeHtml(dev.name)}</strong> — lift it off before burning, or confirm overwrite.</span>
+            <span class="altar-badge">Card Seated On Altar</span>
+            <span><strong>${escapeHtml(altar.title)}</strong> is seated on <strong>${escapeHtml(dev.name)}</strong> — burn to overwrite in place (you&rsquo;ll be asked to confirm), or lift it off.</span>
             ${chipHtml}
           </div>
         </div>
@@ -2814,10 +2998,190 @@ class RuneCastPanel extends HTMLElement {
       <div class="altar-box is-empty" data-altar-status-box>
         <div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap;min-width:0">
           <span class="altar-badge">Altar Empty</span>
-          <span class="hint" style="font-size:12px">Pick a shard below or create a new one, then tap a blank card onto <strong>${escapeHtml(dev.name)}</strong>.</span>
+          <span class="hint" style="font-size:12px">Seat a blank card in <strong>${escapeHtml(dev.name)}</strong> first (writes immediately), or click <strong>✦ Burn</strong> below and insert when prompted.</span>
         </div>
       </div>
     `;
+  }
+
+  _renderWriterStatusBox(dev, altar) {
+    const info = this._writerStatusInfo(dev);
+    const hasRetry =
+      info.phase === "error" &&
+      this._lastBurnTarget &&
+      this._lastBurnTarget.deviceId === dev.device_id &&
+      this._lastBurnTarget.item;
+
+    const btns = [];
+    if (info.isActive && dev.cancel_write_entity) {
+      btns.push(
+        `<button type="button" class="btn btn-sm" data-press-button="${escapeHtml(dev.cancel_write_entity)}">Cancel</button>`
+      );
+    }
+    if (hasRetry) {
+      btns.push(
+        `<button type="button" class="btn btn-primary btn-sm" id="retryLastBurnBtn">↻ Retry Burn</button>`
+      );
+    }
+    if (!info.isActive && dev.erase_card_entity) {
+      btns.push(
+        `<button type="button" class="btn btn-sm" data-press-button="${escapeHtml(dev.erase_card_entity)}">Erase Card</button>`
+      );
+    }
+    if (!info.isActive && dev.format_card_entity) {
+      const hintClassic = info.phase === "error" && info.raw.toUpperCase().includes("MIFARE");
+      btns.push(
+        `<button type="button" class="btn btn-sm${hintClassic ? " btn-primary" : ""}" data-press-button="${escapeHtml(dev.format_card_entity)}">Format Card (NDEF)</button>`
+      );
+    }
+
+    const uidText = altar?.uid ? altar.uid : "";
+    const steps = [
+      {
+        num: 1,
+        label: "Detect Card",
+        idleSub: "Waiting for card…",
+        doneSub: uidText ? `Seated · ${uidText}` : "Card found",
+        activeSub: info.phase === "preparing" ? "Preparing…" : "Insert fully…",
+      },
+      {
+        num: 2,
+        label: "Hold Steady",
+        idleSub: "Settle in slot",
+        doneSub: "Seated still",
+        activeSub: "Settling…",
+      },
+      {
+        num: 3,
+        label: info.isErase ? "Erase NDEF" : "Write NDEF",
+        idleSub: info.isErase ? "Clear payload" : "Fast page write",
+        doneSub: info.isErase ? "Erased" : "Written",
+        activeSub: info.isErase ? "Erasing…" : "Writing pages…",
+      },
+      {
+        num: 4,
+        label: "Verify",
+        idleSub: "Read-back check",
+        doneSub: "Verified ✓",
+        activeSub: "Checking…",
+      },
+    ];
+
+    const stepHtml =
+      info.phase !== "idle"
+        ? `
+          <div class="forge-stepper" role="list" aria-label="Card write progress">
+            ${steps
+              .map((s) => {
+                let stateCls = "";
+                let dotHtml = String(s.num);
+                let sub = s.idleSub;
+                if (info.phase === "done") {
+                  stateCls = "is-done";
+                  dotHtml = "✓";
+                  sub = s.doneSub;
+                } else if (info.phase === "error") {
+                  if (s.num < info.step) {
+                    stateCls = "is-done";
+                    dotHtml = "✓";
+                    sub = s.doneSub;
+                  } else if (s.num === info.step) {
+                    stateCls = "is-error";
+                    dotHtml = "✕";
+                    sub = "Stopped here";
+                  }
+                } else {
+                  if (s.num < info.step) {
+                    stateCls = "is-done";
+                    dotHtml = "✓";
+                    sub = s.doneSub;
+                  } else if (s.num === info.step) {
+                    stateCls = "is-active";
+                    dotHtml = `<span class="forge-spinner" aria-hidden="true"></span>`;
+                    sub = s.activeSub;
+                  }
+                }
+                return `
+                  <div class="forge-step ${stateCls}" role="listitem">
+                    <span class="forge-step-dot">${dotHtml}</span>
+                    <div class="forge-step-text">
+                      <span class="forge-step-label">${escapeHtml(s.label)}</span>
+                      <span class="forge-step-sub">${escapeHtml(sub)}</span>
+                    </div>
+                  </div>
+                `;
+              })
+              .join("")}
+          </div>
+        `
+        : `
+          <div class="forge-howto-row">
+            <span class="forge-howto-chip">1. Seat card in slot</span>
+            <span class="forge-howto-chip">2. Click <strong>✦ Burn</strong> below</span>
+            <span class="forge-howto-chip">3. Auto-writes &amp; verifies (~0.3s)</span>
+          </div>
+        `;
+
+    let footHtml = "";
+    if (info.phase === "done") {
+      footHtml = `<div class="forge-flow-foot is-done">✓ Verified on card! Lift it out and re-tap (or try it on a RuneBox) to test playback.</div>`;
+    } else if (info.phase === "error") {
+      const upper = info.raw.toUpperCase();
+      let tip = "Seat the card flat against the back of the slot and click Retry Burn.";
+      if (upper.includes("READ-ONLY") || upper.includes("WRITE-LOCKED")) {
+        tip = "This tag appears permanently locked and cannot be overwritten. Try a fresh blank card.";
+      } else if (upper.includes("TOO LARGE")) {
+        tip = "Shorten the title or remove speaker/volume overrides, or use an NTAG215 / NTAG216 tag.";
+      } else if (upper.includes("MIFARE")) {
+        tip = "For MIFARE Classic cards, click Format Card (NDEF) first, then retry the burn.";
+      } else if (upper.includes("UNSUPPORTED")) {
+        tip = "Use a standard NTAG213 / NTAG215 / NTAG216 (Type 2) or MIFARE Classic card.";
+      }
+      footHtml = `<div class="forge-flow-foot is-error">${escapeHtml(tip)}</div>`;
+    }
+
+    return `
+      <div class="writer-status-box is-${escapeHtml(info.tone)}" data-writer-status-box>
+        <div class="ws-top">
+          <div class="ws-main">
+            <span class="ws-badge" data-ws-badge>${escapeHtml(info.badge)}</span>
+            <div class="ws-copy">
+              <span class="ws-title">${escapeHtml(info.title)}</span>
+              ${info.detail ? `<span class="ws-msg" data-ws-msg>${escapeHtml(info.detail)}</span>` : ""}
+            </div>
+          </div>
+          ${btns.length ? `<div class="btn-row">${btns.join("")}</div>` : ""}
+        </div>
+        ${stepHtml}
+        ${footHtml}
+      </div>
+    `;
+  }
+
+  _bindWriterStatusEvents(container) {
+    if (!container) return;
+    container.querySelectorAll("[data-press-button]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const entityId = btn.dataset.pressButton;
+        if (!entityId) return;
+        try {
+          await this._hass.callService("button", "press", { entity_id: entityId });
+          this._showToast(`Triggered ${btn.textContent.trim()}`);
+        } catch (err) {
+          this._showToast(`Error: ${err?.message || "Button action failed"}`, true);
+        }
+      });
+    });
+    container.querySelector("#retryLastBurnBtn")?.addEventListener("click", async () => {
+      const target = this._lastBurnTarget;
+      if (!target?.item) return;
+      const dev = this._defaultForgeDevice(target.deviceId);
+      if (!dev) return;
+      const altar = this._forgeAltarState(dev);
+      await this._burnShardToForge(dev, target.item, {
+        forceOverwrite: altar.status === "populated",
+      });
+    });
   }
 
   _renderPendingBurnBanner(targetDeviceId = "") {
@@ -2868,6 +3232,7 @@ class RuneCastPanel extends HTMLElement {
     }
 
     this._pendingBurnConfirm = null;
+    this._lastBurnTarget = { deviceId: dev.device_id, item };
     const serviceData = {
       action_type: actionType,
       media,
@@ -2880,9 +3245,9 @@ class RuneCastPanel extends HTMLElement {
     try {
       await this._hass.callService("runecast", "write_shard", serviceData);
       this._showToast(
-        altar.status === "blank"
-          ? `Blank card detected on ${dev.name} — burning "${item.title || media}" now!`
-          : `${dev.name} armed for "${item.title || media}" — tap a card to write`
+        altar.status === "blank" || altar.status === "populated"
+          ? `Card seated on ${dev.name} — starting fast write for "${item.title || media}"…`
+          : `${dev.name} armed for "${item.title || media}" — insert your card fully into the slot`
       );
       if (navigateToForge) {
         this._selectedDeviceId = dev.device_id;
@@ -3489,20 +3854,6 @@ class RuneCastPanel extends HTMLElement {
       this._loadLibrary(false);
     }
     const altar = this._forgeAltarState(dev);
-    const wsInfo = this._writerStatusInfo(dev);
-    const writerBtns = [
-      dev.cancel_write_entity
-        ? `<button type="button" class="btn btn-sm" data-press-button="${escapeHtml(dev.cancel_write_entity)}">Cancel Write</button>`
-        : "",
-      dev.format_card_entity
-        ? `<button type="button" class="btn btn-sm" data-press-button="${escapeHtml(dev.format_card_entity)}">Format Card (NDEF)</button>`
-        : "",
-      dev.erase_card_entity
-        ? `<button type="button" class="btn btn-sm" data-press-button="${escapeHtml(dev.erase_card_entity)}">Erase Card</button>`
-        : "",
-    ]
-      .filter(Boolean)
-      .join("");
 
     const fq = String(this._forgeLibQuery || "").trim().toLowerCase();
     const fcat = this._forgeLibCategory || "all";
@@ -3546,13 +3897,7 @@ class RuneCastPanel extends HTMLElement {
 
     return `
       ${this._renderAltarStatusBox(dev, altar)}
-      <div class="writer-status-box is-${escapeHtml(wsInfo.tone)}" data-writer-status-box>
-        <div class="ws-main">
-          <span class="ws-badge" data-ws-badge>${escapeHtml(wsInfo.badge)}</span>
-          <span class="ws-msg" data-ws-msg>${escapeHtml(wsInfo.text)}</span>
-        </div>
-        ${writerBtns ? `<div class="btn-row">${writerBtns}</div>` : ""}
-      </div>
+      ${this._renderWriterStatusBox(dev, altar)}
       ${this._renderPendingBurnBanner(dev.device_id)}
       <div class="card" style="gap:16px">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap">
@@ -5222,19 +5567,8 @@ class RuneCastPanel extends HTMLElement {
       });
     });
 
-    // Writer status action buttons (Cancel / Format / Erase)
-    this.shadowRoot.querySelectorAll("[data-press-button]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const entityId = btn.dataset.pressButton;
-        if (!entityId) return;
-        try {
-          await this._hass.callService("button", "press", { entity_id: entityId });
-          this._showToast(`Triggered ${btn.textContent.trim()}`);
-        } catch (err) {
-          this._showToast(`Error: ${err?.message || "Button action failed"}`, true);
-        }
-      });
-    });
+    // Writer status action buttons (Cancel / Format / Erase / Retry)
+    this._bindWriterStatusEvents(this.shadowRoot);
 
     // Blank tag callout buttons on Now Playing
     this.shadowRoot.getElementById("bindBlankUidBtn")?.addEventListener("click", () => {

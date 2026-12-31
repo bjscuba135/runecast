@@ -14,15 +14,20 @@
 #   nfc_sda_pin: GPIO21
 #   nfc_scl_pin: GPIO22
 #   nfc_led_pin: GPIO2
+#   nfc_i2c_address: "0x24"
 
 substitutions:
   nfc_sda_pin: GPIO21
   nfc_scl_pin: GPIO22
   nfc_led_pin: GPIO2
+  nfc_i2c_address: "0x24"
 
 i2c:
+  id: nfc_i2c
   sda: ${nfc_sda_pin}
   scl: ${nfc_scl_pin}
+  frequency: 50kHz
+  timeout: 10ms
   scan: true
 
 output:
@@ -94,6 +99,8 @@ text_sensor:
 
 pn532_i2c:
   - id: nfc_pn532
+    i2c_id: nfc_i2c
+    address: ${nfc_i2c_address}
     update_interval: 500ms
     on_tag:
       then:

@@ -1,11 +1,25 @@
 # Generic RuneForge Dedicated NFC Card Writer add-on package.
 # Pair with `packages/runecast-reader.yaml` on your chosen desk board.
 #
-# Requires `nfc_pn532` and `nfc_onboard_led` from `runecast-reader.yaml`.
+# Requires `nfc_i2c`, `nfc_pn532`, `nfc_card_present`, `nfc_current_card`,
+# `nfc_card_ndef`, `nfc_card_tag_type`, and `nfc_onboard_led` from
+# `runecast-reader.yaml`.
+#
+# Features (Seat-First + Fast NTAG21x):
+#   - Write cards already seated in the slot OR insert after arming
+#   - Waits ~750ms for freshly inserted cards to finish seating before writing
+#   - Writes only the NDEF TLV pages (+ terminator) on NTAG21x with per-page
+#     retry and byte-for-byte read-back verification (~0.3s vs 3-5s full wipe)
+#   - Automatically pauses BLE proxy scanning during writes when present
+#   - Falls back cleanly to stock PN532 routines for MIFARE Classic cards
+#
 # LED feedback:
-#   - Solid ON  = Armed (waiting for card tap to write or erase)
-#   - 3 blinks  = Card written or erased cleanly (back in Read Mode)
+#   - Solid ON  = Active guided write/erase/format session
+#   - 3 blinks  = Card written, erased, or formatted cleanly (Read Mode)
 #   - 2 blinks  = Normal card read
+
+substitutions:
+  nfc_i2c_address: "0x24"
 
 globals:
   - id: nfc_writer_cancelled
@@ -14,6 +28,71 @@ globals:
     initial_value: 'false'
 
   - id: nfc_write_succeeded
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+
+  - id: nfc_ble_was_paused
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+
+  - id: nfc_poller_paused
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+
+  - id: nfc_pending_op
+    type: int
+    restore_value: no
+    initial_value: '0'
+
+  - id: nfc_pending_payload
+    type: std::string
+    restore_value: no
+    initial_value: '""'
+
+  - id: nfc_wait_ticks
+    type: int
+    restore_value: no
+    initial_value: '0'
+
+  - id: nfc_seen_uid_hex
+    type: std::string
+    restore_value: no
+    initial_value: '""'
+
+  - id: nfc_stable_ticks
+    type: int
+    restore_value: no
+    initial_value: '0'
+
+  - id: nfc_detected_sel_res
+    type: int
+    restore_value: no
+    initial_value: '-1'
+
+  - id: nfc_tag_settled
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+
+  - id: nfc_card_was_preseated
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+
+  - id: nfc_handoff_mifare
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+
+  - id: nfc_phase_failed
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+
+  - id: nfc_announced_waiting
     type: bool
     restore_value: no
     initial_value: 'false'
@@ -34,6 +113,34 @@ script:
       - delay: 70ms
       - output.turn_off: nfc_onboard_led
 
+  - id: nfc_writer_cleanup
+    mode: restart
+    then:
+      - lambda: |-
+          id(nfc_pending_op) = 0;
+          if (!id(nfc_write_succeeded)) {
+            id(nfc_onboard_led).turn_off();
+          }
+          if (id(nfc_poller_paused)) {
+            const uint8_t addr = ${nfc_i2c_address};
+            i2c::I2CBus *bus = id(nfc_i2c);
+            const uint8_t rf_off_cmd[] = {0x00, 0x00, 0xFF, 0x04, 0xFC, 0xD4, 0x32, 0x01, 0x00, 0xF9, 0x00};
+            bus->write(addr, rf_off_cmd, sizeof(rf_off_cmd));
+            delay(5);
+            id(nfc_poller_paused) = false;
+            id(nfc_pn532).start_poller();
+          }
+          #ifdef USE_ESP32_BLE_TRACKER
+          if (id(nfc_ble_was_paused)) {
+            id(nfc_ble_was_paused) = false;
+            if (esp32_ble::global_ble != nullptr && esp32_ble::global_ble->is_active() &&
+                esp32_ble_tracker::global_esp32_ble_tracker != nullptr) {
+              esp32_ble_tracker::global_esp32_ble_tracker->set_scan_continuous(true);
+              esp32_ble_tracker::global_esp32_ble_tracker->start_scan_if_idle();
+            }
+          }
+          #endif
+
   - id: nfc_wait_write_done
     mode: restart
     then:
@@ -49,6 +156,7 @@ script:
             - text_sensor.template.publish:
                 id: nfc_writer_status
                 state: "FAILED — Card not written (try Format Card for MIFARE Classic)"
+      - script.execute: nfc_writer_cleanup
 
   - id: nfc_wait_erase_done
     mode: restart
@@ -60,11 +168,13 @@ script:
           condition:
             lambda: 'return !id(nfc_writer_cancelled);'
           then:
+            - lambda: 'id(nfc_write_succeeded) = true;'
             - output.turn_off: nfc_onboard_led
             - script.execute: nfc_blink_write_ok
             - text_sensor.template.publish:
                 id: nfc_writer_status
                 state: "DONE — Card erased (Read Mode)"
+      - script.execute: nfc_writer_cleanup
 
   - id: nfc_wait_format_done
     mode: restart
@@ -76,11 +186,785 @@ script:
           condition:
             lambda: 'return !id(nfc_writer_cancelled);'
           then:
+            - lambda: 'id(nfc_write_succeeded) = true;'
             - output.turn_off: nfc_onboard_led
             - script.execute: nfc_blink_write_ok
             - text_sensor.template.publish:
                 id: nfc_writer_status
                 state: "DONE — Card formatted for NDEF (ready to write)"
+      - script.execute: nfc_writer_cleanup
+
+  - id: nfc_fast_session
+    mode: restart
+    then:
+      # Phase 0: Prepare hardware (pause poller & BLE scan cleanly)
+      - lambda: |-
+          id(nfc_writer_cancelled) = false;
+          id(nfc_write_succeeded) = false;
+          id(nfc_wait_ticks) = 0;
+          id(nfc_seen_uid_hex).clear();
+          id(nfc_stable_ticks) = 0;
+          id(nfc_detected_sel_res) = -1;
+          id(nfc_tag_settled) = false;
+          id(nfc_card_was_preseated) = id(nfc_card_present).state;
+          id(nfc_handoff_mifare) = false;
+          id(nfc_phase_failed) = false;
+          id(nfc_announced_waiting) = false;
+
+          id(nfc_onboard_led).turn_on();
+          id(nfc_writer_status).publish_state("STEP 1/4 · PREPARING — Getting RuneForge ready...");
+
+          id(nfc_pn532).stop_poller();
+          id(nfc_poller_paused) = true;
+
+          #ifdef USE_ESP32_BLE_TRACKER
+          if (!id(nfc_ble_was_paused) && esp32_ble::global_ble != nullptr &&
+              esp32_ble::global_ble->is_active() &&
+              esp32_ble_tracker::global_esp32_ble_tracker != nullptr) {
+            esp32_ble_tracker::global_esp32_ble_tracker->stop_scan();
+            id(nfc_ble_was_paused) = true;
+          }
+          #endif
+      - delay: 160ms
+
+      # Phase 1 & 2: Detect card and wait for steady seating (max 45s)
+      - while:
+          condition:
+            lambda: 'return !id(nfc_writer_cancelled) && !id(nfc_tag_settled) && id(nfc_wait_ticks) < 180;'
+          then:
+            - lambda: |-
+                const uint8_t addr = ${nfc_i2c_address};
+                i2c::I2CBus *bus = id(nfc_i2c);
+
+                auto wait_rdy = [&](uint32_t timeout_ms) -> bool {
+                  const uint32_t start = millis();
+                  while (true) {
+                    uint8_t st = 0;
+                    if (bus->read(addr, &st, 1) == i2c::ERROR_OK && (st & 0x01)) {
+                      return true;
+                    }
+                    if (millis() - start > timeout_ms) {
+                      return false;
+                    }
+                    delay(2);
+                    App.feed_wdt();
+                  }
+                };
+                auto send_ack = [&]() {
+                  static constexpr uint8_t ACK[] = {0x00, 0x00, 0xFF, 0x00, 0xFF, 0x00};
+                  bus->write(addr, ACK, sizeof(ACK));
+                  delay(10);
+                };
+                auto send_nack = [&]() {
+                  static constexpr uint8_t NACK[] = {0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00};
+                  bus->write(addr, NACK, sizeof(NACK));
+                  delay(10);
+                };
+                auto send_cmd = [&](const uint8_t *cmd, size_t cmd_len) -> bool {
+                  if (cmd_len > 253) return false;
+                  uint8_t frame[263];
+                  size_t idx = 0;
+                  frame[idx++] = 0x00;
+                  frame[idx++] = 0x00;
+                  frame[idx++] = 0xFF;
+                  const uint8_t real_len = static_cast<uint8_t>(cmd_len + 1);
+                  frame[idx++] = real_len;
+                  frame[idx++] = static_cast<uint8_t>(~real_len + 1);
+                  frame[idx++] = 0xD4;
+                  uint8_t sum = 0xD4;
+                  for (size_t i = 0; i < cmd_len; i++) {
+                    frame[idx++] = cmd[i];
+                    sum = static_cast<uint8_t>(sum + cmd[i]);
+                  }
+                  frame[idx++] = static_cast<uint8_t>(~sum + 1);
+                  frame[idx++] = 0x00;
+                  if (bus->write(addr, frame, idx) != i2c::ERROR_OK) return false;
+                  delay(1);
+                  if (!wait_rdy(100)) return false;
+                  uint8_t ack[7] = {0};
+                  if (bus->read(addr, ack, sizeof(ack)) != i2c::ERROR_OK) return false;
+                  return ack[1] == 0x00 && ack[2] == 0x00 && ack[3] == 0xFF &&
+                         ack[4] == 0x00 && ack[5] == 0xFF && ack[6] == 0x00;
+                };
+                auto read_resp = [&](uint8_t expected_cmd, std::vector<uint8_t> &out, uint32_t timeout_ms) -> bool {
+                  out.clear();
+                  delay(1);
+                  if (!wait_rdy(timeout_ms)) return false;
+                  uint8_t hdr[7] = {0};
+                  if (bus->read(addr, hdr, sizeof(hdr)) != i2c::ERROR_OK) return false;
+                  if (hdr[1] != 0x00 || hdr[2] != 0x00 || hdr[3] != 0xFF) return false;
+                  if (static_cast<uint8_t>(hdr[4] + hdr[5]) != 0 || hdr[6] != 0xD5) return false;
+                  const uint8_t full_len = hdr[4];
+                  if (full_len < 2) return false;
+                  send_nack();
+                  delay(1);
+                  if (!wait_rdy(timeout_ms)) return false;
+                  const size_t len = static_cast<size_t>(full_len - 1);
+                  const size_t frame_bytes = 1 + 6 + len + 2;
+                  uint8_t buf[264];
+                  if (frame_bytes > sizeof(buf)) return false;
+                  if (bus->read(addr, buf, frame_bytes) != i2c::ERROR_OK) return false;
+                  if (buf[1] != 0x00 || buf[2] != 0x00 || buf[3] != 0xFF) return false;
+                  if (static_cast<uint8_t>(buf[4] + buf[5]) != 0 || buf[6] != 0xD5) return false;
+                  if (buf[7] != static_cast<uint8_t>(expected_cmd + 1)) return false;
+                  uint8_t sum = 0;
+                  for (size_t i = 0; i < len + 1; i++) sum = static_cast<uint8_t>(sum + buf[6 + i]);
+                  const uint8_t dcs = static_cast<uint8_t>(~sum + 1);
+                  if (buf[6 + len + 1] != dcs || buf[6 + len + 2] != 0x00) return false;
+                  out.assign(buf + 8, buf + 8 + (len - 1));
+                  return true;
+                };
+                auto rf_off = [&]() {
+                  static constexpr uint8_t CMD[] = {0x32, 0x01, 0x00};
+                  if (send_cmd(CMD, sizeof(CMD))) {
+                    std::vector<uint8_t> r;
+                    read_resp(0x32, r, 50);
+                  }
+                };
+
+                if (id(nfc_wait_ticks) == 0) {
+                  send_ack();
+                }
+
+                static constexpr uint8_t LIST_CMD[] = {0x4A, 0x01, 0x00};
+                std::vector<uint8_t> resp;
+                bool found = false;
+                std::string uid_hex;
+                int sel_res = -1;
+
+                if (send_cmd(LIST_CMD, sizeof(LIST_CMD))) {
+                  if (read_resp(0x4A, resp, 80)) {
+                    if (resp.size() >= 7 && resp[0] == 1) {
+                      sel_res = resp[4];
+                      const uint8_t uid_len = resp[5];
+                      if (uid_len > 0 && uid_len <= 10 && resp.size() >= 6U + uid_len) {
+                        char tmp[4];
+                        uid_hex.reserve(uid_len * 3);
+                        for (uint8_t i = 0; i < uid_len; i++) {
+                          if (i > 0) uid_hex.push_back('-');
+                          snprintf(tmp, sizeof(tmp), "%02X", resp[6 + i]);
+                          uid_hex += tmp;
+                        }
+                        found = true;
+                      }
+                    }
+                  } else {
+                    send_ack();
+                  }
+                }
+                rf_off();
+
+                if (!found) {
+                  id(nfc_seen_uid_hex).clear();
+                  id(nfc_stable_ticks) = 0;
+                  id(nfc_card_was_preseated) = false;
+                  if (!id(nfc_announced_waiting)) {
+                    id(nfc_announced_waiting) = true;
+                    id(nfc_writer_status).publish_state(
+                        id(nfc_pending_op) == 2
+                            ? "STEP 1/4 · WAITING — Insert card to erase..."
+                            : "STEP 1/4 · WAITING — Insert your card fully into the slot...");
+                  }
+                } else {
+                  if (uid_hex == id(nfc_seen_uid_hex)) {
+                    id(nfc_stable_ticks)++;
+                  } else {
+                    id(nfc_seen_uid_hex) = uid_hex;
+                    id(nfc_stable_ticks) = 1;
+                    id(nfc_announced_waiting) = false;
+                    if (!id(nfc_card_was_preseated)) {
+                      id(nfc_writer_status).publish_state(
+                          "STEP 2/4 · SEATING — Card detected (" + uid_hex + "), hold steady...");
+                    }
+                  }
+                  const int required_ticks = id(nfc_card_was_preseated) ? 1 : 3;
+                  if (id(nfc_stable_ticks) >= required_ticks) {
+                    id(nfc_detected_sel_res) = sel_res;
+                    id(nfc_tag_settled) = true;
+                  }
+                }
+                id(nfc_wait_ticks)++;
+            - if:
+                condition:
+                  lambda: 'return !id(nfc_tag_settled) && !id(nfc_writer_cancelled);'
+                then:
+                  - delay: 250ms
+
+      # Check cancel
+      - if:
+          condition:
+            lambda: 'return id(nfc_writer_cancelled);'
+          then:
+            - script.execute: nfc_writer_cleanup
+            - script.stop: nfc_fast_session
+
+      # Check timeout
+      - if:
+          condition:
+            lambda: 'return !id(nfc_tag_settled);'
+          then:
+            - text_sensor.template.publish:
+                id: nfc_writer_status
+                state: "FAILED — Timed out waiting for a card (try again)"
+            - script.execute: nfc_writer_cleanup
+            - script.stop: nfc_fast_session
+
+      # Phase 3 dispatch based on SEL_RES
+      - lambda: |-
+          const int sel_res = id(nfc_detected_sel_res);
+          const int op = id(nfc_pending_op);
+          if (sel_res == 0x00) {
+            size_t page_count = 2;
+            if (op == 1) {
+              nfc::NdefMessage msg;
+              msg.add_text_record(id(nfc_pending_payload));
+              const auto enc = msg.encode();
+              size_t tlv_len = (enc.size() < 255 ? 2 : 4) + enc.size() + 1;
+              if (tlv_len % 4 != 0) tlv_len += 4 - (tlv_len % 4);
+              page_count = tlv_len / 4;
+              id(nfc_writer_status).publish_state(
+                  "STEP 3/4 · WRITING — Writing NTAG21x (" + std::to_string(page_count) + " pages)...");
+            } else {
+              id(nfc_writer_status).publish_state("STEP 3/4 · WRITING — Erasing NTAG21x...");
+            }
+          } else if ((sel_res & 0x08) || sel_res == 0x01) {
+            id(nfc_handoff_mifare) = true;
+            id(nfc_poller_paused) = false;
+            id(nfc_pn532).start_poller();
+            if (op == 1) {
+              auto *msg = new nfc::NdefMessage();
+              msg->add_text_record(id(nfc_pending_payload));
+              id(nfc_pn532).write_mode(msg);
+              id(nfc_writer_status).publish_state(
+                  id(nfc_card_was_preseated)
+                      ? "ARMED — Lift & re-tap MIFARE Classic card to finish"
+                      : "STEP 3/4 · WRITING — Writing MIFARE Classic card...");
+            } else {
+              id(nfc_pn532).clean_mode();
+              id(nfc_writer_status).publish_state(
+                  id(nfc_card_was_preseated)
+                      ? "ARMED — Lift & re-tap MIFARE Classic card to erase"
+                      : "STEP 3/4 · WRITING — Erasing MIFARE Classic card...");
+            }
+          } else {
+            id(nfc_phase_failed) = true;
+            id(nfc_writer_status).publish_state(
+                "FAILED — Unsupported tag type (expected NTAG21x or MIFARE Classic)");
+          }
+
+      - if:
+          condition:
+            lambda: 'return id(nfc_handoff_mifare);'
+          then:
+            - if:
+                condition:
+                  lambda: 'return id(nfc_pending_op) == 1;'
+                then:
+                  - script.execute: nfc_wait_write_done
+                else:
+                  - script.execute: nfc_wait_erase_done
+            - script.stop: nfc_fast_session
+
+      - if:
+          condition:
+            lambda: 'return id(nfc_phase_failed) || id(nfc_writer_cancelled);'
+          then:
+            - script.execute: nfc_writer_cleanup
+            - script.stop: nfc_fast_session
+
+      - delay: 40ms
+
+      # Phase 3 execution: Fast NTAG21x write / erase with per-page retry
+      - lambda: |-
+          if (id(nfc_writer_cancelled)) {
+            return;
+          }
+          const uint8_t addr = ${nfc_i2c_address};
+          i2c::I2CBus *bus = id(nfc_i2c);
+          const int op = id(nfc_pending_op);
+          const std::string target_uid = id(nfc_seen_uid_hex);
+
+          auto wait_rdy = [&](uint32_t timeout_ms) -> bool {
+            const uint32_t start = millis();
+            while (true) {
+              uint8_t st = 0;
+              if (bus->read(addr, &st, 1) == i2c::ERROR_OK && (st & 0x01)) {
+                return true;
+              }
+              if (millis() - start > timeout_ms) {
+                return false;
+              }
+              delay(2);
+              App.feed_wdt();
+            }
+          };
+          auto send_ack = [&]() {
+            static constexpr uint8_t ACK[] = {0x00, 0x00, 0xFF, 0x00, 0xFF, 0x00};
+            bus->write(addr, ACK, sizeof(ACK));
+            delay(10);
+          };
+          auto send_nack = [&]() {
+            static constexpr uint8_t NACK[] = {0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00};
+            bus->write(addr, NACK, sizeof(NACK));
+            delay(10);
+          };
+          auto send_cmd = [&](const uint8_t *cmd, size_t cmd_len) -> bool {
+            if (cmd_len > 253) return false;
+            uint8_t frame[263];
+            size_t idx = 0;
+            frame[idx++] = 0x00;
+            frame[idx++] = 0x00;
+            frame[idx++] = 0xFF;
+            const uint8_t real_len = static_cast<uint8_t>(cmd_len + 1);
+            frame[idx++] = real_len;
+            frame[idx++] = static_cast<uint8_t>(~real_len + 1);
+            frame[idx++] = 0xD4;
+            uint8_t sum = 0xD4;
+            for (size_t i = 0; i < cmd_len; i++) {
+              frame[idx++] = cmd[i];
+              sum = static_cast<uint8_t>(sum + cmd[i]);
+            }
+            frame[idx++] = static_cast<uint8_t>(~sum + 1);
+            frame[idx++] = 0x00;
+            if (bus->write(addr, frame, idx) != i2c::ERROR_OK) return false;
+            delay(1);
+            if (!wait_rdy(100)) return false;
+            uint8_t ack[7] = {0};
+            if (bus->read(addr, ack, sizeof(ack)) != i2c::ERROR_OK) return false;
+            return ack[1] == 0x00 && ack[2] == 0x00 && ack[3] == 0xFF &&
+                   ack[4] == 0x00 && ack[5] == 0xFF && ack[6] == 0x00;
+          };
+          auto read_resp = [&](uint8_t expected_cmd, std::vector<uint8_t> &out, uint32_t timeout_ms) -> bool {
+            out.clear();
+            delay(1);
+            if (!wait_rdy(timeout_ms)) return false;
+            uint8_t hdr[7] = {0};
+            if (bus->read(addr, hdr, sizeof(hdr)) != i2c::ERROR_OK) return false;
+            if (hdr[1] != 0x00 || hdr[2] != 0x00 || hdr[3] != 0xFF) return false;
+            if (static_cast<uint8_t>(hdr[4] + hdr[5]) != 0 || hdr[6] != 0xD5) return false;
+            const uint8_t full_len = hdr[4];
+            if (full_len < 2) return false;
+            send_nack();
+            delay(1);
+            if (!wait_rdy(timeout_ms)) return false;
+            const size_t len = static_cast<size_t>(full_len - 1);
+            const size_t frame_bytes = 1 + 6 + len + 2;
+            uint8_t buf[264];
+            if (frame_bytes > sizeof(buf)) return false;
+            if (bus->read(addr, buf, frame_bytes) != i2c::ERROR_OK) return false;
+            if (buf[1] != 0x00 || buf[2] != 0x00 || buf[3] != 0xFF) return false;
+            if (static_cast<uint8_t>(buf[4] + buf[5]) != 0 || buf[6] != 0xD5) return false;
+            if (buf[7] != static_cast<uint8_t>(expected_cmd + 1)) return false;
+            uint8_t sum = 0;
+            for (size_t i = 0; i < len + 1; i++) sum = static_cast<uint8_t>(sum + buf[6 + i]);
+            const uint8_t dcs = static_cast<uint8_t>(~sum + 1);
+            if (buf[6 + len + 1] != dcs || buf[6 + len + 2] != 0x00) return false;
+            out.assign(buf + 8, buf + 8 + (len - 1));
+            return true;
+          };
+          auto rf_off = [&]() {
+            static constexpr uint8_t CMD[] = {0x32, 0x01, 0x00};
+            if (send_cmd(CMD, sizeof(CMD))) {
+              std::vector<uint8_t> r;
+              read_resp(0x32, r, 50);
+            }
+          };
+          auto in_data_exchange = [&](const uint8_t *cmd, size_t cmd_len, std::vector<uint8_t> &out, uint32_t timeout_ms) -> bool {
+            App.feed_wdt();
+            if (!send_cmd(cmd, cmd_len)) return false;
+            std::vector<uint8_t> resp;
+            if (!read_resp(0x40, resp, timeout_ms) || resp.empty()) return false;
+            if (resp[0] != 0x00) return false;
+            out.assign(resp.begin() + 1, resp.end());
+            return true;
+          };
+          auto select_type2 = [&]() -> bool {
+            static constexpr uint8_t LIST_CMD[] = {0x4A, 0x01, 0x00};
+            if (!send_cmd(LIST_CMD, sizeof(LIST_CMD))) return false;
+            std::vector<uint8_t> resp;
+            if (!read_resp(0x4A, resp, 100)) {
+              send_ack();
+              return false;
+            }
+            if (resp.size() < 7 || resp[0] != 1 || resp[4] != 0x00) return false;
+            const uint8_t uid_len = resp[5];
+            if (uid_len == 0 || uid_len > 10 || resp.size() < 6U + uid_len) return false;
+            std::string uid_hex;
+            char tmp[4];
+            uid_hex.reserve(uid_len * 3);
+            for (uint8_t i = 0; i < uid_len; i++) {
+              if (i > 0) uid_hex.push_back('-');
+              snprintf(tmp, sizeof(tmp), "%02X", resp[6 + i]);
+              uid_hex += tmp;
+            }
+            return uid_hex == target_uid;
+          };
+
+          if (!select_type2()) {
+            rf_off();
+            id(nfc_phase_failed) = true;
+            id(nfc_writer_status).publish_state("FAILED — Card moved before writing (keep card seated still and retry)");
+            return;
+          }
+
+          // Read Capability Container (Page 3)
+          std::vector<uint8_t> cc_resp;
+          static constexpr uint8_t READ_CC[] = {0x40, 0x01, 0x30, 0x03};
+          bool got_cc = in_data_exchange(READ_CC, sizeof(READ_CC), cc_resp, 120) && cc_resp.size() >= 4;
+          if (!got_cc) {
+            delay(15);
+            send_ack();
+            if (select_type2()) {
+              got_cc = in_data_exchange(READ_CC, sizeof(READ_CC), cc_resp, 120) && cc_resp.size() >= 4;
+            }
+          }
+          if (!got_cc) {
+            rf_off();
+            id(nfc_phase_failed) = true;
+            id(nfc_writer_status).publish_state("FAILED — Could not read card header (keep card seated still and retry)");
+            return;
+          }
+
+          const uint8_t cc0 = cc_resp[0];
+          const uint8_t cc1 = cc_resp[1];
+          const uint8_t cc2 = cc_resp[2];
+          const uint8_t cc3 = cc_resp[3];
+          uint32_t capacity = 0;
+
+          if (cc0 == 0xE1 && cc2 > 0) {
+            if ((cc3 & 0x0F) == 0x0F) {
+              rf_off();
+              id(nfc_phase_failed) = true;
+              id(nfc_writer_status).publish_state("FAILED — Card is read-only / write-locked");
+              return;
+            }
+            capacity = static_cast<uint32_t>(cc2) * 8U;
+          } else if (cc0 == 0x00 && cc1 == 0x00 && cc2 == 0x00 && cc3 == 0x00) {
+            static constexpr uint8_t GET_VER[] = {0x40, 0x01, 0x60};
+            std::vector<uint8_t> ver;
+            if (!in_data_exchange(GET_VER, sizeof(GET_VER), ver, 120) || ver.size() < 7) {
+              rf_off();
+              id(nfc_phase_failed) = true;
+              id(nfc_writer_status).publish_state("FAILED — Tag has blank Capability Container (not NDEF formatted)");
+              return;
+            }
+            uint8_t cc_size = 0;
+            const uint8_t storage_size = ver[6];
+            if (storage_size == 0x0F) {
+              cc_size = 0x12;  // NTAG213 (144 B)
+            } else if (storage_size == 0x11) {
+              cc_size = 0x3E;  // NTAG215 (496 B)
+            } else if (storage_size == 0x13) {
+              cc_size = 0x6D;  // NTAG216 (872 B)
+            } else {
+              rf_off();
+              id(nfc_phase_failed) = true;
+              id(nfc_writer_status).publish_state("FAILED — Unknown blank NTAG21x storage size");
+              return;
+            }
+            const uint8_t write_cc_cmd[] = {0x40, 0x01, 0xA2, 0x03, 0xE1, 0x10, cc_size, 0x00};
+            std::vector<uint8_t> wcc_resp;
+            if (!in_data_exchange(write_cc_cmd, sizeof(write_cc_cmd), wcc_resp, 150)) {
+              rf_off();
+              id(nfc_phase_failed) = true;
+              id(nfc_writer_status).publish_state("FAILED — Write error initializing Capability Container (Page 3)");
+              return;
+            }
+            capacity = static_cast<uint32_t>(cc_size) * 8U;
+          } else {
+            rf_off();
+            id(nfc_phase_failed) = true;
+            id(nfc_writer_status).publish_state("FAILED — Unexpected tag header (not a standard NTAG21x)");
+            return;
+          }
+
+          // Build minimal NDEF TLV buffer
+          std::vector<uint8_t> tlv;
+          if (op == 1) {
+            nfc::NdefMessage msg;
+            msg.add_text_record(id(nfc_pending_payload));
+            const auto enc = msg.encode();
+            tlv.reserve(enc.size() + 8);
+            tlv.push_back(0x03);
+            if (enc.size() < 255) {
+              tlv.push_back(static_cast<uint8_t>(enc.size()));
+            } else {
+              tlv.push_back(0xFF);
+              tlv.push_back(static_cast<uint8_t>((enc.size() >> 8) & 0xFF));
+              tlv.push_back(static_cast<uint8_t>(enc.size() & 0xFF));
+            }
+            tlv.insert(tlv.end(), enc.begin(), enc.end());
+            tlv.push_back(0xFE);
+            while (tlv.size() % 4 != 0) tlv.push_back(0x00);
+          } else {
+            tlv = {0x03, 0x00, 0xFE, 0x00, 0x00, 0x00, 0x00, 0x00};
+          }
+
+          if (tlv.size() > capacity) {
+            rf_off();
+            id(nfc_phase_failed) = true;
+            id(nfc_writer_status).publish_state(
+                "FAILED — Payload too large for this tag (" + std::to_string(tlv.size()) +
+                " / " + std::to_string(capacity) + " B)");
+            return;
+          }
+
+          // Write only the required 4-byte pages starting at Page 4
+          const size_t page_count = tlv.size() / 4;
+          for (size_t i = 0; i < page_count; i++) {
+            if (id(nfc_writer_cancelled)) {
+              rf_off();
+              return;
+            }
+            const uint8_t page_num = static_cast<uint8_t>(4 + i);
+            const uint8_t cmd[] = {
+                0x40, 0x01, 0xA2, page_num,
+                tlv[i * 4 + 0], tlv[i * 4 + 1], tlv[i * 4 + 2], tlv[i * 4 + 3]
+            };
+            bool ok = false;
+            for (int attempt = 0; attempt < 3; attempt++) {
+              std::vector<uint8_t> wr_resp;
+              if (in_data_exchange(cmd, sizeof(cmd), wr_resp, 150)) {
+                ok = true;
+                break;
+              }
+              delay(15);
+              send_ack();
+              if (!select_type2()) {
+                delay(15);
+              }
+            }
+            if (!ok) {
+              rf_off();
+              id(nfc_phase_failed) = true;
+              id(nfc_writer_status).publish_state(
+                  "FAILED — Write error on page " + std::to_string(page_num) +
+                  " (keep card seated still and retry)");
+              return;
+            }
+          }
+
+          id(nfc_writer_status).publish_state("STEP 4/4 · VERIFYING — Checking written data on card...");
+
+      - if:
+          condition:
+            lambda: 'return id(nfc_phase_failed) || id(nfc_writer_cancelled);'
+          then:
+            - script.execute: nfc_writer_cleanup
+            - script.stop: nfc_fast_session
+
+      - delay: 40ms
+
+      # Phase 4 execution: Byte-for-byte read-back verification
+      - lambda: |-
+          if (id(nfc_writer_cancelled)) {
+            return;
+          }
+          const uint8_t addr = ${nfc_i2c_address};
+          i2c::I2CBus *bus = id(nfc_i2c);
+          const int op = id(nfc_pending_op);
+          const std::string target_uid = id(nfc_seen_uid_hex);
+
+          auto wait_rdy = [&](uint32_t timeout_ms) -> bool {
+            const uint32_t start = millis();
+            while (true) {
+              uint8_t st = 0;
+              if (bus->read(addr, &st, 1) == i2c::ERROR_OK && (st & 0x01)) {
+                return true;
+              }
+              if (millis() - start > timeout_ms) {
+                return false;
+              }
+              delay(2);
+              App.feed_wdt();
+            }
+          };
+          auto send_ack = [&]() {
+            static constexpr uint8_t ACK[] = {0x00, 0x00, 0xFF, 0x00, 0xFF, 0x00};
+            bus->write(addr, ACK, sizeof(ACK));
+            delay(10);
+          };
+          auto send_nack = [&]() {
+            static constexpr uint8_t NACK[] = {0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00};
+            bus->write(addr, NACK, sizeof(NACK));
+            delay(10);
+          };
+          auto send_cmd = [&](const uint8_t *cmd, size_t cmd_len) -> bool {
+            if (cmd_len > 253) return false;
+            uint8_t frame[263];
+            size_t idx = 0;
+            frame[idx++] = 0x00;
+            frame[idx++] = 0x00;
+            frame[idx++] = 0xFF;
+            const uint8_t real_len = static_cast<uint8_t>(cmd_len + 1);
+            frame[idx++] = real_len;
+            frame[idx++] = static_cast<uint8_t>(~real_len + 1);
+            frame[idx++] = 0xD4;
+            uint8_t sum = 0xD4;
+            for (size_t i = 0; i < cmd_len; i++) {
+              frame[idx++] = cmd[i];
+              sum = static_cast<uint8_t>(sum + cmd[i]);
+            }
+            frame[idx++] = static_cast<uint8_t>(~sum + 1);
+            frame[idx++] = 0x00;
+            if (bus->write(addr, frame, idx) != i2c::ERROR_OK) return false;
+            delay(1);
+            if (!wait_rdy(100)) return false;
+            uint8_t ack[7] = {0};
+            if (bus->read(addr, ack, sizeof(ack)) != i2c::ERROR_OK) return false;
+            return ack[1] == 0x00 && ack[2] == 0x00 && ack[3] == 0xFF &&
+                   ack[4] == 0x00 && ack[5] == 0xFF && ack[6] == 0x00;
+          };
+          auto read_resp = [&](uint8_t expected_cmd, std::vector<uint8_t> &out, uint32_t timeout_ms) -> bool {
+            out.clear();
+            delay(1);
+            if (!wait_rdy(timeout_ms)) return false;
+            uint8_t hdr[7] = {0};
+            if (bus->read(addr, hdr, sizeof(hdr)) != i2c::ERROR_OK) return false;
+            if (hdr[1] != 0x00 || hdr[2] != 0x00 || hdr[3] != 0xFF) return false;
+            if (static_cast<uint8_t>(hdr[4] + hdr[5]) != 0 || hdr[6] != 0xD5) return false;
+            const uint8_t full_len = hdr[4];
+            if (full_len < 2) return false;
+            send_nack();
+            delay(1);
+            if (!wait_rdy(timeout_ms)) return false;
+            const size_t len = static_cast<size_t>(full_len - 1);
+            const size_t frame_bytes = 1 + 6 + len + 2;
+            uint8_t buf[264];
+            if (frame_bytes > sizeof(buf)) return false;
+            if (bus->read(addr, buf, frame_bytes) != i2c::ERROR_OK) return false;
+            if (buf[1] != 0x00 || buf[2] != 0x00 || buf[3] != 0xFF) return false;
+            if (static_cast<uint8_t>(buf[4] + buf[5]) != 0 || buf[6] != 0xD5) return false;
+            if (buf[7] != static_cast<uint8_t>(expected_cmd + 1)) return false;
+            uint8_t sum = 0;
+            for (size_t i = 0; i < len + 1; i++) sum = static_cast<uint8_t>(sum + buf[6 + i]);
+            const uint8_t dcs = static_cast<uint8_t>(~sum + 1);
+            if (buf[6 + len + 1] != dcs || buf[6 + len + 2] != 0x00) return false;
+            out.assign(buf + 8, buf + 8 + (len - 1));
+            return true;
+          };
+          auto rf_off = [&]() {
+            static constexpr uint8_t CMD[] = {0x32, 0x01, 0x00};
+            if (send_cmd(CMD, sizeof(CMD))) {
+              std::vector<uint8_t> r;
+              read_resp(0x32, r, 50);
+            }
+          };
+          auto in_data_exchange = [&](const uint8_t *cmd, size_t cmd_len, std::vector<uint8_t> &out, uint32_t timeout_ms) -> bool {
+            App.feed_wdt();
+            if (!send_cmd(cmd, cmd_len)) return false;
+            std::vector<uint8_t> resp;
+            if (!read_resp(0x40, resp, timeout_ms) || resp.empty()) return false;
+            if (resp[0] != 0x00) return false;
+            out.assign(resp.begin() + 1, resp.end());
+            return true;
+          };
+          auto select_type2 = [&]() -> bool {
+            static constexpr uint8_t LIST_CMD[] = {0x4A, 0x01, 0x00};
+            if (!send_cmd(LIST_CMD, sizeof(LIST_CMD))) return false;
+            std::vector<uint8_t> resp;
+            if (!read_resp(0x4A, resp, 100)) {
+              send_ack();
+              return false;
+            }
+            if (resp.size() < 7 || resp[0] != 1 || resp[4] != 0x00) return false;
+            const uint8_t uid_len = resp[5];
+            if (uid_len == 0 || uid_len > 10 || resp.size() < 6U + uid_len) return false;
+            std::string uid_hex;
+            char tmp[4];
+            uid_hex.reserve(uid_len * 3);
+            for (uint8_t i = 0; i < uid_len; i++) {
+              if (i > 0) uid_hex.push_back('-');
+              snprintf(tmp, sizeof(tmp), "%02X", resp[6 + i]);
+              uid_hex += tmp;
+            }
+            return uid_hex == target_uid;
+          };
+
+          // Reconstruct expected TLV bytes
+          std::vector<uint8_t> expected;
+          if (op == 1) {
+            nfc::NdefMessage msg;
+            msg.add_text_record(id(nfc_pending_payload));
+            const auto enc = msg.encode();
+            expected.reserve(enc.size() + 8);
+            expected.push_back(0x03);
+            if (enc.size() < 255) {
+              expected.push_back(static_cast<uint8_t>(enc.size()));
+            } else {
+              expected.push_back(0xFF);
+              expected.push_back(static_cast<uint8_t>((enc.size() >> 8) & 0xFF));
+              expected.push_back(static_cast<uint8_t>(enc.size() & 0xFF));
+            }
+            expected.insert(expected.end(), enc.begin(), enc.end());
+            expected.push_back(0xFE);
+            while (expected.size() % 4 != 0) expected.push_back(0x00);
+          } else {
+            expected = {0x03, 0x00, 0xFE, 0x00, 0x00, 0x00, 0x00, 0x00};
+          }
+
+          bool verified = true;
+          for (size_t offset = 0; offset < expected.size(); offset += 16) {
+            const uint8_t start_page = static_cast<uint8_t>(4 + (offset / 4));
+            const uint8_t read_cmd[] = {0x40, 0x01, 0x30, start_page};
+            std::vector<uint8_t> chunk;
+            bool read_ok = false;
+            for (int attempt = 0; attempt < 2; attempt++) {
+              if (in_data_exchange(read_cmd, sizeof(read_cmd), chunk, 120) && chunk.size() >= 16) {
+                read_ok = true;
+                break;
+              }
+              delay(15);
+              send_ack();
+              select_type2();
+            }
+            if (!read_ok) {
+              verified = false;
+              break;
+            }
+            const size_t cmp_len = std::min<size_t>(16, expected.size() - offset);
+            for (size_t b = 0; b < cmp_len; b++) {
+              if (chunk[b] != expected[offset + b]) {
+                verified = false;
+                break;
+              }
+            }
+            if (!verified) break;
+          }
+
+          rf_off();
+
+          if (!verified) {
+            id(nfc_phase_failed) = true;
+            id(nfc_writer_status).publish_state(
+                "FAILED — Verification mismatch (keep card seated still and retry)");
+            return;
+          }
+
+          // Publish updated reader entities before resuming poller so Smart Altar
+          // reflects the new content immediately without triggering accidental playback
+          id(nfc_card_present).publish_state(true);
+          id(nfc_current_card).publish_state(id(nfc_seen_uid_hex));
+          id(nfc_card_tag_type).publish_state("NFC Forum Type 2");
+          id(nfc_card_ndef).publish_state(op == 1 ? id(nfc_pending_payload) : std::string(""));
+
+          id(nfc_write_succeeded) = true;
+          if (op == 1) {
+            id(nfc_writer_status).publish_state(
+                "DONE — Card written & verified (NTAG21x, " +
+                std::to_string(id(nfc_pending_payload).size()) + " B)");
+          } else {
+            id(nfc_writer_status).publish_state("DONE — Card erased & verified (NTAG21x)");
+          }
+
+      - if:
+          condition:
+            lambda: 'return !id(nfc_phase_failed) && !id(nfc_writer_cancelled);'
+          then:
+            - output.turn_off: nfc_onboard_led
+            - script.execute: nfc_blink_write_ok
+
+      - script.execute: nfc_writer_cleanup
 
 select:
   - platform: template
@@ -175,6 +1059,10 @@ button:
     id: nfc_write_card_btn
     icon: mdi:content-save-edit
     on_press:
+      - script.stop: nfc_fast_session
+      - script.stop: nfc_wait_write_done
+      - script.stop: nfc_wait_erase_done
+      - script.stop: nfc_wait_format_done
       - lambda: |-
           auto json_escape = [](const std::string &in) -> std::string {
             std::string out;
@@ -265,20 +1153,9 @@ button:
             return;
           }
 
-          id(nfc_writer_cancelled) = false;
-          id(nfc_write_succeeded) = false;
-          auto *msg = new nfc::NdefMessage();
-          msg->add_text_record(payload);
-          id(nfc_onboard_led).turn_on();
-          id(nfc_writer_status).publish_state("ARMED — Tap card to write: " + payload);
-          id(nfc_pn532).write_mode(msg);
-      - if:
-          condition:
-            lambda: 'return id(nfc_pn532).is_writing();'
-          then:
-            - script.stop: nfc_wait_erase_done
-            - script.stop: nfc_wait_format_done
-            - script.execute: nfc_wait_write_done
+          id(nfc_pending_op) = 1;
+          id(nfc_pending_payload) = payload;
+          id(nfc_fast_session).execute();
 
   - platform: template
     name: "Cancel Write"
@@ -286,10 +1163,12 @@ button:
     icon: mdi:cancel
     on_press:
       - lambda: 'id(nfc_writer_cancelled) = true;'
+      - script.stop: nfc_fast_session
       - script.stop: nfc_wait_write_done
       - script.stop: nfc_wait_erase_done
       - script.stop: nfc_wait_format_done
       - lambda: 'id(nfc_pn532).read_mode();'
+      - script.execute: nfc_writer_cleanup
       - output.turn_off: nfc_onboard_led
       - text_sensor.template.publish:
           id: nfc_writer_status
@@ -300,9 +1179,13 @@ button:
     id: nfc_format_card_btn
     icon: mdi:card-bulleted-settings-outline
     on_press:
-      - lambda: 'id(nfc_writer_cancelled) = false;'
+      - script.stop: nfc_fast_session
       - script.stop: nfc_wait_write_done
       - script.stop: nfc_wait_erase_done
+      - script.execute: nfc_writer_cleanup
+      - lambda: |-
+          id(nfc_writer_cancelled) = false;
+          id(nfc_write_succeeded) = false;
       - output.turn_on: nfc_onboard_led
       - text_sensor.template.publish:
           id: nfc_writer_status
@@ -315,15 +1198,13 @@ button:
     id: nfc_erase_card_btn
     icon: mdi:eraser
     on_press:
-      - lambda: 'id(nfc_writer_cancelled) = false;'
+      - script.stop: nfc_fast_session
       - script.stop: nfc_wait_write_done
       - script.stop: nfc_wait_format_done
-      - output.turn_on: nfc_onboard_led
-      - text_sensor.template.publish:
-          id: nfc_writer_status
-          state: "ARMED — Tap card to erase"
-      - lambda: 'id(nfc_pn532).clean_mode();'
-      - script.execute: nfc_wait_erase_done
+      - lambda: |-
+          id(nfc_pending_op) = 2;
+          id(nfc_pending_payload).clear();
+          id(nfc_fast_session).execute();
 
 pn532_i2c:
   - id: !extend nfc_pn532
@@ -335,3 +1216,4 @@ pn532_i2c:
         - text_sensor.template.publish:
             id: nfc_writer_status
             state: "DONE — Card written (Read Mode)"
+        - script.execute: nfc_writer_cleanup
