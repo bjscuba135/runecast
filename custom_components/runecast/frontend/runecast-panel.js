@@ -110,6 +110,68 @@ const DEFAULT_CATEGORY_STYLES = {
   scene: { layout: "obsidian", fit: "auto", accent: "", zoom: 1.0, offset_x: 0, offset_y: 0, show_title: true, show_subtitle: true },
 };
 
+const SHARD_SUBTYPES_BY_CATEGORY = {
+  music: [
+    { type: "album", label: "Album", placeholder: "e.g. Dark Side of the Moon" },
+    { type: "playlist", label: "Playlist", placeholder: "e.g. Morning Classics" },
+    { type: "playlist_shuffle", label: "Playlist · Shuffle", placeholder: "e.g. Family Road Trip" },
+    { type: "artist", label: "Artist", placeholder: "e.g. Elton John" },
+    { type: "track", label: "Track", placeholder: "e.g. Rocket Man" },
+    { type: "radio", label: "Radio", placeholder: "e.g. BBC Radio 6 Music" },
+    { type: "uri", label: "Exact URI", placeholder: "e.g. library://album/42" },
+  ],
+  audiobook: [
+    { type: "audiobook", label: "Audiobook", placeholder: "e.g. Yumi and the Nightmare Painter" },
+    { type: "podcast", label: "Podcast", placeholder: "e.g. Stuff You Should Know" },
+  ],
+  film: [
+    { type: "plex_film", label: "Plex Film", placeholder: "e.g. Harry Potter and the Half-Blood Prince" },
+  ],
+  tv: [
+    { type: "plex_show", label: "Next Episode", placeholder: "e.g. Bluey" },
+    { type: "plex_shuffle", label: "Random Episode", placeholder: "e.g. The Simpsons" },
+  ],
+  controls: [
+    { type: "cmd", label: "Control Command", placeholder: "" },
+  ],
+  scene: [
+    { type: "scene", label: "Smart Scene", placeholder: "e.g. scene.movie_night" },
+  ],
+};
+
+const CONTROL_COMMANDS = [
+  { cmd: "play_pause", label: "Play / Pause" },
+  { cmd: "pause", label: "Pause" },
+  { cmd: "stop", label: "Stop" },
+  { cmd: "next", label: "Next Track" },
+  { cmd: "previous", label: "Prev Track" },
+  { cmd: "vol_up", label: "Volume +" },
+  { cmd: "vol_down", label: "Volume −" },
+  { cmd: "sleep_15", label: "Sleep 15m" },
+  { cmd: "sleep_30", label: "Sleep 30m" },
+  { cmd: "transfer", label: "Bring Music Here" },
+];
+
+function computeNdefByteLen(item) {
+  const type = String(item?.action_type || "").trim().toLowerCase();
+  const media = String(item?.media || "").trim();
+  if (!type || !media) return 0;
+  const vol = Number(item?.volume || 0);
+  const sleepMin = Number(item?.sleep_minutes || 0);
+  const spk = String(item?.speaker_override || "").trim();
+  const encoded =
+    vol === 0 && sleepMin === 0 && !spk
+      ? `${type}: ${media}`
+      : JSON.stringify({
+          t: type,
+          m: media,
+          ...(vol > 0 ? { v: vol } : {}),
+          ...(sleepMin > 0 ? { sl: sleepMin } : {}),
+          ...(spk ? { sp: spk } : {}),
+        });
+  return new TextEncoder().encode(encoded).length;
+}
+
 function normalizeUidClient(raw) {
   const text = String(raw ?? "").trim();
   if (!text || ["unknown", "unavailable", "none"].includes(text.toLowerCase())) return "";
@@ -777,6 +839,10 @@ class RuneCastPanel extends HTMLElement {
     this._defaultStylesDraft = null;
     this._studioImageCache = new Map();
     this._studioReturnView = "library";
+    this._studioForgeDeviceId = "";
+    this._forgeLibQuery = "";
+    this._forgeLibCategory = "all";
+    this._pendingBurnConfirm = null;
     this._forgePrefill = null;
   }
 
@@ -806,13 +872,28 @@ class RuneCastPanel extends HTMLElement {
       return;
     }
 
-    // On Forge tab, update live dry-run readout & writer status bar without clobbering form inputs
+    // On Forge tab, update live dry-run readout, altar status & writer status bar
     if (this._view === "device" && this._deviceTab === "forge") {
       const dev = this._findDevice(this._selectedDeviceId);
       if (dev) {
+        const altar = this._forgeAltarState(dev);
+        // If user lifted a populated card during overwrite confirmation, clear the guard cleanly
+        if (
+          this._pendingBurnConfirm &&
+          this._pendingBurnConfirm.deviceId === dev.device_id &&
+          altar.status !== "populated"
+        ) {
+          this._pendingBurnConfirm = null;
+          this._renderBody();
+          return;
+        }
+        const altarEl = this.shadowRoot?.querySelector("[data-altar-status-box]");
+        if (altarEl) {
+          altarEl.outerHTML = this._renderAltarStatusBox(dev, altar);
+        }
         const readoutEl = this.shadowRoot?.querySelector("[data-test-readout]");
         if (readoutEl) {
-          readoutEl.innerHTML = this._buildTestReadoutInner(dev, this._liveShardForDevice(dev));
+          readoutEl.innerHTML = this._buildTestReadoutInner(dev, altar.shard);
         }
         const wsEl = this.shadowRoot?.querySelector("[data-writer-status-box]");
         if (wsEl) {
@@ -1708,6 +1789,96 @@ class RuneCastPanel extends HTMLElement {
         .art-pick-meta { padding: 5px 6px; font-size: 10px; line-height: 1.25; }
         .art-pick-title { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .art-pick-sub { color: var(--rc-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        /* Icon-Driven Shard Type Picker, Altar Guard & Forge Library */
+        .cat-picker-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; }
+        @media (max-width: 720px) { .cat-picker-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+        .cat-tile {
+          display: flex;
+          flex-direction: column;
+          align-items: center;
+          justify-content: center;
+          gap: 6px;
+          padding: 11px 6px;
+          border-radius: 12px;
+          border: 1.5px solid rgba(255,255,255,0.1);
+          background: var(--rc-inset);
+          color: var(--rc-muted);
+          font-size: 11px;
+          font-weight: 700;
+          cursor: pointer;
+          transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease, transform 0.12s ease;
+        }
+        .cat-tile svg { width: 22px; height: 22px; }
+        .cat-tile:hover { color: var(--rc-text); border-color: var(--tile-color, var(--rc-amber)); transform: translateY(-1px); }
+        .cat-tile.active {
+          color: #ffffff;
+          border-color: var(--tile-color, var(--rc-amber));
+          background: linear-gradient(155deg, var(--tile-glow, rgba(245,158,11,0.22)), rgba(15,23,42,0.9));
+          box-shadow: 0 0 18px var(--tile-glow, rgba(245,158,11,0.2));
+        }
+        .cmd-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 7px; }
+        .cmd-btn {
+          padding: 9px 10px;
+          border-radius: 9px;
+          border: 1px solid rgba(255,255,255,0.12);
+          background: var(--rc-inset);
+          color: var(--rc-text);
+          font-size: 12px;
+          font-weight: 700;
+          cursor: pointer;
+          text-align: center;
+          transition: border-color 0.14s ease, background 0.14s ease;
+        }
+        .cmd-btn:hover { border-color: rgba(6,182,212,0.55); background: rgba(6,182,212,0.1); }
+        .cmd-btn.active { border-color: #06B6D4; background: rgba(6,182,212,0.22); color: #cffafe; }
+        .altar-box {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 12px;
+          flex-wrap: wrap;
+          padding: 12px 15px;
+          border-radius: 12px;
+          border: 1px solid rgba(255,255,255,0.12);
+          background: var(--rc-inset);
+          font-size: 12px;
+        }
+        .altar-box.is-blank { border-color: rgba(16,185,129,0.5); background: rgba(16,185,129,0.1); }
+        .altar-box.is-populated { border-color: rgba(245,158,11,0.55); background: rgba(245,158,11,0.11); }
+        .altar-badge { font-size: 10px; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; padding: 3px 8px; border-radius: 999px; background: rgba(255,255,255,0.08); color: var(--rc-text); }
+        .altar-box.is-blank .altar-badge { background: rgba(16,185,129,0.25); color: #a7f3d0; }
+        .altar-box.is-populated .altar-badge { background: rgba(245,158,11,0.25); color: #fde68a; }
+        .overwrite-guard {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 12px;
+          flex-wrap: wrap;
+          padding: 13px 15px;
+          border-radius: 12px;
+          border: 1.5px solid rgba(245,158,11,0.7);
+          background: linear-gradient(135deg, rgba(245,158,11,0.18), rgba(239,68,68,0.12));
+          font-size: 13px;
+          color: #fef3c7;
+        }
+        .forge-lib-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
+        .forge-lib-card {
+          display: flex;
+          align-items: center;
+          gap: 11px;
+          padding: 10px;
+          border-radius: 13px;
+          border: 1px solid rgba(255,255,255,0.09);
+          background: var(--rc-inset);
+          transition: border-color 0.14s ease;
+        }
+        .forge-lib-card:hover { border-color: rgba(245,158,11,0.45); }
+        .forge-lib-thumb { width: 52px; aspect-ratio: 638 / 1011; border-radius: 6px; overflow: hidden; flex-shrink: 0; background: #0b0e14; }
+        .forge-lib-thumb canvas { width: 100%; height: 100%; display: block; }
+        .forge-lib-info { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; }
+        .forge-lib-title { font-size: 12px; font-weight: 700; color: var(--rc-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .forge-lib-sub { font-size: 10px; color: var(--rc-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .forge-lib-btns { display: flex; gap: 5px; margin-top: 4px; }
         .uid-row { display: flex; gap: 8px; align-items: stretch; }
         .uid-row input { flex: 1; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; text-transform: uppercase; }
         .color-row { display: flex; align-items: center; gap: 10px; }
@@ -2144,29 +2315,166 @@ class RuneCastPanel extends HTMLElement {
     });
   }
 
-  _sendItemToForge(item) {
+  _defaultForgeDevice(preferredId = "") {
     const forges = this._data?.groups?.runeforges || [];
-    const targetForge = forges[0] || this._allDevices().find((d) => d.has_writer);
+    if (preferredId) {
+      const exact = this._findDevice(preferredId);
+      if (exact?.has_writer) return exact;
+    }
+    return forges[0] || this._allDevices().find((d) => d.has_writer) || null;
+  }
+
+  _forgeAltarState(dev) {
+    const shard = this._liveShardForDevice(dev);
+    if (!shard?.cardPresent) {
+      return { status: "empty", shard, title: "", uid: "", tagLabel: "", tagTone: "neutral", tagHint: "" };
+    }
+    if (shard.isBlankCard || !shard.hasShardData) {
+      return {
+        status: "blank",
+        shard,
+        title: "Blank Card",
+        uid: shard.cardUid || "",
+        tagLabel: shard.tagTypeLabel || "",
+        tagTone: shard.tagTypeTone || "neutral",
+        tagHint: shard.tagTypeHint || "",
+      };
+    }
+    return {
+      status: "populated",
+      shard,
+      title: shard.media || shard.meta?.label || "RuneShard",
+      uid: shard.cardUid || "",
+      tagLabel: shard.tagTypeLabel || "",
+      tagTone: shard.tagTypeTone || "neutral",
+      tagHint: shard.tagTypeHint || "",
+    };
+  }
+
+  _renderAltarStatusBox(dev, altar) {
+    const chipHtml = altar.tagLabel
+      ? `<span class="tag-chip ${escapeHtml(altar.tagTone)}" title="${escapeHtml(altar.tagHint)}">${escapeHtml(altar.tagLabel)}</span>`
+      : "";
+    if (altar.status === "blank") {
+      return `
+        <div class="altar-box is-blank" data-altar-status-box>
+          <div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap;min-width:0">
+            <span class="altar-badge">Blank Card Ready</span>
+            <span>Unwritten card on <strong>${escapeHtml(dev.name)}</strong>${altar.uid ? ` (${escapeHtml(altar.uid)})` : ""} — burning will write immediately.</span>
+            ${chipHtml}
+          </div>
+        </div>
+      `;
+    }
+    if (altar.status === "populated") {
+      return `
+        <div class="altar-box is-populated" data-altar-status-box>
+          <div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap;min-width:0">
+            <span class="altar-badge">Card On Altar</span>
+            <span><strong>${escapeHtml(altar.title)}</strong> is currently on <strong>${escapeHtml(dev.name)}</strong> — lift it off before burning, or confirm overwrite.</span>
+            ${chipHtml}
+          </div>
+        </div>
+      `;
+    }
+    return `
+      <div class="altar-box is-empty" data-altar-status-box>
+        <div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap;min-width:0">
+          <span class="altar-badge">Altar Empty</span>
+          <span class="hint" style="font-size:12px">Pick a shard below or create a new one, then tap a blank card onto <strong>${escapeHtml(dev.name)}</strong>.</span>
+        </div>
+      </div>
+    `;
+  }
+
+  _renderPendingBurnBanner(targetDeviceId = "") {
+    const pending = this._pendingBurnConfirm;
+    if (!pending) return "";
+    if (targetDeviceId && pending.deviceId !== targetDeviceId) return "";
+    return `
+      <div class="overwrite-guard" role="alert">
+        <div style="flex:1;min-width:220px">
+          <strong>⚠ ${escapeHtml(pending.existingTitle)}</strong> is already on <strong>${escapeHtml(pending.forgeName)}</strong>.
+          Burning now will overwrite it immediately.
+        </div>
+        <div class="btn-row">
+          <button type="button" class="btn btn-sm" id="cancelOverwriteBurnBtn">Cancel</button>
+          <button type="button" class="btn btn-danger-solid btn-sm" id="confirmOverwriteBurnBtn">Overwrite This Card</button>
+        </div>
+      </div>
+    `;
+  }
+
+  async _burnShardToForge(dev, item, { forceOverwrite = false, navigateToForge = false } = {}) {
+    if (!dev || !dev.has_writer) {
+      this._showToast("No RuneForge writer device found", true);
+      return false;
+    }
+    const actionType = String(item?.action_type || "").trim().toLowerCase();
+    const media = String(item?.media || "").trim();
+    if (!actionType || !media) {
+      this._showToast("Choose a shard type and media/command before burning", true);
+      return false;
+    }
+    const altar = this._forgeAltarState(dev);
+    if (altar.status === "populated" && !forceOverwrite) {
+      this._pendingBurnConfirm = {
+        deviceId: dev.device_id,
+        item,
+        existingTitle: altar.title,
+        forgeName: dev.name,
+      };
+      if (navigateToForge) {
+        this._selectedDeviceId = dev.device_id;
+        this._view = "device";
+        this._deviceTab = "forge";
+        this._initDraftForDevice(dev);
+      }
+      this._renderBody();
+      return false;
+    }
+
+    this._pendingBurnConfirm = null;
+    const serviceData = {
+      action_type: actionType,
+      media,
+      volume: Number(item.volume || 0),
+      sleep_minutes: Number(item.sleep_minutes || 0),
+    };
+    if (dev.writer_prefix) serviceData.device_prefix = dev.writer_prefix;
+    if (item.speaker_override) serviceData.speaker_override = String(item.speaker_override).trim();
+
+    try {
+      await this._hass.callService("runecast", "write_shard", serviceData);
+      this._showToast(
+        altar.status === "blank"
+          ? `Blank card detected on ${dev.name} — burning "${item.title || media}" now!`
+          : `${dev.name} armed for "${item.title || media}" — tap a card to write`
+      );
+      if (navigateToForge) {
+        this._selectedDeviceId = dev.device_id;
+        this._view = "device";
+        this._deviceTab = "forge";
+        this._initDraftForDevice(dev);
+        this._renderBody();
+      }
+      return true;
+    } catch (err) {
+      this._showToast(`Error: ${err?.message || "Write failed"}`, true);
+      return false;
+    }
+  }
+
+  _sendItemToForge(item) {
+    const targetForge = this._defaultForgeDevice();
     if (!targetForge) {
       this._showToast("No RuneForge writer device found", true);
       return;
     }
-    this._forgePrefill = {
-      library_id: item.id || "",
-      action_type: item.action_type || "album",
-      media: item.media || "",
-      volume: Number(item.volume || 0),
-      sleep_minutes: Number(item.sleep_minutes || 0),
-      speaker_override: item.speaker_override || "",
-    };
-    this._selectedDeviceId = targetForge.device_id;
-    this._view = "device";
-    this._deviceTab = "forge";
-    this._initDraftForDevice(targetForge);
-    this._renderBody();
+    this._burnShardToForge(targetForge, item, { navigateToForge: true });
   }
 
-  _openStudio(prefill = {}, returnView = "library") {
+  _openStudio(prefill = {}, returnView = "library", forgeDeviceId = "") {
     this._studioStyleTouched = Boolean(prefill?.id || prefill?.card_style);
     this._studioDraft = this._newStudioDraft(prefill);
     this._studioArtworkResults = [];
@@ -2174,7 +2482,9 @@ class RuneCastPanel extends HTMLElement {
     this._studioSearchQuery = this._studioDraft.title || this._studioDraft.media || "";
     this._studioSearchNote = "";
     this._studioArtSource = "auto";
+    this._studioForgeDeviceId = forgeDeviceId || this._defaultForgeDevice()?.device_id || "";
     this._studioReturnView = returnView;
+    this._pendingBurnConfirm = null;
     this._view = "studio";
     this._renderBody();
   }
@@ -2208,6 +2518,7 @@ class RuneCastPanel extends HTMLElement {
     value = "",
     blankLabel = "None",
     draftField = "",
+    studioField = "",
     formName = "",
     rerender = false,
     showVerbPicker = false,
@@ -2260,7 +2571,7 @@ class RuneCastPanel extends HTMLElement {
       : "";
 
     return `
-      <div class="rc-picker" data-picker-id="${escapeHtml(pickerId)}" data-draft-field="${escapeHtml(draftField)}" data-rerender="${rerender ? "1" : ""}" data-show-verb="${showVerbPicker ? "1" : ""}" data-default-verb="${escapeHtml(defaultVerb)}">
+      <div class="rc-picker" data-picker-id="${escapeHtml(pickerId)}" data-draft-field="${escapeHtml(draftField)}" data-studio-picker-field="${escapeHtml(studioField)}" data-rerender="${rerender ? "1" : ""}" data-show-verb="${showVerbPicker ? "1" : ""}" data-default-verb="${escapeHtml(defaultVerb)}">
         ${hiddenHtml}
         <button type="button" class="rc-picker-trigger" data-picker-toggle>
           <span class="rc-picker-label">
@@ -2299,6 +2610,7 @@ class RuneCastPanel extends HTMLElement {
       const clearBtn = picker.querySelector("[data-picker-clear]");
       const hidden = picker.querySelector("[data-picker-hidden]");
       const draftField = picker.dataset.draftField || "";
+      const studioField = picker.dataset.studioPickerField || "";
       const rerender = picker.dataset.rerender === "1";
       const showVerb = picker.dataset.showVerb === "1";
       const defaultVerb = picker.dataset.defaultVerb || "on";
@@ -2312,8 +2624,16 @@ class RuneCastPanel extends HTMLElement {
           this._settingsDraft[draftField] = nextVal;
           this._settingsDirty = true;
         }
+        if (studioField && this._studioDraft) {
+          this._studioDraft[studioField] = nextVal;
+          if (studioField === "media" && nextVal && !this._studioDraft.title) {
+            const matchedOpt = opts.find((o) => o.dataset.pickerVal === nextVal);
+            const label = matchedOpt?.querySelector(".rc-picker-opt-name")?.textContent?.trim();
+            if (label) this._studioDraft.title = label;
+          }
+        }
         closeAll();
-        if (rerender || showVerb || draftField) {
+        if (rerender || showVerb || draftField || studioField) {
           this._renderBody();
         }
       };
@@ -2702,15 +3022,10 @@ class RuneCastPanel extends HTMLElement {
   }
 
   _renderForgeTab(dev, shard) {
-    const actions = this._data?.action_labels || [];
-    const players = this._data?.media_players || [];
-    const actionOpts = actions
-      .map(
-        (a) =>
-          `<option value="${escapeHtml(a.type)}" data-fixed="${escapeHtml(a.fixed_cmd || "")}">${escapeHtml(a.label)}</option>`
-      )
-      .join("");
-
+    if (!this._libraryLoaded && !this._libraryLoading) {
+      this._loadLibrary(false);
+    }
+    const altar = this._forgeAltarState(dev);
     const wsInfo = this._writerStatusInfo(dev);
     const writerBtns = [
       dev.cancel_write_entity
@@ -2726,13 +3041,74 @@ class RuneCastPanel extends HTMLElement {
       .filter(Boolean)
       .join("");
 
+    const fq = String(this._forgeLibQuery || "").trim().toLowerCase();
+    const fcat = this._forgeLibCategory || "all";
+    const forgeItems = (this._library || []).filter((it) => {
+      if (fcat !== "all" && libraryCategoryForType(it.action_type) !== fcat) return false;
+      if (fq) {
+        const hay = `${it.title || ""} ${it.subtitle || ""} ${it.media || ""} ${it.uid || ""} ${it.action_type || ""}`.toLowerCase();
+        if (!hay.includes(fq)) return false;
+      }
+      return true;
+    });
+
+    const libGridHtml = this._libraryLoading && !this._libraryLoaded
+      ? `<span class="hint">Loading saved RuneShards…</span>`
+      : forgeItems.length
+      ? `
+        <div class="forge-lib-grid">
+          ${forgeItems
+            .map((it) => {
+              const meta = CATEGORY_META[it.action_type] || { color: "#F59E0B", label: it.action_type };
+              return `
+                <div class="forge-lib-card">
+                  <div class="forge-lib-thumb">
+                    <canvas width="104" height="165" data-lib-canvas-id="${escapeHtml(it.id)}"></canvas>
+                  </div>
+                  <div class="forge-lib-info">
+                    <div class="forge-lib-title" title="${escapeHtml(it.title || it.media)}">${escapeHtml(it.title || it.media)}</div>
+                    <div class="forge-lib-sub">${escapeHtml(meta.label)}${it.uid ? ` · ${escapeHtml(it.uid)}` : ""}</div>
+                    <div class="forge-lib-btns">
+                      <button type="button" class="btn btn-primary btn-sm" data-forge-burn-id="${escapeHtml(it.id)}">✦ Burn</button>
+                      <button type="button" class="btn btn-sm" data-forge-edit-id="${escapeHtml(it.id)}" title="Edit in Studio">🎨</button>
+                    </div>
+                  </div>
+                </div>
+              `;
+            })
+            .join("")}
+        </div>
+      `
+      : `<div class="empty-card"><span>${this._library.length ? "No saved shards match your search." : "No saved RuneShards yet. Create your first shard in the unified Studio."}</span></div>`;
+
     return `
+      ${this._renderAltarStatusBox(dev, altar)}
       <div class="writer-status-box is-${escapeHtml(wsInfo.tone)}" data-writer-status-box>
         <div class="ws-main">
           <span class="ws-badge" data-ws-badge>${escapeHtml(wsInfo.badge)}</span>
           <span class="ws-msg" data-ws-msg>${escapeHtml(wsInfo.text)}</span>
         </div>
         ${writerBtns ? `<div class="btn-row">${writerBtns}</div>` : ""}
+      </div>
+      ${this._renderPendingBurnBanner(dev.device_id)}
+      <div class="card" style="gap:16px">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap">
+          <div>
+            <h3 class="settings-heading">Forge a RuneShard</h3>
+            <span class="hint">Create a new card in the unified Studio, or reflash any saved shard from your Library in one click.</span>
+          </div>
+          <button type="button" class="btn btn-primary" id="forgeNewShardBtn">+ Create New Shard</button>
+        </div>
+        <div class="lib-toolbar">
+          <input type="text" class="lib-search" id="forgeLibSearch" placeholder="Filter saved shards to reflash…" value="${escapeHtml(this._forgeLibQuery)}" />
+        </div>
+        <div class="lib-pills">
+          ${LIBRARY_CATEGORIES.map(
+            (c) =>
+              `<button type="button" class="subtab-btn${fcat === c.id ? " active" : ""}" data-forge-lib-cat="${escapeHtml(c.id)}">${escapeHtml(c.label)}</button>`
+          ).join("")}
+        </div>
+        ${libGridHtml}
       </div>
       <div class="test-banner">
         <div class="test-banner-body">
@@ -2744,58 +3120,8 @@ class RuneCastPanel extends HTMLElement {
           <span class="toggle-track"></span>
         </label>
       </div>
-      <div class="card">
-        <form class="writer-box forge-grid" data-writer-prefix="${escapeHtml(dev.writer_prefix || "")}">
-          <div style="display:flex;flex-direction:column;gap:14px">
-            <h3 class="settings-heading">Live RuneShard Preview</h3>
-            <div class="shard-preview" data-preview>
-              <div class="shard-pv-top">
-                <div class="shard-pv-left">
-                  <span class="shard-pv-notch" data-pv-icon>${MONOLINE_ICONS.music}</span>
-                  <span class="shard-pv-cat" data-pv-cat>Music · Album</span>
-                </div>
-                <span class="shard-pv-bytes" data-pv-bytes>0 / 220 B</span>
-              </div>
-              <div class="shard-pv-title" data-pv-title>Enter a title below…</div>
-              <div class="shard-pv-chips" data-pv-chips></div>
-            </div>
-            <div class="test-readout-box${!shard.allowed ? " blocked" : ""}" data-test-readout>
-              ${this._buildTestReadoutInner(dev, shard)}
-            </div>
-          </div>
-          <div style="display:flex;flex-direction:column;gap:12px">
-            <div class="field">
-              <label>Action</label>
-              <select name="action_type">${actionOpts}</select>
-            </div>
-            <div class="field">
-              <label>Media / Title / URI / Scene</label>
-              <input type="text" name="media" placeholder="e.g. Harry Potter and the Half-Blood Prince" />
-            </div>
-            <div class="row">
-              <div class="field">
-                <label>Volume % (0 = default)</label>
-                <input type="number" name="volume" min="0" max="100" step="5" value="0" />
-              </div>
-              <div class="field">
-                <label>Sleep min (0 = off)</label>
-                <input type="number" name="sleep_minutes" min="0" max="120" step="5" value="0" />
-              </div>
-            </div>
-            <div class="field">
-              <label>Speaker override (optional)</label>
-              <select name="speaker_override">${this._buildOptions(players, "", "Portable (use each room's player)")}</select>
-            </div>
-            <label class="check-line" style="font-size:12px;color:var(--rc-muted)">
-              <input type="checkbox" name="save_to_library" checked style="accent-color:var(--rc-amber)" />
-              <span>Save to RuneShard Library automatically</span>
-            </label>
-            <div class="btn-row">
-              <button class="btn btn-primary btn-grow" type="submit">Arm RuneForge to Write Card</button>
-              <button class="btn" type="button" id="forgeDesignCardBtn">🎨 Design Card</button>
-            </div>
-          </div>
-        </form>
+      <div class="test-readout-box${!shard.allowed ? " blocked" : ""}" data-test-readout>
+        ${this._buildTestReadoutInner(dev, shard)}
       </div>
     `;
   }
@@ -3502,19 +3828,15 @@ class RuneCastPanel extends HTMLElement {
   _renderStudioView() {
     const d = this._studioDraft || this._newStudioDraft();
     const st = d.card_style || {};
-    const actions = this._data?.action_labels || [];
     const players = this._data?.media_players || [];
-    const actionOpts = actions
-      .map((a) => {
-        const isCmd = d.action_type === "cmd" && a.type === "cmd";
-        const sel = isCmd
-          ? String(a.fixed_cmd || "").toLowerCase() === String(d.media || "").toLowerCase()
-          : a.type === d.action_type;
-        return `<option value="${escapeHtml(a.type)}" data-fixed="${escapeHtml(a.fixed_cmd || "")}"${sel ? " selected" : ""}>${escapeHtml(a.label)}</option>`;
-      })
-      .join("");
+    const scenes = this._data?.scenes || [];
+    const activeCat = libraryCategoryForType(d.action_type);
+    const subtypes = SHARD_SUBTYPES_BY_CATEGORY[activeCat] || SHARD_SUBTYPES_BY_CATEGORY.music;
+    const activeSubtype = subtypes.find((s) => s.type === d.action_type) || subtypes[0];
     const meta = CATEGORY_META[d.action_type] || { color: "#F59E0B" };
     const effectiveAccent = st.accent || meta.color;
+    const ndefBytes = computeNdefByteLen(d);
+    const forgeDev = this._defaultForgeDevice(this._studioForgeDeviceId);
 
     const artResultsHtml = this._studioSearching
       ? `<span class="hint">${d.action_type === "audiobook" ? "Searching Original Book Covers &amp; Music Assistant…" : "Searching Plex &amp; Music Assistant for artwork…"}</span>`
@@ -3538,15 +3860,116 @@ class RuneCastPanel extends HTMLElement {
       `
       : "";
 
+    const typeSpecificFieldsHtml =
+      activeCat === "controls"
+        ? `
+          <div class="field">
+            <label>Control Action</label>
+            <div class="cmd-grid">
+              ${CONTROL_COMMANDS.map(
+                (c) =>
+                  `<button type="button" class="cmd-btn${String(d.media || "").toLowerCase() === c.cmd ? " active" : ""}" data-studio-cmd="${escapeHtml(c.cmd)}" data-cmd-label="${escapeHtml(c.label)}">${escapeHtml(c.label)}</button>`
+              ).join("")}
+            </div>
+          </div>
+          <div class="form-grid">
+            <div class="field">
+              <label>Display Title</label>
+              <input type="text" data-studio-field="title" value="${escapeHtml(d.title)}" placeholder="e.g. Pause" />
+            </div>
+            <div class="field">
+              <label>Subtitle (optional)</label>
+              <input type="text" data-studio-field="subtitle" value="${escapeHtml(d.subtitle)}" placeholder="e.g. Playback Control" />
+            </div>
+            <div class="field">
+              <label>Speaker Override (optional)</label>
+              <select data-studio-field="speaker_override">${this._buildOptions(players, d.speaker_override, "Portable (use each room's player)")}</select>
+            </div>
+            <div class="field">
+              <label>Read-Only NFC Tag UID (optional)</label>
+              <div class="uid-row">
+                <input type="text" data-studio-field="uid" value="${escapeHtml(d.uid)}" placeholder="e.g. A9E7A2E6" />
+                <button type="button" class="btn btn-sm" id="captureUidBtn" title="Capture latest UID from any RuneBox or RuneForge">📡 Capture</button>
+              </div>
+            </div>
+          </div>
+        `
+        : activeCat === "scene"
+        ? `
+          <div class="form-grid">
+            <div class="field">
+              <label>Home Assistant Scene</label>
+              ${this._renderEntityPicker({
+                pickerId: "studio_scene_picker",
+                items: scenes,
+                value: d.media,
+                blankLabel: "Search and pick a scene…",
+                studioField: "media",
+              })}
+            </div>
+            <div class="field">
+              <label>Display Title</label>
+              <input type="text" data-studio-field="title" value="${escapeHtml(d.title)}" placeholder="e.g. Movie Night" />
+            </div>
+            <div class="field">
+              <label>Subtitle (optional)</label>
+              <input type="text" data-studio-field="subtitle" value="${escapeHtml(d.subtitle)}" placeholder="e.g. Lounge Scene" />
+            </div>
+            <div class="field">
+              <label>Read-Only NFC Tag UID (optional)</label>
+              <div class="uid-row">
+                <input type="text" data-studio-field="uid" value="${escapeHtml(d.uid)}" placeholder="e.g. A9E7A2E6" />
+                <button type="button" class="btn btn-sm" id="captureUidBtn" title="Capture latest UID from any RuneBox or RuneForge">📡 Capture</button>
+              </div>
+            </div>
+          </div>
+        `
+        : `
+          <div class="form-grid">
+            <div class="field">
+              <label>${escapeHtml(activeSubtype.label)} Title / Query</label>
+              <input type="text" data-studio-field="media" value="${escapeHtml(d.media)}" placeholder="${escapeHtml(activeSubtype.placeholder || "Exact title or URI")}" />
+            </div>
+            <div class="field">
+              <label>Display Title (Card Label)</label>
+              <input type="text" data-studio-field="title" value="${escapeHtml(d.title)}" placeholder="Defaults to media title" />
+            </div>
+            <div class="field">
+              <label>Subtitle (optional)</label>
+              <input type="text" data-studio-field="subtitle" value="${escapeHtml(d.subtitle)}" placeholder="e.g. 2009 · Warner Bros / Artist" />
+            </div>
+            <div class="field">
+              <label>Speaker Override (optional)</label>
+              <select data-studio-field="speaker_override">${this._buildOptions(players, d.speaker_override, "Portable (use each room's player)")}</select>
+            </div>
+            <div class="field">
+              <label>Volume % (0 = default)</label>
+              <input type="number" min="0" max="100" step="5" data-studio-field="volume" value="${escapeHtml(d.volume)}" />
+            </div>
+            <div class="field">
+              <label>Sleep Timer min (0 = off)</label>
+              <input type="number" min="0" max="120" step="5" data-studio-field="sleep_minutes" value="${escapeHtml(d.sleep_minutes)}" />
+            </div>
+            <div class="field">
+              <label>Read-Only NFC Tag UID (optional)</label>
+              <div class="uid-row">
+                <input type="text" data-studio-field="uid" value="${escapeHtml(d.uid)}" placeholder="e.g. A9E7A2E6" />
+                <button type="button" class="btn btn-sm" id="captureUidBtn" title="Capture latest UID from any RuneBox or RuneForge">📡 Capture</button>
+              </div>
+            </div>
+          </div>
+        `;
+
     return `
       <div class="detail-bar">
         <div class="detail-head">
           <button type="button" class="btn" id="studioBackBtn">${TRANSPORT_ICONS.back} Back</button>
           <div>
-            <h2>CR80 Card Studio</h2>
-            <p>54 × 85.6 mm · 300 DPI (${CR80_WIDTH} × ${CR80_HEIGHT} px) printable RuneShard designer</p>
+            <h2>RuneShard Studio</h2>
+            <p>Create, design &amp; burn CR80 cards (54 × 85.6 mm · ${CR80_WIDTH} × ${CR80_HEIGHT} px)</p>
           </div>
         </div>
+        <span class="shard-pv-bytes${ndefBytes > 220 ? " over" : ""}" id="studioByteBadge">${ndefBytes} / 220 B</span>
       </div>
       <div class="studio-grid">
         <div class="studio-preview-col">
@@ -3559,45 +3982,33 @@ class RuneCastPanel extends HTMLElement {
         </div>
         <div class="studio-form-col">
           <div class="studio-section">
-            <h3 class="settings-heading">1. Shard Details &amp; NFC UID</h3>
-            <div class="form-grid">
-              <div class="field">
-                <label>Display Title</label>
-                <input type="text" data-studio-field="title" value="${escapeHtml(d.title)}" placeholder="e.g. Harry Potter &amp; the Half-Blood Prince" />
-              </div>
-              <div class="field">
-                <label>Subtitle (optional)</label>
-                <input type="text" data-studio-field="subtitle" value="${escapeHtml(d.subtitle)}" placeholder="e.g. 2009 · Warner Bros / Artist" />
-              </div>
-              <div class="field">
-                <label>Action Type</label>
-                <select data-studio-field="action_type">${actionOpts}</select>
-              </div>
-              <div class="field">
-                <label>Media / Title / URI / Scene</label>
-                <input type="text" data-studio-field="media" value="${escapeHtml(d.media)}" placeholder="Exact Plex title, album, or scene entity" />
-              </div>
-              <div class="field">
-                <label>Volume % (0 = default)</label>
-                <input type="number" min="0" max="100" step="5" data-studio-field="volume" value="${escapeHtml(d.volume)}" />
-              </div>
-              <div class="field">
-                <label>Sleep Timer min (0 = off)</label>
-                <input type="number" min="0" max="120" step="5" data-studio-field="sleep_minutes" value="${escapeHtml(d.sleep_minutes)}" />
-              </div>
-              <div class="field">
-                <label>Speaker Override (optional)</label>
-                <select data-studio-field="speaker_override">${this._buildOptions(players, d.speaker_override, "Portable (use each room's player)")}</select>
-              </div>
-              <div class="field">
-                <label>Read-Only NFC Tag UID (optional)</label>
-                <div class="uid-row">
-                  <input type="text" data-studio-field="uid" value="${escapeHtml(d.uid)}" placeholder="e.g. A9E7A2E6" />
-                  <button type="button" class="btn btn-sm" id="captureUidBtn" title="Capture latest UID from any RuneBox or RuneForge">📡 Capture</button>
-                </div>
-              </div>
+            <h3 class="settings-heading">1. Shard Type &amp; Details</h3>
+            <div class="cat-picker-grid">
+              ${STYLE_CATEGORY_META.map(
+                (c) => `
+                <button type="button" class="cat-tile${activeCat === c.id ? " active" : ""}" data-studio-cat="${escapeHtml(c.id)}" style="--tile-color:${escapeHtml(c.color)};--tile-glow:${hexToGlow(c.color, 0.28)}">
+                  ${MONOLINE_ICONS[c.icon] || ""}
+                  <span>${escapeHtml(c.label)}</span>
+                </button>
+              `
+              ).join("")}
             </div>
-            <span class="hint">Bind a physical UID to make locked or read-only NFC cards (hotel keys, pre-printed tags) work seamlessly in RuneCast without writing NDEF text.</span>
+            ${
+              subtypes.length > 1
+                ? `
+              <div class="layout-pills">
+                ${subtypes
+                  .map(
+                    (s) =>
+                      `<button type="button" class="subtab-btn${d.action_type === s.type ? " active" : ""}" data-studio-subtype="${escapeHtml(s.type)}">${escapeHtml(s.label)}</button>`
+                  )
+                  .join("")}
+              </div>
+            `
+                : ""
+            }
+            ${typeSpecificFieldsHtml}
+            <span class="hint">Bind a physical UID to make locked or read-only NFC cards work seamlessly in RuneCast without writing NDEF text.</span>
           </div>
 
           <div class="studio-section">
@@ -3697,11 +4108,16 @@ class RuneCastPanel extends HTMLElement {
             </div>
           </div>
 
+          ${this._renderPendingBurnBanner()}
           <div class="save-bar">
             <button type="button" class="btn" id="studioCancelBtn">Cancel</button>
             <div class="btn-row">
-              <button type="button" class="btn" id="studioSaveForgeBtn">✦ Save &amp; Send to RuneForge</button>
-              <button type="button" class="btn btn-primary" id="studioSaveBtn">Save to Library</button>
+              <button type="button" class="btn" id="studioSaveBtn">Save to Library</button>
+              ${
+                forgeDev
+                  ? `<button type="button" class="btn btn-primary" id="studioSaveForgeBtn">✦ Save &amp; Burn on ${escapeHtml(forgeDev.name)}</button>`
+                  : ""
+              }
             </div>
           </div>
         </div>
@@ -3755,7 +4171,7 @@ class RuneCastPanel extends HTMLElement {
     this._bindEvents();
     if (this._view === "studio") {
       this._redrawStudioCanvas();
-    } else if (this._view === "library") {
+    } else if (this._view === "library" || (this._view === "device" && this._deviceTab === "forge")) {
       this._redrawLibraryCanvases();
     }
   }
@@ -4193,137 +4609,66 @@ class RuneCastPanel extends HTMLElement {
       });
     });
 
-    // Forge writer form
-    const writerForm = this.shadowRoot.querySelector(".writer-box");
-    if (writerForm) {
-      if (this._forgePrefill) {
-        const pf = this._forgePrefill;
-        this._forgePrefill = null;
-        writerForm.dataset.libraryId = pf.library_id || "";
-        const saveCb = writerForm.querySelector('[name="save_to_library"]');
-        if (saveCb && pf.library_id) saveCb.checked = false;
-        const sel = writerForm.querySelector('[name="action_type"]');
-        if (sel) {
-          if (pf.action_type === "cmd" && pf.media) {
-            const matchIdx = Array.from(sel.options).findIndex(
-              (opt) =>
-                opt.value === "cmd" &&
-                String(opt.dataset.fixed || "").toLowerCase() === String(pf.media).toLowerCase()
-            );
-            sel.selectedIndex = matchIdx >= 0 ? matchIdx : 0;
-          } else {
-            sel.value = pf.action_type || "album";
-          }
-        }
-        const med = writerForm.querySelector('[name="media"]');
-        if (med) med.value = pf.media || "";
-        const vol = writerForm.querySelector('[name="volume"]');
-        if (vol) vol.value = String(Number(pf.volume || 0));
-        const slp = writerForm.querySelector('[name="sleep_minutes"]');
-        if (slp) slp.value = String(Number(pf.sleep_minutes || 0));
-        const spk = writerForm.querySelector('[name="speaker_override"]');
-        if (spk) spk.value = pf.speaker_override || "";
-      }
-
-      const refresh = () => this._updateWriterPreview(writerForm);
-      writerForm.querySelectorAll("select, input").forEach((el) => {
-        el.addEventListener("input", refresh);
-        el.addEventListener("change", refresh);
-      });
-      refresh();
-
-      const designBtn = writerForm.querySelector("#forgeDesignCardBtn");
-      if (designBtn) {
-        designBtn.addEventListener("click", () => {
-          const select = writerForm.querySelector('[name="action_type"]');
-          const fixedCmd = select?.options[select.selectedIndex]?.dataset.fixed || "";
-          const fd = new FormData(writerForm);
-          const media = fixedCmd || String(fd.get("media") || "").trim();
-          this._openStudio(
-            {
-              title: media,
-              action_type: String(fd.get("action_type") || "album"),
-              media,
-              volume: Number(fd.get("volume") || 0),
-              sleep_minutes: Number(fd.get("sleep_minutes") || 0),
-              speaker_override: String(fd.get("speaker_override") || "").trim(),
-            },
-            "device"
-          );
+    // Overwrite confirmation guard buttons (shared between Forge tab & Studio)
+    this.shadowRoot.getElementById("cancelOverwriteBurnBtn")?.addEventListener("click", () => {
+      this._pendingBurnConfirm = null;
+      this._renderBody();
+    });
+    this.shadowRoot.getElementById("confirmOverwriteBurnBtn")?.addEventListener("click", async () => {
+      const pending = this._pendingBurnConfirm;
+      if (!pending) return;
+      const dev = this._defaultForgeDevice(pending.deviceId);
+      if (dev) {
+        await this._burnShardToForge(dev, pending.item, {
+          forceOverwrite: true,
+          navigateToForge: this._view === "studio",
         });
       }
+      this._renderBody();
+    });
 
-      writerForm.addEventListener("submit", async (ev) => {
-        ev.preventDefault();
-        const select = writerForm.querySelector('[name="action_type"]');
-        const chosenOpt = select?.options[select.selectedIndex];
-        const fixedCmd = chosenOpt?.dataset.fixed || "";
-        const fd = new FormData(writerForm);
-        const media = fixedCmd || String(fd.get("media") || "").trim();
-        if (!media) {
-          this._showToast("Enter a media title, URI, or scene first", true);
-          return;
-        }
-        const serviceData = {
-          action_type: String(fd.get("action_type")),
-          media,
-          volume: Number(fd.get("volume") || 0),
-          sleep_minutes: Number(fd.get("sleep_minutes") || 0),
-        };
-        const prefix = writerForm.dataset.writerPrefix;
-        if (prefix) serviceData.device_prefix = prefix;
-        const spk = String(fd.get("speaker_override") || "").trim();
-        if (spk) serviceData.speaker_override = spk;
-
-        const saveToLib = Boolean(writerForm.querySelector('[name="save_to_library"]')?.checked);
-        try {
-          await this._hass.callService("runecast", "write_shard", serviceData);
-          if (saveToLib) {
-            try {
-              const existingId = writerForm.dataset.libraryId || "";
-              const existingItem = existingId
-                ? (this._library || []).find((it) => it.id === existingId)
-                : null;
-              const savedResp = await this._hass.callWS({
-                type: "runecast/library_save",
-                item: {
-                  id: existingId || undefined,
-                  title: existingItem?.title || media,
-                  subtitle: existingItem?.subtitle || "",
-                  action_type: serviceData.action_type,
-                  media: serviceData.media,
-                  volume: serviceData.volume,
-                  sleep_minutes: serviceData.sleep_minutes,
-                  speaker_override: serviceData.speaker_override || "",
-                  uid: existingItem?.uid || "",
-                  artwork_url: existingItem?.artwork_url || "",
-                  card_style: existingItem?.card_style || undefined,
-                },
-              });
-              if (Array.isArray(savedResp?.items)) {
-                this._library = savedResp.items;
-                this._libraryLoaded = true;
-                if (this._data) this._data.library_count = this._library.length;
-                this._syncLibraryUidMap();
-                const libBtn = this.shadowRoot?.getElementById("libraryBtn");
-                if (libBtn) {
-                  libBtn.innerHTML = `✦ Library <span class="btn-count">${this._library.length}</span>`;
-                }
-              }
-            } catch {
-              // Non-admin or library save error shouldn't block arming the writer
-            }
-          }
-          this._showToast(
-            saveToLib
-              ? "RuneForge armed & saved to Library — tap a blank RuneShard to write"
-              : "RuneForge armed — tap a blank RuneShard to write"
-          );
-        } catch (err) {
-          this._showToast(`Error: ${err?.message || "Write failed"}`, true);
+    // Streamlined Forge tab bindings
+    this.shadowRoot.getElementById("forgeNewShardBtn")?.addEventListener("click", () => {
+      const dev = this._findDevice(this._selectedDeviceId);
+      this._openStudio({}, "device", dev?.device_id || "");
+    });
+    const forgeLibSearch = this.shadowRoot.getElementById("forgeLibSearch");
+    if (forgeLibSearch) {
+      forgeLibSearch.addEventListener("input", () => {
+        this._forgeLibQuery = forgeLibSearch.value;
+        this._renderBody();
+        const nextInput = this.shadowRoot.getElementById("forgeLibSearch");
+        if (nextInput) {
+          nextInput.focus();
+          const len = nextInput.value.length;
+          nextInput.setSelectionRange(len, len);
         }
       });
     }
+    this.shadowRoot.querySelectorAll("[data-forge-lib-cat]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        this._forgeLibCategory = btn.dataset.forgeLibCat || "all";
+        this._renderBody();
+      });
+    });
+    this.shadowRoot.querySelectorAll("[data-forge-burn-id]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const item = this._library.find((it) => it.id === btn.dataset.forgeBurnId);
+        const dev = this._findDevice(this._selectedDeviceId);
+        if (item && dev) {
+          await this._burnShardToForge(dev, item);
+        }
+      });
+    });
+    this.shadowRoot.querySelectorAll("[data-forge-edit-id]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const item = this._library.find((it) => it.id === btn.dataset.forgeEditId);
+        const dev = this._findDevice(this._selectedDeviceId);
+        if (item) {
+          this._openStudio(item, "device", dev?.device_id || "");
+        }
+      });
+    });
 
     // Writer status action buttons (Cancel / Format / Erase)
     this.shadowRoot.querySelectorAll("[data-press-button]").forEach((btn) => {
@@ -4566,6 +4911,55 @@ class RuneCastPanel extends HTMLElement {
     this.shadowRoot.getElementById("studioBackBtn")?.addEventListener("click", studioBack);
     this.shadowRoot.getElementById("studioCancelBtn")?.addEventListener("click", studioBack);
 
+    // Studio Category Tiles, Subtype Pills & Control Command Buttons
+    this.shadowRoot.querySelectorAll("[data-studio-cat]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (!this._studioDraft) return;
+        const cat = btn.dataset.studioCat;
+        const subs = SHARD_SUBTYPES_BY_CATEGORY[cat] || SHARD_SUBTYPES_BY_CATEGORY.music;
+        const prevCat = libraryCategoryForType(this._studioDraft.action_type);
+        this._studioDraft.action_type = subs[0].type;
+        if (cat !== "audiobook") this._studioArtSource = "auto";
+        if (cat === "controls" && prevCat !== "controls") {
+          this._studioDraft.media = "play_pause";
+          if (!this._studioDraft.title) this._studioDraft.title = "Play / Pause";
+          this._studioDraft.volume = 0;
+          this._studioDraft.sleep_minutes = 0;
+        } else if (prevCat === "controls" && cat !== "controls") {
+          this._studioDraft.media = "";
+        }
+        if (cat === "scene" && prevCat !== "scene" && !String(this._studioDraft.media || "").startsWith("scene.")) {
+          this._studioDraft.media = "";
+        }
+        if (!this._studioDraft.id && !this._studioStyleTouched) {
+          this._studioDraft.card_style = this._defaultStyleForActionType(this._studioDraft.action_type);
+        }
+        this._renderBody();
+      });
+    });
+
+    this.shadowRoot.querySelectorAll("[data-studio-subtype]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (!this._studioDraft) return;
+        this._studioDraft.action_type = btn.dataset.studioSubtype;
+        if (this._studioDraft.action_type !== "audiobook") this._studioArtSource = "auto";
+        if (!this._studioDraft.id && !this._studioStyleTouched) {
+          this._studioDraft.card_style = this._defaultStyleForActionType(this._studioDraft.action_type);
+        }
+        this._renderBody();
+      });
+    });
+
+    this.shadowRoot.querySelectorAll("[data-studio-cmd]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (!this._studioDraft) return;
+        this._studioDraft.action_type = "cmd";
+        this._studioDraft.media = btn.dataset.studioCmd;
+        this._studioDraft.title = btn.dataset.cmdLabel || btn.dataset.studioCmd;
+        this._renderBody();
+      });
+    });
+
     this.shadowRoot.querySelectorAll("[data-studio-field]").forEach((el) => {
       const evt = el.tagName === "SELECT" ? "change" : "input";
       el.addEventListener(evt, () => {
@@ -4575,18 +4969,14 @@ class RuneCastPanel extends HTMLElement {
           this._studioDraft[field] = Number(el.value || 0);
         } else if (field === "uid") {
           this._studioDraft[field] = normalizeUidClient(el.value);
-        } else if (field === "action_type") {
-          this._studioDraft[field] = el.value;
-          if (el.value !== "audiobook") this._studioArtSource = "auto";
-          if (!this._studioDraft.id && !this._studioStyleTouched) {
-            this._studioDraft.card_style = this._defaultStyleForActionType(el.value);
-            this._renderBody();
-            return;
-          }
-          this._renderBody();
-          return;
         } else {
           this._studioDraft[field] = el.value;
+        }
+        const badge = this.shadowRoot?.getElementById("studioByteBadge");
+        if (badge) {
+          const n = computeNdefByteLen(this._studioDraft);
+          badge.textContent = `${n} / 220 B`;
+          badge.classList.toggle("over", n > 220);
         }
         this._redrawStudioCanvas();
       });
@@ -4844,9 +5234,15 @@ class RuneCastPanel extends HTMLElement {
         const savedItem = resp?.item || d;
         this._showToast(`Saved "${savedItem.title || savedItem.media}" to Library`);
         if (andForge) {
-          this._sendItemToForge(savedItem);
+          const forgeDev = this._defaultForgeDevice(this._studioForgeDeviceId);
+          if (forgeDev) {
+            await this._burnShardToForge(forgeDev, savedItem, { navigateToForge: true });
+          } else {
+            this._view = "library";
+            this._renderBody();
+          }
         } else {
-          this._view = "library";
+          this._view = this._studioReturnView === "device" && this._selectedDeviceId ? "device" : "library";
           this._renderBody();
         }
       } catch (err) {

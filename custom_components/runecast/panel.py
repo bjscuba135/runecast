@@ -587,6 +587,7 @@ async def ws_runecast_overview(
             "lights": _list_lights_with_meta(hass),
             "remotes": _list_entities_for_domain(hass, "remote"),
             "buttons": _list_entities_for_domain(hass, "button"),
+            "scenes": _list_entities_for_domain(hass, "scene"),
             "pre_video_actions": _list_pre_video_actions(hass),
             "tv_power_entities": _list_tv_power_entities(hass),
             "action_labels": [
