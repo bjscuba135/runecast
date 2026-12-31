@@ -9,7 +9,7 @@ FLASHER_URL = "https://bjscuba135.github.io/runecast/"
 PANEL_URL_PATH = "runecast"
 PANEL_STATIC_URL = "/runecast-static/runecast-panel.js"
 PANEL_ICONS_URL = "/runecast-static/icons"
-PANEL_VERSION = "0.1.0-beta.24"
+PANEL_VERSION = "0.1.0-beta.25"
 
 # Config / Options keys
 CONF_NAME = "name"

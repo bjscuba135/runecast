@@ -293,30 +293,68 @@ function wrapCanvasLines(ctx, text, maxWidth, maxLines = 2) {
   return lines.slice(0, maxLines);
 }
 
-function drawCoverImage(ctx, img, dx, dy, dw, dh, style) {
-  const zoom = Math.max(1.0, Math.min(2.5, Number(style?.zoom || 1.0)));
-  const offX = Math.max(-50, Math.min(50, Number(style?.offset_x || 0))) / 100;
-  const offY = Math.max(-50, Math.min(50, Number(style?.offset_y || 0))) / 100;
+function drawBlurredAmbientBackdrop(ctx, img, dx, dy, dw, dh, s, isLight) {
+  ctx.save();
   const imgRatio = img.width / Math.max(1, img.height);
   const boxRatio = dw / Math.max(1, dh);
-  let drawW = dw;
-  let drawH = dh;
+  const overscan = 1.14;
+  let bgW = dw;
+  let bgH = dh;
   if (imgRatio > boxRatio) {
-    drawH = dh * zoom;
-    drawW = drawH * imgRatio;
+    bgH = dh * overscan;
+    bgW = bgH * imgRatio;
   } else {
-    drawW = dw * zoom;
-    drawH = drawW / imgRatio;
+    bgW = dw * overscan;
+    bgH = bgW / imgRatio;
   }
-  const x = dx + (dw - drawW) / 2 + offX * dw;
-  const y = dy + (dh - drawH) / 2 + offY * dh;
-  ctx.drawImage(img, x, y, drawW, drawH);
+  if (typeof ctx.filter === "string") {
+    ctx.filter = `blur(${Math.max(8, Math.round(18 * s))}px)`;
+  }
+  ctx.drawImage(img, dx + (dw - bgW) / 2, dy + (dh - bgH) / 2, bgW, bgH);
+  if (typeof ctx.filter === "string") {
+    ctx.filter = "none";
+  }
+  ctx.fillStyle = isLight ? "rgba(248,250,252,0.52)" : "rgba(11,14,20,0.44)";
+  ctx.fillRect(dx, dy, dw, dh);
+  ctx.restore();
+}
+
+function drawFramedImage(ctx, img, dx, dy, dw, dh, style, fitMode, isLight, s = 1, drawAmbient = true) {
+  const zoom = Math.max(0.7, Math.min(2.5, Number(style?.zoom || 1.0)));
+  const offX = Math.max(-50, Math.min(50, Number(style?.offset_x || 0))) / 100;
+  const offY = Math.max(-50, Math.min(50, Number(style?.offset_y || 0))) / 100;
+  const imgW = Math.max(1, img.width);
+  const imgH = Math.max(1, img.height);
+  if (fitMode === "contain") {
+    if (drawAmbient) {
+      drawBlurredAmbientBackdrop(ctx, img, dx, dy, dw, dh, s, isLight);
+    }
+    const baseScale = Math.min(dw / imgW, dh / imgH);
+    const drawW = imgW * baseScale * zoom;
+    const drawH = imgH * baseScale * zoom;
+    const x = dx + (dw - drawW) / 2 + offX * dw;
+    const y = dy + (dh - drawH) / 2 + offY * dh;
+    ctx.save();
+    ctx.shadowColor = "rgba(0,0,0,0.42)";
+    ctx.shadowBlur = 18 * s;
+    ctx.drawImage(img, x, y, drawW, drawH);
+    ctx.restore();
+  } else {
+    const baseScale = Math.max(dw / imgW, dh / imgH);
+    const drawW = imgW * baseScale * zoom;
+    const drawH = imgH * baseScale * zoom;
+    const x = dx + (dw - drawW) / 2 + offX * dw;
+    const y = dy + (dh - drawH) / 2 + offY * dh;
+    ctx.drawImage(img, x, y, drawW, drawH);
+  }
 }
 
 function drawCr80CardToCanvas(ctx, x, y, w, h, item, imgEl) {
   const meta = CATEGORY_META[item?.action_type] || { color: "#F59E0B", label: "RuneShard", icon: "music" };
   const style = item?.card_style || {};
   const layout = ["obsidian", "poster", "light"].includes(style.layout) ? style.layout : "obsidian";
+  const fitPref = ["auto", "contain", "cover"].includes(style.fit) ? style.fit : "auto";
+  const imgRatio = imgEl ? imgEl.width / Math.max(1, imgEl.height) : 1;
   const accent = /^#[0-9A-Fa-f]{6}$/.test(String(style.accent || "")) ? style.accent.toUpperCase() : meta.color;
   const title = String(item?.title || item?.media || "Untitled RuneShard").trim();
   const subtitle = String(item?.subtitle || "").trim();
@@ -343,8 +381,19 @@ function drawCr80CardToCanvas(ctx, x, y, w, h, item, imgEl) {
 
   // Artwork area
   if (layout === "poster") {
-    if (imgEl) {
-      drawCoverImage(ctx, imgEl, 0, 0, w, h, style);
+    if (imgEl && (fitPref === "contain" || (fitPref === "auto" && imgRatio > 0.85))) {
+      drawBlurredAmbientBackdrop(ctx, imgEl, 0, 0, w, h, s, false);
+      const zoneX = 28 * s;
+      const zoneY = 108 * s;
+      const zoneW = w - 56 * s;
+      const zoneH = h - 320 * s;
+      ctx.save();
+      roundedRectPath(ctx, zoneX, zoneY, zoneW, zoneH, 18 * s);
+      ctx.clip();
+      drawFramedImage(ctx, imgEl, zoneX, zoneY, zoneW, zoneH, style, "contain", false, s, false);
+      ctx.restore();
+    } else if (imgEl) {
+      drawFramedImage(ctx, imgEl, 0, 0, w, h, style, "cover", false, s, false);
     } else {
       const rGrad = ctx.createRadialGradient(w * 0.5, h * 0.36, 12 * s, w * 0.5, h * 0.42, w * 0.72);
       rGrad.addColorStop(0, hexToGlow(accent, 0.42));
@@ -353,23 +402,33 @@ function drawCr80CardToCanvas(ctx, x, y, w, h, item, imgEl) {
       ctx.fillRect(0, 0, w, h);
       drawMonolineCanvasIcon(ctx, meta.icon, w * 0.5, h * 0.4, 210 * s, accent);
     }
-    const scrim = ctx.createLinearGradient(0, h * 0.48, 0, h);
+    const scrim = ctx.createLinearGradient(0, h * 0.56, 0, h);
     scrim.addColorStop(0, "rgba(11,14,20,0)");
     scrim.addColorStop(0.45, "rgba(11,14,20,0.68)");
     scrim.addColorStop(1, "rgba(11,14,20,0.96)");
     ctx.fillStyle = scrim;
-    ctx.fillRect(0, h * 0.48, w, h * 0.52);
+    ctx.fillRect(0, h * 0.56, w, h * 0.44);
   } else {
     const pad = 42 * s;
+    const isPortrait = Boolean(imgEl) && imgRatio < 0.85;
     const artX = pad;
-    const artY = 122 * s;
     const artW = w - pad * 2;
-    const artH = 602 * s;
+    const artY = isPortrait ? 114 * s : 128 * s;
+    const artH = isPortrait ? 626 * s : 554 * s;
+    const fitMode = isPortrait
+      ? fitPref === "cover"
+        ? "cover"
+        : "contain"
+      : fitPref === "auto"
+      ? imgRatio >= 0.92 && imgRatio <= 1.08
+        ? "cover"
+        : "contain"
+      : fitPref;
     ctx.save();
     roundedRectPath(ctx, artX, artY, artW, artH, 22 * s);
     ctx.clip();
     if (imgEl) {
-      drawCoverImage(ctx, imgEl, artX, artY, artW, artH, style);
+      drawFramedImage(ctx, imgEl, artX, artY, artW, artH, style, fitMode, layout === "light", s, true);
     } else {
       const rGrad = ctx.createRadialGradient(
         artX + artW * 0.5,
@@ -461,11 +520,11 @@ function drawCr80CardToCanvas(ctx, x, y, w, h, item, imgEl) {
   const nh = 96 * s;
   const cham = 30 * s;
   ctx.beginPath();
-  ctx.moveTo(0, 0);
-  ctx.lineTo(nw, 0);
+  ctx.moveTo(-4 * s, -4 * s);
+  ctx.lineTo(nw, -4 * s);
   ctx.lineTo(nw, nh - cham);
   ctx.lineTo(nw - cham, nh);
-  ctx.lineTo(0, nh);
+  ctx.lineTo(-4 * s, nh);
   ctx.closePath();
   ctx.fillStyle = accent;
   ctx.fill();
@@ -1525,39 +1584,13 @@ class RuneCastPanel extends HTMLElement {
         .lib-card.is-selected { border-color: var(--rc-amber); box-shadow: 0 0 0 1px var(--rc-amber), 0 10px 26px rgba(245,158,11,0.15); }
         .lib-face {
           position: relative;
-          aspect-ratio: 54 / 85.6;
-          border-radius: 13px;
+          aspect-ratio: 638 / 1011;
+          border-radius: 14px;
           overflow: hidden;
-          border: 2.5px solid var(--card-accent, #F59E0B);
-          background: radial-gradient(circle at 50% 35%, var(--card-glow, rgba(245,158,11,0.22)), #0b0e14 75%);
           cursor: pointer;
-          display: flex;
-          flex-direction: column;
-          justify-content: flex-end;
+          background: #0b0e14;
         }
-        .lib-face.layout-light { background: #f8fafc; color: #0f172a; }
-        .lib-face img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-        .lib-face-emblem { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--card-accent, #F59E0B); opacity: 0.85; padding-bottom: 18%; }
-        .lib-face-emblem svg { width: 54px; height: 54px; }
-        .lib-face-scrim { position: relative; z-index: 2; padding: 28px 11px 11px; background: linear-gradient(to top, rgba(11,14,20,0.96) 28%, rgba(11,14,20,0.6) 72%, rgba(11,14,20,0)); }
-        .lib-face.layout-light .lib-face-scrim { background: linear-gradient(to top, rgba(248,250,252,0.96) 35%, rgba(248,250,252,0.75) 75%, rgba(248,250,252,0)); }
-        .lib-face-title { font-size: 13px; font-weight: 800; line-height: 1.2; word-break: break-word; }
-        .lib-face-sub { font-size: 10px; opacity: 0.78; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-        .lib-notch {
-          position: absolute;
-          top: 0;
-          left: 0;
-          z-index: 3;
-          width: 38px;
-          height: 30px;
-          background: var(--card-accent, #F59E0B);
-          color: #11151e;
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          clip-path: polygon(0 0, 100% 0, 100% 70%, 74% 100%, 0 100%);
-        }
-        .lib-face.layout-light .lib-notch { color: #ffffff; }
+        .lib-face-canvas { width: 100%; height: 100%; display: block; }
         .lib-select-check {
           position: absolute;
           top: 7px;
@@ -1582,7 +1615,7 @@ class RuneCastPanel extends HTMLElement {
         .artwork-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 10px; }
         .art-pick { background: var(--rc-inset); border: 1.5px solid rgba(255,255,255,0.1); border-radius: 10px; overflow: hidden; padding: 0; cursor: pointer; text-align: left; color: var(--rc-text); transition: border-color 0.14s ease, transform 0.12s ease; }
         .art-pick:hover { border-color: var(--rc-amber); transform: translateY(-1px); }
-        .art-pick img { width: 100%; height: 112px; object-fit: cover; display: block; background: #0b0e14; }
+        .art-pick img { width: 100%; height: 112px; object-fit: contain; display: block; background: #0b0e14; }
         .art-pick-meta { padding: 5px 6px; font-size: 10px; line-height: 1.25; }
         .art-pick-title { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .art-pick-sub { color: var(--rc-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1775,6 +1808,7 @@ class RuneCastPanel extends HTMLElement {
       artwork_url: prefill.artwork_url || "",
       card_style: {
         layout: ["obsidian", "poster", "light"].includes(style.layout) ? style.layout : "obsidian",
+        fit: ["auto", "contain", "cover"].includes(style.fit) ? style.fit : "auto",
         accent: /^#[0-9A-Fa-f]{6}$/.test(String(style.accent || "")) ? String(style.accent).toUpperCase() : "",
         zoom: Number(style.zoom || 1.0),
         offset_x: Number(style.offset_x || 0),
@@ -1860,6 +1894,28 @@ class RuneCastPanel extends HTMLElement {
       this._studioDraft,
       imgEl
     );
+  }
+
+  _redrawLibraryCanvases() {
+    const canvases = this.shadowRoot?.querySelectorAll("canvas[data-lib-canvas-id]");
+    if (!canvases || !canvases.length) return;
+    const byId = new Map((this._library || []).map((it) => [it.id, it]));
+    canvases.forEach((canvas) => {
+      const item = byId.get(canvas.dataset.libCanvasId);
+      if (!item) return;
+      const ctx = canvas.getContext("2d");
+      const cached = item.artwork_url ? this._studioImageCache.get(item.artwork_url) || null : null;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      drawCr80CardToCanvas(ctx, 0, 0, canvas.width, canvas.height, item, cached);
+      if (item.artwork_url && !cached) {
+        this._loadImageCached(item.artwork_url).then((imgEl) => {
+          if (!imgEl || !canvas.isConnected) return;
+          const nextCtx = canvas.getContext("2d");
+          nextCtx.clearRect(0, 0, canvas.width, canvas.height);
+          drawCr80CardToCanvas(nextCtx, 0, 0, canvas.width, canvas.height, item, imgEl);
+        });
+      }
+    });
   }
 
   async _exportSingleCr80Png(item) {
@@ -3175,26 +3231,13 @@ class RuneCastPanel extends HTMLElement {
       ? `<div class="lib-grid">${items
           .map((item) => {
             const meta = CATEGORY_META[item.action_type] || { color: "#F59E0B", label: item.action_type };
-            const style = item.card_style || {};
-            const accent = /^#[0-9A-Fa-f]{6}$/.test(String(style.accent || "")) ? style.accent : meta.color;
-            const layout = style.layout || "obsidian";
             const isSel = this._librarySelectedIds.has(item.id);
-            const showSub = style.show_subtitle !== false && Boolean(item.subtitle);
             const confirmingDel = this._libraryDeleteConfirmId === item.id;
             return `
               <div class="lib-card${isSel ? " is-selected" : ""}">
-                <div class="lib-face layout-${escapeHtml(layout)}" style="--card-accent:${escapeHtml(accent)};--card-glow:${hexToGlow(accent, 0.28)}" data-edit-shard="${escapeHtml(item.id)}" title="Open in Card Studio">
-                  <span class="lib-notch">${iconForShard(item.action_type)}</span>
+                <div class="lib-face" data-edit-shard="${escapeHtml(item.id)}" title="Open in Card Studio">
+                  <canvas class="lib-face-canvas" width="319" height="506" data-lib-canvas-id="${escapeHtml(item.id)}"></canvas>
                   <input type="checkbox" class="lib-select-check" data-select-shard="${escapeHtml(item.id)}" ${isSel ? "checked" : ""} title="Select for A4 print sheet" />
-                  ${
-                    item.artwork_url
-                      ? `<img src="${escapeHtml(item.artwork_url)}" alt="" />`
-                      : `<div class="lib-face-emblem">${iconForShard(item.action_type)}</div>`
-                  }
-                  <div class="lib-face-scrim">
-                    <div class="lib-face-title">${escapeHtml(item.title || item.media)}</div>
-                    ${showSub ? `<div class="lib-face-sub">${escapeHtml(item.subtitle)}</div>` : ""}
-                  </div>
                 </div>
                 <div class="lib-meta-row">
                   <span>${escapeHtml(meta.label)}</span>
@@ -3391,6 +3434,14 @@ class RuneCastPanel extends HTMLElement {
               <button type="button" class="subtab-btn${st.layout === "poster" ? " active" : ""}" data-studio-layout="poster">Full-Bleed Poster</button>
               <button type="button" class="subtab-btn${st.layout === "light" ? " active" : ""}" data-studio-layout="light">Minimalist Light</button>
             </div>
+            <div class="field">
+              <label>Artwork Fit</label>
+              <div class="layout-pills">
+                <button type="button" class="subtab-btn${(st.fit || "auto") === "auto" ? " active" : ""}" data-studio-fit="auto">Auto (Smart)</button>
+                <button type="button" class="subtab-btn${st.fit === "contain" ? " active" : ""}" data-studio-fit="contain">Fit Full Art</button>
+                <button type="button" class="subtab-btn${st.fit === "cover" ? " active" : ""}" data-studio-fit="cover">Fill / Crop</button>
+              </div>
+            </div>
             <div class="form-grid">
               <div class="field">
                 <label>Accent Colour</label>
@@ -3411,7 +3462,7 @@ class RuneCastPanel extends HTMLElement {
               </div>
               <div class="field">
                 <div class="slider-head"><label>Artwork Zoom</label><span class="vol-pill" id="studioZoomVal">${Number(st.zoom || 1).toFixed(2)}×</span></div>
-                <input type="range" min="1" max="2.2" step="0.05" data-studio-style-num="zoom" value="${escapeHtml(st.zoom || 1)}" />
+                <input type="range" min="0.7" max="2.5" step="0.05" data-studio-style-num="zoom" value="${escapeHtml(st.zoom || 1)}" />
               </div>
               <div class="field">
                 <div class="slider-head"><label>Pan X</label><span class="vol-pill" id="studioOffXVal">${Number(st.offset_x || 0)}</span></div>
@@ -3482,6 +3533,8 @@ class RuneCastPanel extends HTMLElement {
     this._bindEvents();
     if (this._view === "studio") {
       this._redrawStudioCanvas();
+    } else if (this._view === "library") {
+      this._redrawLibraryCanvases();
     }
   }
 
@@ -4233,6 +4286,14 @@ class RuneCastPanel extends HTMLElement {
       btn.addEventListener("click", () => {
         if (!this._studioDraft) return;
         this._studioDraft.card_style.layout = btn.dataset.studioLayout;
+        this._renderBody();
+      });
+    });
+
+    this.shadowRoot.querySelectorAll("[data-studio-fit]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (!this._studioDraft) return;
+        this._studioDraft.card_style.fit = btn.dataset.studioFit;
         this._renderBody();
       });
     });

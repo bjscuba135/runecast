@@ -15,6 +15,7 @@ from .ndef import ShardPayload, encode_shard_payload
 
 MAX_ARTWORK_DATA_URL_CHARS = 350_000
 VALID_CARD_LAYOUTS: frozenset[str] = frozenset({"obsidian", "poster", "light"})
+VALID_CARD_FITS: frozenset[str] = frozenset({"auto", "contain", "cover"})
 VALID_LIBRARY_CATEGORIES: frozenset[str] = frozenset(
     {"all", "music", "audiobook", "film", "tv", "controls", "scene"}
 )
@@ -123,18 +124,122 @@ def normalize_card_style(raw: dict[str, Any] | None) -> dict[str, Any]:
     raw_layout = str(src.get("layout", "obsidian")).strip().lower()
     layout = raw_layout if raw_layout in VALID_CARD_LAYOUTS else "obsidian"
 
+    raw_fit = str(src.get("fit", "auto")).strip().lower()
+    fit = raw_fit if raw_fit in VALID_CARD_FITS else "auto"
+
     raw_accent = str(src.get("accent", "") or "").strip()
     accent = raw_accent.upper() if _HEX_COLOR_RE.match(raw_accent) else ""
 
     show_sub = src.get("show_subtitle", True)
     return {
         "layout": layout,
+        "fit": fit,
         "accent": accent,
-        "zoom": _clamp_float(src.get("zoom", 1.0), 1.0, 2.5, 1.0),
+        "zoom": _clamp_float(src.get("zoom", 1.0), 0.7, 2.5, 1.0),
         "offset_x": _clamp_int(src.get("offset_x", 0), -50, 50, 0),
         "offset_y": _clamp_int(src.get("offset_y", 0), -50, 50, 0),
         "show_subtitle": bool(show_sub) if show_sub is not None else True,
     }
+
+
+def simplify_artwork_query(query: str) -> list[str]:
+    """Return deduplicated artwork search query variants for graceful fallbacks."""
+    raw = str(query or "").strip()
+    if not raw:
+        return []
+    variants: list[str] = []
+    seen: set[str] = set()
+
+    def _add(val: str) -> None:
+        cleaned = re.sub(r"\s+", " ", val).strip()
+        if len(cleaned) < 2:
+            return
+        low = cleaned.lower()
+        if low not in seen:
+            seen.add(low)
+            variants.append(cleaned)
+
+    _add(raw)
+    # Remove parenthetical content e.g. "Harry Potter (2009)" -> "Harry Potter"
+    no_parens = re.sub(r"\([^)]*\)", " ", raw)
+    # Replace punctuation/dashes/colons with spaces
+    no_punct = re.sub(r"[:\-–—.,!?&/'\"()]+", " ", no_parens)
+    _add(no_punct)
+    # Prefix before colon or opening parenthesis
+    prefix = re.split(r"[:(]", raw, maxsplit=1)[0]
+    _add(prefix)
+    return variants
+
+
+def extract_plex_search_candidates(
+    payload: dict[str, Any] | None, action_type: str = "", limit: int = 8
+) -> list[dict[str, str]]:
+    """Parse Plex ``/hubs/search`` or ``/search`` JSON payloads into artwork candidates."""
+    if not isinstance(payload, dict):
+        return []
+    mc = payload.get("MediaContainer")
+    if not isinstance(mc, dict):
+        return []
+
+    act = str(action_type or "").strip().lower()
+    wanted_types: set[str] | None = None
+    if act == "plex_film":
+        wanted_types = {"movie"}
+    elif act in {"plex_show", "plex_shuffle"}:
+        wanted_types = {"show"}
+    allowed_types = {"movie", "show", "season", "album"}
+
+    raw_items: list[dict[str, Any]] = []
+    hubs = mc.get("Hub")
+    if isinstance(hubs, list):
+        for hub in hubs:
+            if not isinstance(hub, dict):
+                continue
+            meta = hub.get("Metadata")
+            if isinstance(meta, list):
+                raw_items.extend(m for m in meta if isinstance(m, dict))
+    top_meta = mc.get("Metadata")
+    if isinstance(top_meta, list):
+        raw_items.extend(m for m in top_meta if isinstance(m, dict))
+
+    candidates: list[dict[str, str]] = []
+    seen_keys: set[tuple[str, str]] = set()
+    for item in raw_items:
+        item_type = str(item.get("type") or "").strip().lower()
+        if wanted_types is not None and item_type not in wanted_types:
+            continue
+        if item_type not in allowed_types:
+            continue
+        title = str(item.get("title") or "").strip()
+        if not title:
+            continue
+        year = item.get("year")
+        lib_title = str(item.get("librarySectionTitle") or "").strip()
+        subtitle = " · ".join(p for p in (str(year) if year else "", lib_title) if p)
+        key = (title.lower(), subtitle.lower())
+        if key in seen_keys:
+            continue
+        thumb_path = str(
+            item.get("thumb")
+            or item.get("parentThumb")
+            or item.get("grandparentThumb")
+            or ""
+        ).strip()
+        if not thumb_path:
+            continue
+        seen_keys.add(key)
+        candidates.append(
+            {
+                "title": title,
+                "subtitle": subtitle,
+                "source": "Plex",
+                "media_title": title,
+                "thumb_path": thumb_path,
+            }
+        )
+        if len(candidates) >= limit:
+            break
+    return candidates
 
 
 def library_category_for_type(action_type: str) -> str:

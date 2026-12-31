@@ -25,6 +25,7 @@ lib_mod = sys.modules["runecast_lib_test_pkg.library"]
 MAX_ARTWORK_DATA_URL_CHARS = lib_mod.MAX_ARTWORK_DATA_URL_CHARS
 classify_nfc_tag = lib_mod.classify_nfc_tag
 delete_shard_item = lib_mod.delete_shard_item
+extract_plex_search_candidates = lib_mod.extract_plex_search_candidates
 filter_shard_items = lib_mod.filter_shard_items
 find_shard_by_uid = lib_mod.find_shard_by_uid
 library_category_for_type = lib_mod.library_category_for_type
@@ -33,6 +34,7 @@ normalize_shard_item = lib_mod.normalize_shard_item
 normalize_uid = lib_mod.normalize_uid
 shard_item_to_ndef_string = lib_mod.shard_item_to_ndef_string
 shard_item_to_payload = lib_mod.shard_item_to_payload
+simplify_artwork_query = lib_mod.simplify_artwork_query
 upsert_shard_item = lib_mod.upsert_shard_item
 
 
@@ -52,6 +54,7 @@ class TestRuneShardLibrary(unittest.TestCase):
             defaults,
             {
                 "layout": "obsidian",
+                "fit": "auto",
                 "accent": "",
                 "zoom": 1.0,
                 "offset_x": 0,
@@ -62,6 +65,7 @@ class TestRuneShardLibrary(unittest.TestCase):
         custom = normalize_card_style(
             {
                 "layout": "POSTER",
+                "fit": "CONTAIN",
                 "accent": "#ff55aa",
                 "zoom": 4.2,
                 "offset_x": -99,
@@ -70,16 +74,22 @@ class TestRuneShardLibrary(unittest.TestCase):
             }
         )
         self.assertEqual(custom["layout"], "poster")
+        self.assertEqual(custom["fit"], "contain")
         self.assertEqual(custom["accent"], "#FF55AA")
         self.assertEqual(custom["zoom"], 2.5)
         self.assertEqual(custom["offset_x"], -50)
         self.assertEqual(custom["offset_y"], 50)
         self.assertFalse(custom["show_subtitle"])
 
-        invalid = normalize_card_style({"layout": "neon", "accent": "red", "zoom": 0.2})
+        zoomed_out = normalize_card_style({"fit": "cover", "zoom": 0.75})
+        self.assertEqual(zoomed_out["fit"], "cover")
+        self.assertEqual(zoomed_out["zoom"], 0.75)
+
+        invalid = normalize_card_style({"layout": "neon", "fit": "stretch", "accent": "red", "zoom": 0.2})
         self.assertEqual(invalid["layout"], "obsidian")
+        self.assertEqual(invalid["fit"], "auto")
         self.assertEqual(invalid["accent"], "")
-        self.assertEqual(invalid["zoom"], 1.0)
+        self.assertEqual(invalid["zoom"], 0.7)
 
     def test_normalize_shard_item_and_validation(self) -> None:
         item = normalize_shard_item(
@@ -232,6 +242,97 @@ class TestRuneShardLibrary(unittest.TestCase):
         self.assertEqual(classify_nfc_tag("0102030405060708090A")["label"], "ISO-14443A (10B)")
         self.assertEqual(classify_nfc_tag("unknown")["label"], "")
         self.assertEqual(classify_nfc_tag("")["label"], "")
+
+    def test_simplify_artwork_query(self) -> None:
+        self.assertEqual(simplify_artwork_query("   "), [])
+        self.assertEqual(simplify_artwork_query("Dune"), ["Dune"])
+        self.assertEqual(
+            simplify_artwork_query("Dune: Part Three"),
+            ["Dune: Part Three", "Dune Part Three", "Dune"],
+        )
+        self.assertEqual(
+            simplify_artwork_query("Harry Potter (2009)"),
+            ["Harry Potter (2009)", "Harry Potter"],
+        )
+
+    def test_extract_plex_search_candidates(self) -> None:
+        hubs_payload = {
+            "MediaContainer": {
+                "Hub": [
+                    {
+                        "type": "movie",
+                        "Metadata": [
+                            {
+                                "type": "movie",
+                                "title": "Dune",
+                                "year": 2021,
+                                "librarySectionTitle": "Films",
+                                "thumb": "/library/metadata/101/thumb/123",
+                            },
+                            {
+                                # Duplicate should be skipped
+                                "type": "movie",
+                                "title": "Dune",
+                                "year": 2021,
+                                "librarySectionTitle": "Films",
+                                "thumb": "/library/metadata/101/thumb/123",
+                            },
+                        ],
+                    },
+                    {
+                        "type": "show",
+                        "Metadata": [
+                            {
+                                "type": "show",
+                                "title": "Bluey",
+                                "year": 2018,
+                                "librarySectionTitle": "TV Shows",
+                                "parentThumb": "/library/metadata/202/thumb/456",
+                            },
+                            {
+                                "type": "episode",
+                                "title": "Keepy Uppy",
+                                "grandparentThumb": "/library/metadata/202/thumb/456",
+                            },
+                        ],
+                    },
+                ]
+            }
+        }
+
+        films = extract_plex_search_candidates(hubs_payload, "plex_film")
+        self.assertEqual(len(films), 1)
+        self.assertEqual(films[0]["title"], "Dune")
+        self.assertEqual(films[0]["subtitle"], "2021 · Films")
+        self.assertEqual(films[0]["thumb_path"], "/library/metadata/101/thumb/123")
+
+        shows = extract_plex_search_candidates(hubs_payload, "plex_show")
+        self.assertEqual(len(shows), 1)
+        self.assertEqual(shows[0]["title"], "Bluey")
+        self.assertEqual(shows[0]["thumb_path"], "/library/metadata/202/thumb/456")
+
+        shuffle_shows = extract_plex_search_candidates(hubs_payload, "plex_shuffle")
+        self.assertEqual(len(shuffle_shows), 1)
+
+        search_payload = {
+            "MediaContainer": {
+                "Metadata": [
+                    {
+                        "type": "season",
+                        "title": "Season 1",
+                        "librarySectionTitle": "TV Shows",
+                        "grandparentThumb": "/library/metadata/303/thumb/789",
+                    },
+                    {
+                        "type": "movie",
+                        "title": "No Thumb Movie",
+                    },
+                ]
+            }
+        }
+        any_hits = extract_plex_search_candidates(search_payload, "")
+        self.assertEqual(len(any_hits), 1)
+        self.assertEqual(any_hits[0]["thumb_path"], "/library/metadata/303/thumb/789")
 
 
 if __name__ == "__main__":
