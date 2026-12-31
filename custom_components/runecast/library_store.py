@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import logging
 from typing import Any
 
@@ -10,8 +11,13 @@ from homeassistant.helpers.storage import Store
 
 from .const import DOMAIN
 from .library import (
+    MAX_ACTIVITY_LOG,
+    append_activity_entry,
     delete_shard_item,
+    find_shard_by_payload,
     find_shard_by_uid,
+    merge_library_import,
+    normalize_activity_entry,
     normalize_default_styles,
     normalize_shard_item,
     upsert_shard_item,
@@ -23,8 +29,12 @@ LIBRARY_STORAGE_VERSION = 1
 LIBRARY_STORAGE_KEY = f"{DOMAIN}.library"
 
 
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
 class RuneShardLibrary:
-    """Singleton store managing saved RuneShards in `.storage/runecast.library`."""
+    """Singleton store managing saved RuneShards & scan history in `.storage/runecast.library`."""
 
     def __init__(self, hass: HomeAssistant) -> None:
         self._store: Store[dict[str, Any]] = Store(
@@ -32,15 +42,24 @@ class RuneShardLibrary:
         )
         self._items: list[dict[str, Any]] = []
         self._default_styles: dict[str, dict[str, Any]] = normalize_default_styles(None)
+        self._activity_log: list[dict[str, Any]] = []
         self._loaded = False
 
+    def _serialize(self) -> dict[str, Any]:
+        return {
+            "items": self._items,
+            "default_styles": self._default_styles,
+            "activity_log": self._activity_log,
+        }
+
     async def async_load(self) -> list[dict[str, Any]]:
-        """Load library items and default card styles from storage (idempotent)."""
+        """Load library items, default card styles, and scan log from storage."""
         if self._loaded:
             return self.list_items()
         data = await self._store.async_load()
         raw_items = data.get("items") if isinstance(data, dict) else None
         raw_defaults = data.get("default_styles") if isinstance(data, dict) else None
+        raw_activity = data.get("activity_log") if isinstance(data, dict) else None
         cleaned: list[dict[str, Any]] = []
         if isinstance(raw_items, list):
             for entry in raw_items:
@@ -48,14 +67,24 @@ class RuneShardLibrary:
                     cleaned.append(normalize_shard_item(entry))
                 except ValueError as err:
                     _LOGGER.warning("Skipping invalid stored RuneShard item: %s", err)
+        cleaned_activity: list[dict[str, Any]] = []
+        if isinstance(raw_activity, list):
+            for entry in raw_activity[:MAX_ACTIVITY_LOG]:
+                if isinstance(entry, dict):
+                    cleaned_activity.append(normalize_activity_entry(entry))
         self._items = cleaned
         self._default_styles = normalize_default_styles(raw_defaults)
+        self._activity_log = cleaned_activity
         self._loaded = True
         return self.list_items()
 
     def list_items(self) -> list[dict[str, Any]]:
         """Return a shallow copy of all stored library shards."""
         return [dict(item) for item in self._items]
+
+    def list_activity(self) -> list[dict[str, Any]]:
+        """Return persisted recent NFC scan / burn activity entries (newest first)."""
+        return [dict(entry) for entry in self._activity_log]
 
     def get_default_styles(self) -> dict[str, dict[str, Any]]:
         """Return a copy of per-category default CR80 card styles."""
@@ -76,9 +105,7 @@ class RuneShardLibrary:
                     if isinstance(val, dict):
                         merged[str(key).strip().lower()] = val
             self._default_styles = normalize_default_styles(merged)
-        await self._store.async_save(
-            {"items": self._items, "default_styles": self._default_styles}
-        )
+        await self._store.async_save(self._serialize())
         return self.get_default_styles()
 
     def get_by_id(self, shard_id: str) -> dict[str, Any] | None:
@@ -94,15 +121,20 @@ class RuneShardLibrary:
         match = find_shard_by_uid(self._items, raw_uid)
         return dict(match) if match is not None else None
 
+    def find_by_payload(
+        self, action_type: str | None, media: str | None
+    ) -> dict[str, Any] | None:
+        """Find a shard matching ``(action_type, media)``."""
+        match = find_shard_by_payload(self._items, action_type, media)
+        return dict(match) if match is not None else None
+
     async def async_upsert(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Insert or update a shard and persist immediately."""
         if not self._loaded:
             await self.async_load()
         new_items, saved = upsert_shard_item(self._items, payload)
         self._items = new_items
-        await self._store.async_save(
-            {"items": self._items, "default_styles": self._default_styles}
-        )
+        await self._store.async_save(self._serialize())
         return dict(saved)
 
     async def async_delete(self, shard_id: str) -> bool:
@@ -112,10 +144,147 @@ class RuneShardLibrary:
         new_items, deleted = delete_shard_item(self._items, shard_id)
         if deleted:
             self._items = new_items
-            await self._store.async_save(
-                {"items": self._items, "default_styles": self._default_styles}
-            )
+            await self._store.async_save(self._serialize())
         return deleted
+
+    async def async_record_activity(
+        self, entry: dict[str, Any]
+    ) -> list[dict[str, Any]]:
+        """Append a scan / burn entry to the persisted 30-item activity log."""
+        if not self._loaded:
+            await self.async_load()
+        self._activity_log = append_activity_entry(
+            self._activity_log, entry, max_entries=MAX_ACTIVITY_LOG
+        )
+        await self._store.async_save(self._serialize())
+        return self.list_activity()
+
+    async def async_clear_activity(self) -> None:
+        """Clear the persisted scan activity log."""
+        if not self._loaded:
+            await self.async_load()
+        self._activity_log = []
+        await self._store.async_save(self._serialize())
+
+    async def async_record_seen(
+        self,
+        shard_id: str | None = None,
+        *,
+        uid: str = "",
+        action_type: str = "",
+        media: str = "",
+        room: str = "",
+        device_id: str = "",
+    ) -> dict[str, Any] | None:
+        """Stamp ``last_seen_at/room/device_id`` on the matching Library shard."""
+        if not self._loaded:
+            await self.async_load()
+        match = (
+            self.get_by_id(shard_id)
+            if shard_id
+            else None
+        )
+        if match is None and uid:
+            match = self.find_by_uid(uid)
+        if match is None and action_type and media:
+            match = self.find_by_payload(action_type, media)
+        if match is None:
+            return None
+
+        stamp = _utc_now_iso()
+        target_id = str(match["id"])
+        updated_item: dict[str, Any] | None = None
+        new_items: list[dict[str, Any]] = []
+        for it in self._items:
+            if it.get("id") == target_id:
+                copy_it = dict(it)
+                copy_it["last_seen_at"] = stamp
+                copy_it["last_seen_room"] = str(room or "").strip()
+                copy_it["last_seen_device_id"] = str(device_id or "").strip()
+                new_items.append(copy_it)
+                updated_item = copy_it
+            else:
+                new_items.append(it)
+        if updated_item is not None:
+            self._items = new_items
+            await self._store.async_save(self._serialize())
+            return dict(updated_item)
+        return None
+
+    async def async_mark_workflow(
+        self,
+        shard_ids: list[str],
+        *,
+        burned: bool | None = None,
+        printed: bool | None = None,
+        favorite: bool | None = None,
+    ) -> list[dict[str, Any]]:
+        """Update workflow flags (``burned_at``, ``printed_at``, ``favorite``) on shards."""
+        if not self._loaded:
+            await self.async_load()
+        targets = {str(sid or "").strip() for sid in shard_ids if str(sid or "").strip()}
+        if not targets:
+            return self.list_items()
+        stamp = _utc_now_iso()
+        changed = False
+        new_items: list[dict[str, Any]] = []
+        for it in self._items:
+            if str(it.get("id") or "") in targets:
+                copy_it = dict(it)
+                if burned is not None:
+                    copy_it["burned_at"] = stamp if burned else ""
+                if printed is not None:
+                    copy_it["printed_at"] = stamp if printed else ""
+                if favorite is not None:
+                    copy_it["favorite"] = bool(favorite)
+                copy_it["updated_at"] = stamp
+                new_items.append(copy_it)
+                changed = True
+            else:
+                new_items.append(it)
+        if changed:
+            self._items = new_items
+            await self._store.async_save(self._serialize())
+        return self.list_items()
+
+    def export_bundle(self) -> dict[str, Any]:
+        """Return a portable JSON backup bundle of the entire Library."""
+        return {
+            "schema_version": 1,
+            "exported_at": _utc_now_iso(),
+            "items": self.list_items(),
+            "default_styles": self.get_default_styles(),
+        }
+
+    async def async_import_bundle(
+        self, bundle: dict[str, Any], *, replace: bool = False
+    ) -> dict[str, Any]:
+        """Import a JSON backup bundle (safe merge by default, or replace all)."""
+        if not self._loaded:
+            await self.async_load()
+        raw_items = bundle.get("items") if isinstance(bundle, dict) else None
+        if not isinstance(raw_items, list):
+            raise ValueError("Invalid backup file: missing 'items' list")
+        new_items, stats = merge_library_import(
+            self._items, raw_items, replace=replace
+        )
+        self._items = new_items
+        raw_defaults = bundle.get("default_styles")
+        if isinstance(raw_defaults, dict):
+            if replace:
+                self._default_styles = normalize_default_styles(raw_defaults)
+            else:
+                merged_defs = dict(self._default_styles)
+                for k, v in raw_defaults.items():
+                    if isinstance(v, dict):
+                        merged_defs[str(k).strip().lower()] = v
+                self._default_styles = normalize_default_styles(merged_defs)
+        await self._store.async_save(self._serialize())
+        return {
+            "items": self.list_items(),
+            "default_styles": self.get_default_styles(),
+            "stats": stats,
+        }
 
 
 async def async_get_library(hass: HomeAssistant) -> RuneShardLibrary:

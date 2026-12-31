@@ -1156,13 +1156,44 @@ class RuneCastPanel extends HTMLElement {
     this._studioMediaResults = [];
     this._studioMediaSearching = false;
     this._studioMediaNote = "";
+    this._studioCropUnlocked = false;
+    this._themePref = (() => {
+      try {
+        return localStorage.getItem("runecast_theme_mode") || "auto";
+      } catch {
+        return "auto";
+      }
+    })();
+    this._libraryWorkflowFilter = "all";
+    this._libraryTagFilter = "";
+    this._showImportPanel = false;
+    this._selectedShardId = null;
+    this._showActivityDrawer = false;
+    this._activityEntries = [];
+    this._activityRoomFilter = "all";
+    this._activityLoading = false;
+    this._clonePayload = null;
+  }
+
+  _applyTheme() {
+    const pref = this._themePref || "auto";
+    const haDark = this._hass?.themes?.darkMode;
+    const isLight = pref === "light" || (pref === "auto" && haDark === false);
+    this.setAttribute("data-theme", isLight ? "light" : "dark");
+    const themeBtn = this.shadowRoot?.getElementById("themeBtn");
+    if (themeBtn) {
+      themeBtn.textContent = pref === "auto" ? (isLight ? "☀ Auto" : "🌙 Auto") : pref === "light" ? "☀ Light" : "🌙 Dark";
+      themeBtn.title = `Theme: ${pref === "auto" ? "Following Home Assistant" : pref} (click to cycle Auto / Dark / Light)`;
+    }
   }
 
   set hass(hass) {
     this._hass = hass;
+    this._applyTheme();
     if (!this._renderedOnce) {
       this._renderedOnce = true;
       this._renderShell();
+      this._applyTheme();
       this._loadOverview();
       return;
     }
@@ -1705,6 +1736,12 @@ class RuneCastPanel extends HTMLElement {
           --rc-amber-hi: #fbbf24;
           --rc-cyan: #38bdf8;
           --rc-emerald: #10b981;
+          --rc-hero-bg: rgba(11, 14, 20, 0.88);
+          --rc-card-bg: linear-gradient(170deg, rgba(22, 28, 40, 0.96), rgba(14, 18, 27, 0.96));
+          --rc-tile-bg: linear-gradient(168deg, rgba(23, 30, 44, 0.96), rgba(12, 16, 25, 0.96));
+          --rc-btn-bg: rgba(255, 255, 255, 0.04);
+          --rc-popover-bg: #101622;
+          --rc-shadow: 0 12px 28px rgba(0, 0, 0, 0.34);
           background:
             radial-gradient(ellipse 70% 42% at 50% -10%, rgba(245, 158, 11, 0.16), transparent 65%),
             radial-gradient(circle at 92% 18%, rgba(251, 146, 60, 0.08), transparent 36%),
@@ -1713,16 +1750,43 @@ class RuneCastPanel extends HTMLElement {
           color: var(--rc-text);
           font-family: var(--paper-font-body1_-_font-family, Inter, Roboto, system-ui, sans-serif);
         }
+        :host([data-theme="light"]) {
+          --rc-bg: #f6f7fa;
+          --rc-surface: #ffffff;
+          --rc-inset: #f1f5f9;
+          --rc-border: rgba(180, 83, 9, 0.22);
+          --rc-border-subtle: rgba(15, 23, 42, 0.11);
+          --rc-text: #0f172a;
+          --rc-muted: #475569;
+          --rc-amber: #d97706;
+          --rc-amber-hi: #b45309;
+          --rc-cyan: #0284c7;
+          --rc-emerald: #059669;
+          --rc-hero-bg: rgba(255, 255, 255, 0.92);
+          --rc-card-bg: linear-gradient(170deg, #ffffff, #f8fafc);
+          --rc-tile-bg: linear-gradient(168deg, #ffffff, #f8fafc);
+          --rc-btn-bg: rgba(15, 23, 42, 0.045);
+          --rc-popover-bg: #ffffff;
+          --rc-shadow: 0 10px 24px rgba(15, 23, 42, 0.09);
+          background:
+            radial-gradient(ellipse 70% 42% at 50% -10%, rgba(245, 158, 11, 0.11), transparent 65%),
+            radial-gradient(circle at 92% 18%, rgba(251, 146, 60, 0.06), transparent 36%),
+            radial-gradient(circle at 8% 80%, rgba(56, 189, 248, 0.06), transparent 40%),
+            var(--rc-bg);
+        }
         .hex-backdrop {
           min-height: 100vh;
           background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='98' viewBox='0 0 56 98'%3E%3Cpath fill='none' stroke='%23f59e0b' stroke-opacity='0.045' stroke-width='1' d='M28 66L0 50L0 16L28 0L56 16L56 50L28 66L28 100'/%3E%3C/svg%3E");
+        }
+        :host([data-theme="light"]) .hex-backdrop {
+          background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='98' viewBox='0 0 56 98'%3E%3Cpath fill='none' stroke='%23b45309' stroke-opacity='0.07' stroke-width='1' d='M28 66L0 50L0 16L28 0L56 16L56 50L28 66L28 100'/%3E%3C/svg%3E");
         }
         .hero {
           position: sticky;
           top: 0;
           z-index: 20;
           backdrop-filter: blur(14px);
-          background: rgba(11, 14, 20, 0.88);
+          background: var(--rc-hero-bg);
           border-bottom: 1px solid var(--rc-border);
         }
         .hero-inner {
@@ -2407,8 +2471,152 @@ class RuneCastPanel extends HTMLElement {
         @media (max-width: 860px) { .studio-grid { grid-template-columns: 1fr; } .studio-preview-col { position: static !important; } }
         .studio-preview-col { position: sticky; top: 86px; display: flex; flex-direction: column; align-items: center; gap: 12px; }
         .studio-canvas { width: 280px; height: auto; aspect-ratio: 638 / 1011; border-radius: 16px; box-shadow: 0 22px 48px rgba(0,0,0,0.52), 0 0 26px rgba(245,158,11,0.12); background: #0b0e14; display: block; touch-action: none; user-select: none; }
-        .studio-canvas.has-art { cursor: grab; }
-        .studio-canvas.is-dragging { cursor: grabbing; }
+        :host([data-theme="light"]) .brand-text h1 {
+          background: linear-gradient(90deg, #92400e, #d97706 60%, #b45309);
+          -webkit-background-clip: text;
+          -webkit-text-fill-color: transparent;
+          background-clip: text;
+        }
+        :host([data-theme="light"]) .medallion {
+          background: linear-gradient(145deg, #fffbeb, #fef3c7);
+          border-color: rgba(217, 119, 6, 0.45);
+          box-shadow: 0 4px 12px rgba(217, 119, 6, 0.16);
+        }
+        :host([data-theme="light"]) .device-tile,
+        :host([data-theme="light"]) .card,
+        :host([data-theme="light"]) .stat-card,
+        :host([data-theme="light"]) .lib-card,
+        :host([data-theme="light"]) .studio-section,
+        :host([data-theme="light"]) .detail-bar,
+        :host([data-theme="light"]) .tab-bar,
+        :host([data-theme="light"]) .empty-card,
+        :host([data-theme="light"]) .forge-lib-card,
+        :host([data-theme="light"]) .toast {
+          background: var(--rc-card-bg);
+          box-shadow: var(--rc-shadow);
+        }
+        :host([data-theme="light"]) .tile-stage {
+          background: radial-gradient(ellipse 80% 75% at 50% 45%, var(--stage-glow, rgba(245,158,11,0.16)), #f1f5f9);
+          border-bottom-color: rgba(15, 23, 42, 0.08);
+        }
+        :host([data-theme="light"]) .role-pill {
+          background: rgba(255, 255, 255, 0.88);
+          border-color: rgba(15, 23, 42, 0.14);
+          color: #b45309;
+        }
+        :host([data-theme="light"]) .rc-picker-popover {
+          background: #ffffff;
+          box-shadow: 0 18px 40px rgba(15, 23, 42, 0.18);
+        }
+        :host([data-theme="light"]) .rc-picker-search,
+        :host([data-theme="light"]) input,
+        :host([data-theme="light"]) select,
+        :host([data-theme="light"]) textarea {
+          background: #ffffff;
+          color: #0f172a;
+          border-color: rgba(15, 23, 42, 0.18);
+        }
+        :host([data-theme="light"]) .btn {
+          background: var(--rc-btn-bg);
+          color: #0f172a;
+        }
+        :host([data-theme="light"]) .btn-primary {
+          background: linear-gradient(135deg, #fbbf24 0%, #f59e0b 55%, #d97706 100%);
+          color: #0b0e14;
+        }
+        :host([data-theme="light"]) .subtab-btn:not(.active) {
+          background: rgba(15, 23, 42, 0.04);
+          color: #475569;
+          border-color: rgba(15, 23, 42, 0.14);
+        }
+        :host([data-theme="light"]) .chip-ready {
+          background: rgba(15, 23, 42, 0.06);
+          color: #334155;
+          border-color: rgba(15, 23, 42, 0.14);
+        }
+        :host([data-theme="light"]) .tile-mini-player,
+        :host([data-theme="light"]) .tile-shard-row,
+        :host([data-theme="light"]) .toggle-row,
+        :host([data-theme="light"]) .defaults-card,
+        :host([data-theme="light"]) .hub-scope-card,
+        :host([data-theme="light"]) .media-browser-box,
+        :host([data-theme="light"]) .altar-box,
+        :host([data-theme="light"]) .writer-status-box,
+        :host([data-theme="light"]) .test-banner {
+          background: var(--rc-inset);
+          border-color: rgba(15, 23, 42, 0.10);
+        }
+        :host([data-theme="light"]) .media-browser-row {
+          background: #ffffff;
+          border-color: rgba(15, 23, 42, 0.10);
+        }
+        :host([data-theme="light"]) .media-browser-src.is-plex { color: #6d28d9; }
+        :host([data-theme="light"]) .media-browser-src.is-ma { color: #b45309; }
+        :host([data-theme="light"]) .lib-uid-pill { color: #0369a1; }
+        .fw-update-pill {
+          text-decoration: none;
+          background: #f59e0b !important;
+          color: #0b0e14 !important;
+          border-color: #fde68a !important;
+        }
+        .fw-update-pill:hover { filter: brightness(1.06); }
+        .studio-canvas.has-art { cursor: default; }
+        .studio-canvas.is-crop-unlocked { cursor: grab; outline: 2px solid var(--rc-amber); outline-offset: 4px; }
+        .studio-canvas.is-crop-unlocked.is-dragging { cursor: grabbing; }
+        .lib-wf-row { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+        .wf-badge {
+          display: inline-flex;
+          align-items: center;
+          gap: 3px;
+          font-size: 9px;
+          font-weight: 800;
+          letter-spacing: 0.03em;
+          padding: 2px 7px;
+          border-radius: 999px;
+          border: 1px solid rgba(148,163,184,0.35);
+          background: rgba(148,163,184,0.12);
+          color: var(--rc-muted);
+          cursor: pointer;
+        }
+        .wf-badge.is-burned { color: #10b981; border-color: rgba(16,185,129,0.5); background: rgba(16,185,129,0.14); }
+        .wf-badge.is-unburned { color: #f59e0b; border-color: rgba(245,158,11,0.45); background: rgba(245,158,11,0.12); }
+        .wf-badge.is-printed { color: #38bdf8; border-color: rgba(56,189,248,0.5); background: rgba(56,189,248,0.14); }
+        .lib-tag-pill {
+          font-size: 9px;
+          font-weight: 700;
+          padding: 1px 6px;
+          border-radius: 999px;
+          border: 1px solid var(--rc-border-subtle);
+          background: var(--rc-inset);
+          color: var(--rc-muted);
+        }
+        .lib-seen-line { font-size: 10px; color: var(--rc-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .fav-btn.is-fav { color: #f59e0b !important; border-color: rgba(245,158,11,0.55) !important; background: rgba(245,158,11,0.16) !important; }
+        .shard-detail-grid { display: grid; grid-template-columns: 280px 1fr; gap: 24px; align-items: start; }
+        @media (max-width: 820px) { .shard-detail-grid { grid-template-columns: 1fr; justify-items: center; } }
+        .shard-detail-card-col { display: flex; flex-direction: column; align-items: center; gap: 12px; width: 100%; }
+        .shard-detail-canvas { width: 260px; height: auto; aspect-ratio: 638 / 1011; border-radius: 16px; box-shadow: 0 20px 44px rgba(0,0,0,0.42); display: block; background: #0b0e14; }
+        .shard-detail-info-col { display: flex; flex-direction: column; gap: 14px; width: 100%; min-width: 0; }
+        .sd-kv-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; }
+        .sd-kv { padding: 10px 12px; border-radius: 10px; background: var(--rc-inset); border: 1px solid var(--rc-border-subtle); display: flex; flex-direction: column; gap: 3px; }
+        .sd-k { font-size: 10px; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; color: var(--rc-muted); }
+        .sd-v { font-size: 13px; font-weight: 700; word-break: break-word; }
+        .activity-drawer { max-width: 1180px; margin: 16px auto 0; padding: 0 24px; }
+        .activity-list { display: flex; flex-direction: column; gap: 8px; max-height: 360px; overflow-y: auto; }
+        .activity-row { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 12px; background: var(--rc-inset); border: 1px solid var(--rc-border-subtle); }
+        .activity-icon { width: 34px; height: 34px; border-radius: 9px; display: flex; align-items: center; justify-content: center; background: rgba(245,158,11,0.14); color: var(--rc-amber); flex-shrink: 0; }
+        .activity-icon svg { width: 17px; height: 17px; }
+        .activity-meta { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
+        .activity-title { font-size: 13px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .activity-sub { font-size: 11px; color: var(--rc-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+        .inspector-grid { display: grid; grid-template-columns: 120px 1fr; gap: 16px; align-items: start; }
+        @media (max-width: 640px) { .inspector-grid { grid-template-columns: 1fr; justify-items: center; } }
+        .inspector-canvas { width: 116px; height: auto; aspect-ratio: 638 / 1011; border-radius: 11px; display: block; background: #0b0e14; box-shadow: 0 12px 26px rgba(0,0,0,0.42); }
+        .ndef-bar { height: 7px; border-radius: 999px; background: rgba(148,163,184,0.22); overflow: hidden; }
+        .ndef-bar-fill { height: 100%; border-radius: 999px; background: var(--rc-emerald); }
+        .ndef-bar-fill.is-warn { background: var(--rc-amber); }
+        .ndef-bar-fill.is-over { background: #ef4444; }
+        .actions { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
         .crop-bar { display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; width: 100%; }
         .media-browser-box {
           display: flex;
@@ -2721,6 +2929,8 @@ class RuneCastPanel extends HTMLElement {
               <span class="version-pill" id="versionPill">Loading…</span>
             </div>
             <div class="actions">
+              <button class="btn btn-sm" type="button" id="themeBtn" title="Cycle theme: Auto / Dark / Light">🌙 Auto</button>
+              <button class="btn btn-sm" type="button" id="activityBtn">📋 Activity</button>
               <button class="btn" type="button" id="refreshBtn">↻ Refresh</button>
               <button class="btn" type="button" id="libraryBtn">✦ Library</button>
               <button class="btn" type="button" id="hubBtn">⚙ Hub Settings</button>
@@ -2728,6 +2938,7 @@ class RuneCastPanel extends HTMLElement {
             </div>
           </div>
         </div>
+        <div class="activity-drawer" id="activityDrawer" style="display:none"></div>
         <div class="content" id="content"></div>
       </div>
       <div class="toast" id="toast"></div>
@@ -2738,6 +2949,23 @@ class RuneCastPanel extends HTMLElement {
       this._view = "overview";
       this._confirmRemoveId = null;
       this._renderBody();
+    });
+    this.shadowRoot.getElementById("themeBtn").addEventListener("click", () => {
+      const order = ["auto", "dark", "light"];
+      const next = order[(order.indexOf(this._themePref || "auto") + 1) % order.length];
+      this._themePref = next;
+      try {
+        localStorage.setItem("runecast_theme_mode", next);
+      } catch {}
+      this._applyTheme();
+    });
+    this.shadowRoot.getElementById("activityBtn").addEventListener("click", async () => {
+      this._showActivityDrawer = !this._showActivityDrawer;
+      if (this._showActivityDrawer) {
+        await this._loadActivityLog();
+      } else {
+        this._renderActivityDrawer();
+      }
     });
     this.shadowRoot.getElementById("refreshBtn").addEventListener("click", () => {
       this._loadOverview();
@@ -2814,6 +3042,14 @@ class RuneCastPanel extends HTMLElement {
       speaker_override: prefill.speaker_override || "",
       uid: normalizeUidClient(prefill.uid || ""),
       artwork_url: prefill.artwork_url || "",
+      favorite: Boolean(prefill.favorite),
+      tags: Array.isArray(prefill.tags)
+        ? prefill.tags.join(", ")
+        : String(prefill.tags || ""),
+      burned_at: prefill.burned_at || "",
+      printed_at: prefill.printed_at || "",
+      last_seen_at: prefill.last_seen_at || "",
+      last_seen_room: prefill.last_seen_room || "",
       card_style: {
         layout,
         fit: ["auto", "contain", "cover"].includes(baseStyle.fit) ? baseStyle.fit : "auto",
@@ -2846,6 +3082,7 @@ class RuneCastPanel extends HTMLElement {
       this._libraryLoading = false;
       if (
         this._view === "library" ||
+        this._view === "shard_detail" ||
         this._view === "overview" ||
         (this._view === "device" && (this._deviceTab === "forge" || this._deviceTab === "now_playing"))
       ) {
@@ -3187,13 +3424,173 @@ class RuneCastPanel extends HTMLElement {
     );
   }
 
+  _formatRelativeTime(isoStr) {
+    const raw = String(isoStr || "").trim();
+    if (!raw) return "";
+    const ts = Date.parse(raw);
+    if (!ts || Number.isNaN(ts)) return raw;
+    const diffSec = Math.max(0, Math.round((Date.now() - ts) / 1000));
+    if (diffSec < 45) return "Just now";
+    if (diffSec < 3600) return `${Math.round(diffSec / 60)}m ago`;
+    if (diffSec < 86400) return `${Math.round(diffSec / 3600)}h ago`;
+    const days = Math.round(diffSec / 86400);
+    if (days === 1) return "Yesterday";
+    if (days < 14) return `${days}d ago`;
+    return new Date(ts).toLocaleDateString();
+  }
+
+  _allLibraryTags() {
+    const seen = new Map();
+    for (const it of this._library || []) {
+      const tags = Array.isArray(it.tags) ? it.tags : [];
+      for (const t of tags) {
+        const clean = String(t || "").trim();
+        if (!clean) continue;
+        const low = clean.toLowerCase();
+        if (!seen.has(low)) seen.set(low, clean);
+      }
+    }
+    return Array.from(seen.values()).sort((a, b) => a.localeCompare(b));
+  }
+
+  async _loadActivityLog() {
+    if (!this._hass) return;
+    this._activityLoading = true;
+    this._renderActivityDrawer();
+    try {
+      const resp = await this._hass.callWS({ type: "runecast/activity_log" });
+      this._activityEntries = Array.isArray(resp?.entries) ? resp.entries : [];
+    } catch (err) {
+      this._showToast(`Error loading activity: ${err?.message || "Failed"}`, true);
+    } finally {
+      this._activityLoading = false;
+      this._renderActivityDrawer();
+    }
+  }
+
+  _renderActivityDrawer() {
+    const host = this.shadowRoot?.getElementById("activityDrawer");
+    const btn = this.shadowRoot?.getElementById("activityBtn");
+    if (btn) btn.classList.toggle("is-active", this._showActivityDrawer);
+    if (!host) return;
+    if (!this._showActivityDrawer) {
+      host.style.display = "none";
+      host.innerHTML = "";
+      return;
+    }
+    host.style.display = "block";
+    const entries = this._activityEntries || [];
+    const rooms = Array.from(new Set(entries.map((e) => e.room).filter(Boolean)));
+    const rf = this._activityRoomFilter || "all";
+    const filtered = rf === "all" ? entries : entries.filter((e) => e.room === rf);
+
+    const statusMeta = (st) => {
+      if (st === "played") return { label: "Played", cls: "chip-playing" };
+      if (st === "dry_run") return { label: "Dry Run", cls: "chip-test" };
+      if (st === "blocked") return { label: "Blocked", cls: "chip-paused" };
+      if (st === "unmapped") return { label: "Unmapped", cls: "chip-blank" };
+      if (st === "burned") return { label: "Burned", cls: "chip-shard" };
+      return { label: st || "Scan", cls: "chip-ready" };
+    };
+
+    const rowsHtml = this._activityLoading
+      ? `<span class="hint">Loading recent scans…</span>`
+      : filtered.length
+      ? `
+        <div class="activity-list">
+          ${filtered
+            .map((e) => {
+              const sm = statusMeta(e.status);
+              const ic = e.action_type ? iconForShard(e.action_type, e.media) : MONOLINE_ICONS.controls;
+              const metaParts = [
+                this._formatRelativeTime(e.timestamp),
+                e.room || e.device_name || "",
+                e.uid || "",
+                e.tag_type || "",
+              ].filter(Boolean);
+              return `
+                <div class="activity-row">
+                  <div class="activity-icon">${ic}</div>
+                  <div class="activity-meta">
+                    <span class="activity-title">${escapeHtml(e.title || e.media || "Tag Scan")}</span>
+                    <span class="activity-sub">${escapeHtml(metaParts.join(" · "))}</span>
+                  </div>
+                  <span class="chip ${sm.cls}">${escapeHtml(sm.label)}</span>
+                </div>
+              `;
+            })
+            .join("")}
+        </div>
+      `
+      : `<span class="hint">No scan activity recorded yet.</span>`;
+
+    host.innerHTML = `
+      <div class="card" style="gap:12px;padding:16px 20px">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+          <div>
+            <h3 class="settings-heading">Household Scan Activity Log</h3>
+            <span class="hint">Persisted last 30 NFC scans &amp; burns across restarts</span>
+          </div>
+          <div class="btn-row">
+            <button type="button" class="btn btn-sm" id="actRefreshBtn">↻</button>
+            <button type="button" class="btn btn-sm btn-danger" id="actClearBtn">Clear Log</button>
+            <button type="button" class="btn btn-sm" id="actCloseBtn">Close</button>
+          </div>
+        </div>
+        ${
+          rooms.length > 1
+            ? `
+          <div class="lib-pills">
+            <button type="button" class="subtab-btn${rf === "all" ? " active" : ""}" data-act-room="all">All Rooms</button>
+            ${rooms.map((rm) => `<button type="button" class="subtab-btn${rf === rm ? " active" : ""}" data-act-room="${escapeHtml(rm)}">${escapeHtml(rm)}</button>`).join("")}
+          </div>
+        `
+            : ""
+        }
+        ${rowsHtml}
+      </div>
+    `;
+
+    host.querySelector("#actCloseBtn")?.addEventListener("click", () => {
+      this._showActivityDrawer = false;
+      this._renderActivityDrawer();
+    });
+    host.querySelector("#actRefreshBtn")?.addEventListener("click", () => this._loadActivityLog());
+    host.querySelector("#actClearBtn")?.addEventListener("click", async () => {
+      try {
+        await this._hass.callWS({ type: "runecast/activity_clear" });
+        this._activityEntries = [];
+        this._renderActivityDrawer();
+        this._showToast("Cleared scan activity log");
+      } catch (err) {
+        this._showToast(`Error: ${err?.message || "Failed"}`, true);
+      }
+    });
+    host.querySelectorAll("[data-act-room]").forEach((b) => {
+      b.addEventListener("click", () => {
+        this._activityRoomFilter = b.dataset.actRoom || "all";
+        this._renderActivityDrawer();
+      });
+    });
+  }
+
   _filteredLibraryItems() {
     const q = String(this._libraryQuery || "").trim().toLowerCase();
     const cat = this._libraryCategory || "all";
+    const wf = this._libraryWorkflowFilter || "all";
+    const tagF = String(this._libraryTagFilter || "").trim().toLowerCase();
     return (this._library || []).filter((it) => {
       if (cat !== "all" && libraryCategoryForType(it.action_type) !== cat) return false;
+      if (wf === "favorites" && !it.favorite) return false;
+      if (wf === "unburned" && it.burned_at) return false;
+      if (wf === "unprinted" && it.printed_at) return false;
+      if (tagF) {
+        const hasTag = (Array.isArray(it.tags) ? it.tags : []).some((t) => String(t).toLowerCase() === tagF);
+        if (!hasTag) return false;
+      }
       if (q) {
-        const hay = `${it.title || ""} ${it.subtitle || ""} ${it.media || ""} ${it.uid || ""} ${it.action_type || ""}`.toLowerCase();
+        const tagsStr = Array.isArray(it.tags) ? it.tags.join(" ") : "";
+        const hay = `${it.title || ""} ${it.subtitle || ""} ${it.media || ""} ${it.uid || ""} ${it.action_type || ""} ${tagsStr}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -3552,6 +3949,7 @@ class RuneCastPanel extends HTMLElement {
     this._studioMediaResults = [];
     this._studioMediaSearching = false;
     this._studioMediaNote = "";
+    this._studioCropUnlocked = !Boolean(prefill?.id);
     this._studioForgeDeviceId = forgeDeviceId || this._defaultForgeDevice()?.device_id || "";
     this._studioReturnView = returnView;
     this._pendingBurnConfirm = null;
@@ -3892,7 +4290,14 @@ class RuneCastPanel extends HTMLElement {
       <div class="device-tile${pState === "playing" ? " is-playing" : ""}${dev.testing_mode ? " is-testing" : ""}" style="--accent:${accentColor};--stage-glow:${stageGlow}" role="button" tabindex="0" data-open-device="${escapeHtml(dev.device_id)}">
         <div class="tile-stage">
           <div class="tile-stage-top">
-            <span class="role-pill">${escapeHtml(dev.role_label)}</span>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              <span class="role-pill">${escapeHtml(dev.role_label)}</span>
+              ${
+                dev.firmware_update_available
+                  ? `<a class="role-pill fw-update-pill" href="${escapeHtml(this._data?.flasher_url || "https://bjscuba135.github.io/runecast/")}" target="_blank" rel="noopener noreferrer" data-stop-tile title="Installed: ${escapeHtml(dev.firmware_version || "unknown")} · Latest: ${escapeHtml(dev.firmware_latest || "update")} — click to open Web Flasher">⬆ FW ${escapeHtml(dev.firmware_latest || "Update")}</a>`
+                  : ""
+              }
+            </div>
             ${this._statusChip(pState, shard.cardPresent, dev.testing_mode, shard.isBlankCard)}
           </div>
           <div class="product-icon-wrap${liveCardItem ? " has-shard-card" : ""}${isEntering ? " is-entering" : ""}">
@@ -4184,10 +4589,94 @@ class RuneCastPanel extends HTMLElement {
       `
       : `<div class="empty-card"><span>${this._library.length ? "No saved shards match your search." : "No saved RuneShards yet. Create your first shard in the unified Studio."}</span></div>`;
 
+    const cloneBannerHtml = this._clonePayload
+      ? `
+        <div class="overwrite-guard" style="border-color:rgba(56,189,248,0.65);background:linear-gradient(135deg,rgba(56,189,248,0.16),rgba(16,185,129,0.12));color:var(--rc-text)">
+          <div style="flex:1;min-width:220px">
+            <strong>✦ Clone Ready: ${escapeHtml(this._clonePayload.title || this._clonePayload.media || "RuneShard")}</strong>
+            <div class="hint" style="font-family:ui-monospace,SFMono-Regular,Consolas,monospace;margin-top:2px">${escapeHtml(this._clonePayload.raw || "")}</div>
+            <div class="hint" style="margin-top:3px">${
+              altar.status === "blank"
+                ? "Blank card detected on altar — ready to burn!"
+                : altar.status === "populated"
+                ? "Remove the source card, place a blank card on the Forge, then burn (or overwrite this card)."
+                : "Place a blank card on the Forge, then click Burn Clone Now."
+            }</div>
+          </div>
+          <div class="btn-row">
+            <button type="button" class="btn btn-sm" id="forgeCancelCloneBtn">Cancel</button>
+            <button type="button" class="btn btn-primary btn-sm" id="forgeBurnCloneBtn">✦ Burn Clone Now</button>
+          </div>
+        </div>
+      `
+      : "";
+
+    let inspectorHtml = "";
+    if (altar.status === "populated") {
+      const matched = this._findLibraryItemForLiveShard(altar.shard);
+      const previewItem = matched || this._cardItemForLiveShard(altar.shard);
+      if (previewItem) {
+        this._overviewShardItems.set(dev.device_id, previewItem);
+      }
+      const rawNdef = altar.shard.raw || "";
+      const byteLen = new TextEncoder().encode(rawNdef).length;
+      const pct = Math.min(100, Math.round((byteLen / 220) * 100));
+      const barCls = byteLen > 220 ? "is-over" : byteLen > 175 ? "is-warn" : "";
+      const insMeta = CATEGORY_META[altar.shard.type] || { label: altar.shard.type || "Shard" };
+      inspectorHtml = `
+        <div class="card" style="gap:14px">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+            <h3 class="settings-heading">Card Inspector</h3>
+            <div class="btn-row" style="gap:6px">
+              ${altar.tagLabel ? `<span class="tag-chip ${escapeHtml(altar.tagTone || "neutral")}" title="${escapeHtml(altar.tagHint || "")}">${escapeHtml(altar.tagLabel)}</span>` : ""}
+              ${altar.uid ? `<span class="lib-uid-pill">${escapeHtml(altar.uid)}</span>` : ""}
+              <span class="chip ${matched ? "chip-playing" : "chip-ready"}">${matched ? "✓ In Library" : "Not in Library"}</span>
+            </div>
+          </div>
+          <div class="inspector-grid">
+            ${
+              previewItem
+                ? `<canvas class="inspector-canvas" width="256" height="406" data-tile-shard-dev="${escapeHtml(dev.device_id)}"></canvas>`
+                : `<div class="inspector-canvas" style="display:flex;align-items:center;justify-content:center;color:var(--rc-muted);font-size:11px">No preview</div>`
+            }
+            <div style="display:flex;flex-direction:column;gap:10px;min-width:0;width:100%">
+              <div>
+                <div style="font-size:16px;font-weight:800">${escapeHtml(matched?.title || altar.title || altar.shard.media || "RuneShard")}</div>
+                <div class="hint">${escapeHtml(insMeta.label)}${altar.shard.isUidMapped ? " · Linked via NFC UID" : ""}</div>
+              </div>
+              <div style="display:flex;flex-direction:column;gap:4px">
+                <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--rc-muted)">
+                  <span>Decoded NDEF Payload</span>
+                  <span><strong>${byteLen}</strong> / 220 B</span>
+                </div>
+                <div class="ndef-bar"><div class="ndef-bar-fill ${barCls}" style="width:${pct}%"></div></div>
+                <code style="font-size:11px;padding:7px 9px;border-radius:8px;background:var(--rc-inset);border:1px solid var(--rc-border-subtle);word-break:break-all;display:block">${escapeHtml(rawNdef || "(empty)")}</code>
+              </div>
+              <div class="btn-row">
+                <button type="button" class="btn btn-primary btn-sm" id="forgeCloneCardBtn">✦ Clone to Blank Card</button>
+                ${
+                  matched
+                    ? `<button type="button" class="btn btn-sm" id="forgeInspectEditBtn" data-forge-edit-id="${escapeHtml(matched.id)}">✎ Edit in Studio</button>`
+                    : `<button type="button" class="btn btn-sm" id="forgeInspectSaveBtn">+ Save to Library</button>`
+                }
+                ${
+                  dev.erase_card_entity
+                    ? `<button type="button" class="btn btn-sm btn-danger" data-press-button="${escapeHtml(dev.erase_card_entity)}">Wipe Card</button>`
+                    : ""
+                }
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
     return `
       ${this._renderAltarStatusBox(dev, altar)}
       ${this._renderWriterStatusBox(dev, altar)}
       ${this._renderPendingBurnBanner(dev.device_id)}
+      ${cloneBannerHtml}
+      ${inspectorHtml}
       <div class="card" style="gap:16px">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap">
           <div>
@@ -4785,6 +5274,13 @@ class RuneCastPanel extends HTMLElement {
               })}
             </div>
           </div>
+          <label class="toggle-row">
+            <span>Check Beta / Pre-Release Firmware <span style="color:var(--rc-muted);font-size:11px">(show ⬆ FW badges on tiles for GitHub prereleases; off = stable releases only)</span></span>
+            <span class="toggle-switch">
+              <input type="checkbox" name="firmware_check_prereleases" ${hub.firmware_check_prereleases ? "checked" : ""} />
+              <span class="toggle-track"></span>
+            </span>
+          </label>
           <span class="hint">Per-device settings in each RuneBox, RuneTap, or RuneForge override these defaults whenever set.</span>
         </div>
 
@@ -4820,18 +5316,21 @@ class RuneCastPanel extends HTMLElement {
     const selectedCount = this._librarySelectedIds.size;
     const printLabel = selectedCount > 0 ? `🖨 Print A4 (${selectedCount})` : `🖨 Print A4 (Up to 9)`;
 
+    const allTags = this._allLibraryTags();
     const cardsHtml = items.length
       ? `<div class="lib-grid">${items
           .map((item) => {
             const meta = CATEGORY_META[item.action_type] || { color: "#F59E0B", label: item.action_type };
             const isSel = this._librarySelectedIds.has(item.id);
             const confirmingDel = this._libraryDeleteConfirmId === item.id;
+            const itemTags = Array.isArray(item.tags) ? item.tags.slice(0, 4) : [];
             return `
               <div class="lib-card${isSel ? " is-selected" : ""}">
                 <div class="lib-card-main">
                   <div class="lib-rail">
                     <input type="checkbox" class="lib-select-check" data-select-shard="${escapeHtml(item.id)}" ${isSel ? "checked" : ""} title="Select for A4 print sheet" />
                     <div class="lib-rail-actions">
+                      <button type="button" class="btn fav-btn${item.favorite ? " is-fav" : ""}" data-fav-shard="${escapeHtml(item.id)}" title="${item.favorite ? "Remove from Favourites" : "Add to Favourites"}">${item.favorite ? "★" : "☆"}</button>
                       <button type="button" class="btn btn-primary" data-cast-shard="${escapeHtml(item.id)}" title="Cast to selected room">▶</button>
                       <button type="button" class="btn" data-forge-shard="${escapeHtml(item.id)}" title="Reforge on RuneForge">✦</button>
                       <button type="button" class="btn" data-edit-shard="${escapeHtml(item.id)}" title="Edit in Card Studio">🎨</button>
@@ -4839,7 +5338,7 @@ class RuneCastPanel extends HTMLElement {
                     </div>
                   </div>
                   <div class="lib-face-wrap">
-                    <div class="lib-face" data-edit-shard="${escapeHtml(item.id)}" title="Open in Card Studio">
+                    <div class="lib-face" data-open-shard="${escapeHtml(item.id)}" title="Open Shard Info">
                       <canvas class="lib-face-canvas" width="319" height="506" data-lib-canvas-id="${escapeHtml(item.id)}"></canvas>
                     </div>
                   </div>
@@ -4858,6 +5357,16 @@ class RuneCastPanel extends HTMLElement {
                   <span>${escapeHtml(meta.label)}</span>
                   ${item.uid ? `<span class="lib-uid-pill" title="Bound read-only NFC UID">${escapeHtml(item.uid)}</span>` : ""}
                 </div>
+                <div class="lib-wf-row">
+                  <button type="button" class="wf-badge ${item.burned_at ? "is-burned" : "is-unburned"}" data-toggle-burned="${escapeHtml(item.id)}" title="${item.burned_at ? `Burned ${item.burned_at} — click to clear` : "Click to mark burned"}">${item.burned_at ? "✓ Burned" : "● Unburned"}</button>
+                  <button type="button" class="wf-badge ${item.printed_at ? "is-printed" : ""}" data-toggle-printed="${escapeHtml(item.id)}" title="${item.printed_at ? `Printed ${item.printed_at} — click to clear` : "Click to mark printed"}">${item.printed_at ? "🖨 Printed" : "Print Queue"}</button>
+                  ${itemTags.map((t) => `<span class="lib-tag-pill">#${escapeHtml(t)}</span>`).join("")}
+                </div>
+                ${
+                  item.last_seen_at
+                    ? `<div class="lib-seen-line" title="${escapeHtml(item.last_seen_at)}">📍 Last seen: ${escapeHtml(item.last_seen_room || "Room")} · ${escapeHtml(this._formatRelativeTime(item.last_seen_at))}</div>`
+                    : ""
+                }
               </div>
             `;
           })
@@ -4939,11 +5448,43 @@ class RuneCastPanel extends HTMLElement {
           </div>
         </div>
         <div class="btn-row">
+          <button class="btn" type="button" id="libExportBtn" title="Download Library JSON backup">↓ Export</button>
+          <button class="btn${this._showImportPanel ? " is-active" : ""}" type="button" id="libImportToggleBtn" title="Restore or merge a Library JSON backup">↑ Import</button>
           <button class="btn${this._showDefaultStylesPanel ? " is-active" : ""}" type="button" id="libDefaultsBtn">⚙ Default Styles</button>
           <button class="btn${this._showPrintShop ? " is-active" : ""}" type="button" id="libPrintBtn">${escapeHtml(printLabel)}</button>
           <button class="btn btn-primary" type="button" id="libNewBtn">+ New Shard</button>
         </div>
       </div>
+      ${
+        this._showImportPanel
+          ? `
+        <div class="card" style="gap:12px;padding:16px 20px;border:1px solid rgba(56,189,248,0.38)">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+            <div>
+              <h3 class="settings-heading">Import Library JSON Backup</h3>
+              <span class="hint">Safe Merge is selected by default (adds new shards and updates matching IDs without deleting existing cards).</span>
+            </div>
+            <button type="button" class="btn btn-sm" id="libImportCloseBtn">Close</button>
+          </div>
+          <div class="field">
+            <label>Choose JSON Backup File</label>
+            <input type="file" id="libImportFile" accept=".json,application/json" />
+          </div>
+          <div class="field">
+            <label>Or Paste Backup JSON</label>
+            <textarea id="libImportTextarea" rows="5" placeholder='{"format":"runecast-library","items":[...]}' style="font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11px"></textarea>
+          </div>
+          <label class="check-line">
+            <input type="checkbox" id="libImportReplace" />
+            <span>Replace entire Library (unchecked = Safe Merge: add new &amp; update matching IDs)</span>
+          </label>
+          <div class="btn-row">
+            <button type="button" class="btn btn-primary btn-sm" id="libImportRunBtn">Import Library</button>
+          </div>
+        </div>
+      `
+          : ""
+      }
       ${
         this._showPrintShop
           ? `
@@ -4992,8 +5533,152 @@ class RuneCastPanel extends HTMLElement {
               `<button type="button" class="subtab-btn${this._libraryCategory === c.id ? " active" : ""}" data-lib-cat="${escapeHtml(c.id)}">${escapeHtml(c.label)}</button>`
           ).join("")}
         </div>
+        <div class="lib-pills">
+          ${[
+            { id: "all", label: "All Status" },
+            { id: "favorites", label: "★ Favourites" },
+            { id: "unburned", label: "Needs Burning" },
+            { id: "unprinted", label: "Needs Printing" },
+          ]
+            .map(
+              (w) =>
+                `<button type="button" class="subtab-btn${(this._libraryWorkflowFilter || "all") === w.id ? " active" : ""}" data-lib-wf="${escapeHtml(w.id)}">${escapeHtml(w.label)}</button>`
+            )
+            .join("")}
+          ${allTags
+            .map(
+              (t) =>
+                `<button type="button" class="subtab-btn${(this._libraryTagFilter || "").toLowerCase() === t.toLowerCase() ? " active" : ""}" data-lib-tag="${escapeHtml(t)}">#${escapeHtml(t)}</button>`
+            )
+            .join("")}
+        </div>
       </div>
       ${cardsHtml}
+    `;
+  }
+
+  _renderShardDetailView() {
+    const item = (this._library || []).find((it) => it.id === this._selectedShardId);
+    if (!item) {
+      return `
+        <div class="detail-bar">
+          <div class="detail-head">
+            <button type="button" class="btn" id="sdBackLibraryBtn">${TRANSPORT_ICONS.back} Library</button>
+            <div><h2>Shard Info</h2><p>Card not found in Library</p></div>
+          </div>
+        </div>
+        <div class="empty-card">
+          <span>This RuneShard may have been deleted or not loaded yet.</span>
+          <button type="button" class="btn btn-primary" id="sdBackLibraryBtn2">Back to Library</button>
+        </div>
+      `;
+    }
+
+    const meta = CATEGORY_META[item.action_type] || { color: "#F59E0B", label: item.action_type };
+    const devices = this._allDevices();
+    if (!this._libraryCastTarget && devices.length) {
+      this._libraryCastTarget = `device:${devices[0].device_id}`;
+    }
+    const players = this._data?.media_players || [];
+    const castOpts = [
+      ...devices.map(
+        (d) =>
+          `<option value="device:${escapeHtml(d.device_id)}"${this._libraryCastTarget === `device:${d.device_id}` ? " selected" : ""}>Room: ${escapeHtml(d.name)}</option>`
+      ),
+      ...players.map(
+        (p) =>
+          `<option value="player:${escapeHtml(p.entity_id)}"${this._libraryCastTarget === `player:${p.entity_id}` ? " selected" : ""}>Player: ${escapeHtml(p.name)}</option>`
+      ),
+    ].join("");
+
+    const vol = Number(item.volume || 0);
+    const sleepMin = Number(item.sleep_minutes || 0);
+    const spk = String(item.speaker_override || "").trim();
+    const rawNdef =
+      vol === 0 && sleepMin === 0 && !spk
+        ? `${item.action_type}: ${item.media}`
+        : JSON.stringify({
+            t: item.action_type,
+            m: item.media,
+            ...(vol > 0 ? { v: vol } : {}),
+            ...(sleepMin > 0 ? { sl: sleepMin } : {}),
+            ...(spk ? { sp: spk } : {}),
+          });
+    const byteLen = computeNdefByteLen(item);
+    const tags = Array.isArray(item.tags) ? item.tags : [];
+    const lastSeenText = item.last_seen_at
+      ? `${item.last_seen_room || "Unknown room"} · ${this._formatRelativeTime(item.last_seen_at)}`
+      : "Never scanned yet";
+
+    return `
+      <div class="detail-bar">
+        <div class="detail-head">
+          <button type="button" class="btn" id="sdBackLibraryBtn">${TRANSPORT_ICONS.back} Library</button>
+          <div>
+            <h2>${escapeHtml(item.title || item.media)}</h2>
+            <p>${escapeHtml([item.subtitle || "", meta.label].filter(Boolean).join(" · "))}</p>
+          </div>
+        </div>
+        <div class="btn-row">
+          <button type="button" class="btn fav-btn${item.favorite ? " is-fav" : ""}" data-fav-shard="${escapeHtml(item.id)}">${item.favorite ? "★ Favourite" : "☆ Favourite"}</button>
+          <button type="button" class="btn btn-primary" id="sdEditStudioBtn">✎ Edit in Card Studio</button>
+        </div>
+      </div>
+      <div class="shard-detail-grid">
+        <div class="shard-detail-card-col">
+          <canvas class="shard-detail-canvas" width="${CR80_WIDTH}" height="${CR80_HEIGHT}" data-lib-canvas-id="${escapeHtml(item.id)}"></canvas>
+          <div class="btn-row" style="width:100%;justify-content:center">
+            <button type="button" class="btn btn-sm" id="sdDownloadPngBtn">⬇ CR80 PNG</button>
+            <button type="button" class="btn btn-sm" id="sdDownloadA4Btn">🖨 A4 Sheet</button>
+          </div>
+        </div>
+        <div class="shard-detail-info-col">
+          <div class="card" style="gap:14px">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+              <h3 class="settings-heading">Workflow &amp; Quick Actions</h3>
+              <div class="lib-wf-row">
+                <button type="button" class="wf-badge ${item.burned_at ? "is-burned" : "is-unburned"}" data-toggle-burned="${escapeHtml(item.id)}">${item.burned_at ? "✓ Burned" : "● Unburned"}</button>
+                <button type="button" class="wf-badge ${item.printed_at ? "is-printed" : ""}" data-toggle-printed="${escapeHtml(item.id)}">${item.printed_at ? "🖨 Printed" : "Print Queue"}</button>
+              </div>
+            </div>
+            <div class="sd-kv">
+              <span class="sd-k">📍 Last Seen</span>
+              <span class="sd-v" title="${escapeHtml(item.last_seen_at || "")}">${escapeHtml(lastSeenText)}</span>
+            </div>
+            <div class="lib-toolbar">
+              <select class="lib-cast-select" id="sdCastTarget" title="Cast target room or player">${castOpts}</select>
+              <button type="button" class="btn btn-primary btn-sm" data-cast-shard="${escapeHtml(item.id)}">▶ Cast Now</button>
+              <button type="button" class="btn btn-sm" data-forge-shard="${escapeHtml(item.id)}">✦ Reforge on RuneForge</button>
+              <button type="button" class="btn btn-sm" id="sdEditStudioBtn2">✎ Edit in Card Studio</button>
+            </div>
+          </div>
+
+          <div class="card" style="gap:14px">
+            <h3 class="settings-heading">Shard Details &amp; Payload</h3>
+            <div class="sd-kv-grid">
+              <div class="sd-kv"><span class="sd-k">Action Type</span><span class="sd-v">${escapeHtml(meta.label)} (${escapeHtml(item.action_type)})</span></div>
+              <div class="sd-kv"><span class="sd-k">Media / Target</span><span class="sd-v">${escapeHtml(item.media || "—")}</span></div>
+              <div class="sd-kv"><span class="sd-k">Volume Override</span><span class="sd-v">${vol > 0 ? `${vol}%` : "Room default"}</span></div>
+              <div class="sd-kv"><span class="sd-k">Sleep Timer</span><span class="sd-v">${sleepMin > 0 ? `${sleepMin} min` : "Off"}</span></div>
+              <div class="sd-kv"><span class="sd-k">Speaker Override</span><span class="sd-v">${escapeHtml(spk || "Portable (room player)")}</span></div>
+              <div class="sd-kv"><span class="sd-k">Bound NFC UID</span><span class="sd-v" style="font-family:ui-monospace,SFMono-Regular,Consolas,monospace">${escapeHtml(item.uid || "Not bound")}</span></div>
+              <div class="sd-kv"><span class="sd-k">Created</span><span class="sd-v">${escapeHtml(item.created_at ? this._formatRelativeTime(item.created_at) : "—")}</span></div>
+              <div class="sd-kv"><span class="sd-k">Updated</span><span class="sd-v">${escapeHtml(item.updated_at ? this._formatRelativeTime(item.updated_at) : "—")}</span></div>
+              <div class="sd-kv"><span class="sd-k">Burned</span><span class="sd-v">${escapeHtml(item.burned_at ? this._formatRelativeTime(item.burned_at) : "Not burned")}</span></div>
+              <div class="sd-kv"><span class="sd-k">Printed</span><span class="sd-v">${escapeHtml(item.printed_at ? this._formatRelativeTime(item.printed_at) : "Not printed")}</span></div>
+            </div>
+            <div class="sd-kv">
+              <span class="sd-k">Raw NDEF (${byteLen} / 220 B)</span>
+              <code style="font-size:11px;word-break:break-all;margin-top:2px">${escapeHtml(rawNdef)}</code>
+            </div>
+            ${
+              tags.length
+                ? `<div class="sd-kv"><span class="sd-k">Tags</span><div class="lib-wf-row" style="margin-top:4px">${tags.map((t) => `<span class="lib-tag-pill">#${escapeHtml(t)}</span>`).join("")}</div></div>`
+                : ""
+            }
+          </div>
+        </div>
+      </div>
     `;
   }
 
@@ -5177,15 +5862,22 @@ class RuneCastPanel extends HTMLElement {
       </div>
       <div class="studio-grid">
         <div class="studio-preview-col">
-          <canvas class="studio-canvas${d.artwork_url ? " has-art" : ""}" id="studioCanvas" width="${CR80_WIDTH}" height="${CR80_HEIGHT}"></canvas>
+          <canvas class="studio-canvas${d.artwork_url ? " has-art" : ""}${this._studioCropUnlocked && d.artwork_url ? " is-crop-unlocked" : ""}" id="studioCanvas" width="${CR80_WIDTH}" height="${CR80_HEIGHT}"></canvas>
           ${
             d.artwork_url
               ? `
             <div class="crop-bar">
+              <button type="button" class="btn btn-sm${this._studioCropUnlocked ? " btn-primary" : ""}" id="studioToggleCropLockBtn" title="Toggle artwork pan/zoom drag and wheel lock">
+                ${this._studioCropUnlocked ? "🔓 Lock Crop" : "🔒 Unlock Crop"}
+              </button>
               <span class="chip chip-ready" id="studioCropReadout">${Number(st.zoom || 1).toFixed(2)}× · X:${Math.round(Number(st.offset_x || 0))} Y:${Math.round(Number(st.offset_y || 0))}</span>
               <button type="button" class="btn btn-sm" id="studioResetCropBtn" title="Reset artwork zoom and pan to center">Reset Crop</button>
             </div>
-            <span class="hint" style="text-align:center">Drag preview to pan · Scroll wheel to zoom</span>
+            <span class="hint" style="text-align:center">${
+              this._studioCropUnlocked
+                ? "Drag preview to pan · Scroll wheel to zoom"
+                : "Crop locked so scrolling won't shift artwork · Click Unlock Crop to adjust"
+            }</span>
           `
               : ""
           }
@@ -5266,6 +5958,10 @@ class RuneCastPanel extends HTMLElement {
                 : ""
             }
             ${typeSpecificFieldsHtml}
+            <div class="field">
+              <label>Tags (comma-separated, optional)</label>
+              <input type="text" data-studio-field="tags" value="${escapeHtml(d.tags || "")}" placeholder="e.g. Kids, Bedtime, Sci-Fi" />
+            </div>
             <span class="hint">Bind a physical UID to make locked or read-only NFC cards work seamlessly in RuneCast without writing NDEF text.</span>
           </div>
 
@@ -5402,7 +6098,7 @@ class RuneCastPanel extends HTMLElement {
     if (libBtn) {
       const cnt = this._libraryLoaded ? this._library.length : Number(this._data?.library_count || 0);
       libBtn.innerHTML = cnt > 0 ? `✦ Library <span class="btn-count">${cnt}</span>` : `✦ Library`;
-      libBtn.classList.toggle("is-active", this._view === "library" || this._view === "studio");
+      libBtn.classList.toggle("is-active", this._view === "library" || this._view === "studio" || this._view === "shard_detail");
     }
 
     if (this._loading && !this._data) {
@@ -5422,6 +6118,8 @@ class RuneCastPanel extends HTMLElement {
         ? this._renderHubView()
         : this._view === "library"
         ? this._renderLibraryView()
+        : this._view === "shard_detail"
+        ? this._renderShardDetailView()
         : this._view === "studio"
         ? this._renderStudioView()
         : this._renderOverview();
@@ -5429,8 +6127,11 @@ class RuneCastPanel extends HTMLElement {
     this._bindEvents();
     if (this._view === "studio") {
       this._redrawStudioCanvas();
-    } else if (this._view === "library" || (this._view === "device" && this._deviceTab === "forge")) {
+    } else if (this._view === "library" || this._view === "shard_detail") {
       this._redrawLibraryCanvases();
+    } else if (this._view === "device" && this._deviceTab === "forge") {
+      this._redrawLibraryCanvases();
+      this._redrawOverviewShardCanvases();
     } else if (this._view === "overview" || (this._view === "device" && this._deviceTab === "now_playing")) {
       this._redrawOverviewShardCanvases();
     }
@@ -5503,6 +6204,10 @@ class RuneCastPanel extends HTMLElement {
 
   _bindEvents() {
     this._bindEntityPickers();
+
+    this.shadowRoot.querySelectorAll("[data-stop-tile]").forEach((el) => {
+      el.addEventListener("click", (ev) => ev.stopPropagation());
+    });
 
     // Inline mini media player controls on overview tiles (do not open tile!)
     this.shadowRoot.querySelectorAll("[data-tile-mp-action]").forEach((btn) => {
@@ -5818,6 +6523,9 @@ class RuneCastPanel extends HTMLElement {
             plex_tv_library: String(fd.get("plex_tv_library") || ""),
             apple_tv_remote: String(fd.get("apple_tv_remote") || "") || null,
             plex_scan_button: String(fd.get("plex_scan_button") || "") || null,
+            firmware_check_prereleases: Boolean(
+              hubForm.querySelector('[name="firmware_check_prereleases"]')?.checked
+            ),
           });
           this._view = "overview";
           this._showToast("Hub settings saved");
@@ -5952,6 +6660,68 @@ class RuneCastPanel extends HTMLElement {
     // Writer status action buttons (Cancel / Format / Erase / Retry)
     this._bindWriterStatusEvents(this.shadowRoot);
 
+    // Forge Card Inspector & Clone bindings
+    this.shadowRoot.getElementById("forgeCloneCardBtn")?.addEventListener("click", () => {
+      const dev = this._findDevice(this._selectedDeviceId);
+      if (!dev) return;
+      const altar = this._forgeAltarState(dev);
+      if (altar.status !== "populated") return;
+      const raw = String(altar.shard.raw || "").trim();
+      let clonedItem = {
+        title: altar.title || altar.shard.media || "Cloned Shard",
+        action_type: altar.shard.type || "album",
+        media: altar.shard.media || "",
+        volume: 0,
+        sleep_minutes: 0,
+        speaker_override: "",
+        raw,
+      };
+      if (raw.startsWith("{")) {
+        try {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === "object") {
+            clonedItem.action_type = String(parsed.t || clonedItem.action_type).trim().toLowerCase();
+            clonedItem.media = String(parsed.m || clonedItem.media).trim();
+            clonedItem.volume = Number(parsed.v || 0);
+            clonedItem.sleep_minutes = Number(parsed.sl || 0);
+            clonedItem.speaker_override = String(parsed.sp || "").trim();
+          }
+        } catch {}
+      }
+      this._clonePayload = clonedItem;
+      this._showToast("Card captured! Remove it, place a blank card on the Forge, and click Burn Clone Now.");
+      this._renderBody();
+    });
+    this.shadowRoot.getElementById("forgeCancelCloneBtn")?.addEventListener("click", () => {
+      this._clonePayload = null;
+      this._renderBody();
+    });
+    this.shadowRoot.getElementById("forgeBurnCloneBtn")?.addEventListener("click", async () => {
+      const dev = this._findDevice(this._selectedDeviceId);
+      const clone = this._clonePayload;
+      if (!dev || !clone) return;
+      const ok = await this._burnShardToForge(dev, clone);
+      if (ok) {
+        this._clonePayload = null;
+        this._renderBody();
+      }
+    });
+    this.shadowRoot.getElementById("forgeInspectSaveBtn")?.addEventListener("click", () => {
+      const dev = this._findDevice(this._selectedDeviceId);
+      if (!dev) return;
+      const altar = this._forgeAltarState(dev);
+      this._openStudio(
+        {
+          title: altar.title || altar.shard.media || "",
+          action_type: altar.shard.type || "album",
+          media: altar.shard.media || "",
+          uid: altar.uid || "",
+        },
+        "device",
+        dev.device_id
+      );
+    });
+
     // Blank tag callout buttons on Now Playing
     this.shadowRoot.getElementById("bindBlankUidBtn")?.addEventListener("click", () => {
       const dev = this._findDevice(this._selectedDeviceId);
@@ -6009,6 +6779,183 @@ class RuneCastPanel extends HTMLElement {
         this._libraryCategory = btn.dataset.libCat;
         this._renderBody();
       });
+    });
+    this.shadowRoot.querySelectorAll("[data-lib-wf]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        this._libraryWorkflowFilter = btn.dataset.libWf || "all";
+        this._renderBody();
+      });
+    });
+    this.shadowRoot.querySelectorAll("[data-lib-tag]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const tag = btn.dataset.libTag || "";
+        this._libraryTagFilter =
+          (this._libraryTagFilter || "").toLowerCase() === tag.toLowerCase() ? "" : tag;
+        this._renderBody();
+      });
+    });
+    this.shadowRoot.getElementById("libExportBtn")?.addEventListener("click", async () => {
+      try {
+        const bundle = await this._hass.callWS({ type: "runecast/library_export" });
+        const json = JSON.stringify(bundle, null, 2);
+        const blob = new Blob([json], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        const day = new Date().toISOString().slice(0, 10);
+        a.href = url;
+        a.download = `runecast-library-${day}.json`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        this._showToast(`Exported ${(bundle?.items || []).length} shards to JSON`);
+      } catch (err) {
+        this._showToast(`Export error: ${err?.message || "Failed"}`, true);
+      }
+    });
+    this.shadowRoot.getElementById("libImportToggleBtn")?.addEventListener("click", () => {
+      this._showImportPanel = !this._showImportPanel;
+      this._renderBody();
+    });
+    this.shadowRoot.getElementById("libImportCloseBtn")?.addEventListener("click", () => {
+      this._showImportPanel = false;
+      this._renderBody();
+    });
+    const impFile = this.shadowRoot.getElementById("libImportFile");
+    if (impFile) {
+      impFile.addEventListener("change", () => {
+        const f = impFile.files?.[0];
+        if (!f) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          const ta = this.shadowRoot.getElementById("libImportTextarea");
+          if (ta) ta.value = String(reader.result || "");
+        };
+        reader.readAsText(f);
+      });
+    }
+    this.shadowRoot.getElementById("libImportRunBtn")?.addEventListener("click", async () => {
+      const ta = this.shadowRoot.getElementById("libImportTextarea");
+      const rawText = String(ta?.value || "").trim();
+      if (!rawText) {
+        this._showToast("Select a JSON file or paste backup JSON first", true);
+        return;
+      }
+      let bundle;
+      try {
+        bundle = JSON.parse(rawText);
+      } catch {
+        this._showToast("Invalid JSON backup format", true);
+        return;
+      }
+      const replace = Boolean(this.shadowRoot.getElementById("libImportReplace")?.checked);
+      try {
+        const resp = await this._hass.callWS({
+          type: "runecast/library_import",
+          bundle,
+          replace,
+        });
+        this._library = Array.isArray(resp?.items) ? resp.items : this._library;
+        if (this._data) this._data.library_count = this._library.length;
+        this._syncLibraryUidMap();
+        this._showImportPanel = false;
+        this._showToast(
+          replace
+            ? `Replaced Library with ${this._library.length} shard(s)`
+            : `Imported Library (added ${resp?.added ?? 0}, updated ${resp?.updated ?? 0})`
+        );
+        this._renderBody();
+      } catch (err) {
+        this._showToast(`Import error: ${err?.message || "Failed"}`, true);
+      }
+    });
+    const markShardFlag = async (id, patch, okMsg) => {
+      try {
+        const resp = await this._hass.callWS({
+          type: "runecast/library_mark_status",
+          shard_ids: [id],
+          ...patch,
+        });
+        this._library = Array.isArray(resp?.items) ? resp.items : this._library;
+        if (okMsg) this._showToast(okMsg);
+        this._renderBody();
+      } catch (err) {
+        this._showToast(`Error: ${err?.message || "Update failed"}`, true);
+      }
+    };
+    this.shadowRoot.querySelectorAll("[data-fav-shard]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.dataset.favShard;
+        const item = this._library.find((it) => it.id === id);
+        if (!item) return;
+        markShardFlag(id, { favorite: !item.favorite });
+      });
+    });
+    this.shadowRoot.querySelectorAll("[data-toggle-burned]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.dataset.toggleBurned;
+        const item = this._library.find((it) => it.id === id);
+        if (!item) return;
+        markShardFlag(id, { burned: !Boolean(item.burned_at) });
+      });
+    });
+    this.shadowRoot.querySelectorAll("[data-toggle-printed]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.dataset.togglePrinted;
+        const item = this._library.find((it) => it.id === id);
+        if (!item) return;
+        markShardFlag(id, { printed: !Boolean(item.printed_at) });
+      });
+    });
+    this.shadowRoot.querySelectorAll("[data-open-shard]").forEach((el) => {
+      el.addEventListener("click", (ev) => {
+        if (ev.target.closest("[data-select-shard]")) return;
+        this._selectedShardId = el.dataset.openShard;
+        this._view = "shard_detail";
+        this._renderBody();
+      });
+    });
+    const backToLib = () => {
+      this._view = "library";
+      this._renderBody();
+    };
+    this.shadowRoot.getElementById("sdBackLibraryBtn")?.addEventListener("click", backToLib);
+    this.shadowRoot.getElementById("sdBackLibraryBtn2")?.addEventListener("click", backToLib);
+    const editDetailShard = () => {
+      const item = this._library.find((it) => it.id === this._selectedShardId);
+      if (item) this._openStudio(item, "shard_detail");
+    };
+    this.shadowRoot.getElementById("sdEditStudioBtn")?.addEventListener("click", editDetailShard);
+    this.shadowRoot.getElementById("sdEditStudioBtn2")?.addEventListener("click", editDetailShard);
+    const sdCastTarget = this.shadowRoot.getElementById("sdCastTarget");
+    if (sdCastTarget) {
+      sdCastTarget.addEventListener("change", () => {
+        this._libraryCastTarget = sdCastTarget.value;
+      });
+    }
+    this.shadowRoot.getElementById("sdDownloadPngBtn")?.addEventListener("click", async () => {
+      const item = this._library.find((it) => it.id === this._selectedShardId);
+      if (item) await this._exportSingleCr80Png(item);
+    });
+    this.shadowRoot.getElementById("sdDownloadA4Btn")?.addEventListener("click", async () => {
+      const item = this._library.find((it) => it.id === this._selectedShardId);
+      if (!item) return;
+      await this._exportA4SheetPng([item], {
+        sheet: "fronts",
+        sizing: this._printSizingMode,
+        cropMarks: this._printCropMarks,
+      });
+      if (item.id) {
+        try {
+          const resp = await this._hass.callWS({
+            type: "runecast/library_mark_status",
+            shard_ids: [item.id],
+            printed: true,
+          });
+          if (Array.isArray(resp?.items)) {
+            this._library = resp.items;
+            this._renderBody();
+          }
+        } catch {}
+      }
     });
     const openNewShard = () => this._openStudio({}, "library");
     this.shadowRoot.getElementById("libNewBtn")?.addEventListener("click", openNewShard);
@@ -6152,6 +7099,20 @@ class RuneCastPanel extends HTMLElement {
         sizing: this._printSizingMode,
         cropMarks: this._printCropMarks,
       });
+      const printedIds = chosen.slice(0, 9).map((it) => it.id).filter(Boolean);
+      if (printedIds.length) {
+        try {
+          const resp = await this._hass.callWS({
+            type: "runecast/library_mark_status",
+            shard_ids: printedIds,
+            printed: true,
+          });
+          if (Array.isArray(resp?.items)) {
+            this._library = resp.items;
+            this._renderBody();
+          }
+        } catch {}
+      }
     });
     this.shadowRoot.getElementById("printShopBacksBtn")?.addEventListener("click", async () => {
       await this._exportA4SheetPng([], {
@@ -6230,7 +7191,13 @@ class RuneCastPanel extends HTMLElement {
 
     // Card Studio bindings
     const studioBack = () => {
-      this._view = this._studioReturnView === "device" && this._selectedDeviceId ? "device" : "library";
+      if (this._studioReturnView === "shard_detail" && this._selectedShardId) {
+        this._view = "shard_detail";
+      } else if (this._studioReturnView === "device" && this._selectedDeviceId) {
+        this._view = "device";
+      } else {
+        this._view = "library";
+      }
       this._renderBody();
     };
     this.shadowRoot.getElementById("studioBackBtn")?.addEventListener("click", studioBack);
@@ -6456,6 +7423,11 @@ class RuneCastPanel extends HTMLElement {
       });
     };
 
+    this.shadowRoot.getElementById("studioToggleCropLockBtn")?.addEventListener("click", () => {
+      this._studioCropUnlocked = !this._studioCropUnlocked;
+      this._renderBody();
+    });
+
     const studioCanvas = this.shadowRoot.getElementById("studioCanvas");
     if (studioCanvas && this._studioDraft?.artwork_url) {
       let dragging = false;
@@ -6466,7 +7438,7 @@ class RuneCastPanel extends HTMLElement {
       let rafPending = false;
 
       studioCanvas.addEventListener("pointerdown", (ev) => {
-        if (!this._studioDraft?.artwork_url) return;
+        if (!this._studioCropUnlocked || !this._studioDraft?.artwork_url) return;
         dragging = true;
         startX = ev.clientX;
         startY = ev.clientY;
@@ -6476,7 +7448,7 @@ class RuneCastPanel extends HTMLElement {
         try { studioCanvas.setPointerCapture(ev.pointerId); } catch {}
       });
       studioCanvas.addEventListener("pointermove", (ev) => {
-        if (!dragging || !this._studioDraft) return;
+        if (!this._studioCropUnlocked || !dragging || !this._studioDraft) return;
         const rect = studioCanvas.getBoundingClientRect();
         if (!rect.width || !rect.height) return;
         const dx = Math.round(((ev.clientX - startX) / rect.width) * 100);
@@ -6501,7 +7473,7 @@ class RuneCastPanel extends HTMLElement {
       studioCanvas.addEventListener(
         "wheel",
         (ev) => {
-          if (!this._studioDraft?.artwork_url) return;
+          if (!this._studioCropUnlocked || !this._studioDraft?.artwork_url) return;
           ev.preventDefault();
           const cur = Number(this._studioDraft.card_style.zoom || 1);
           const next = Math.max(0.7, Math.min(2.5, Number((cur - Math.sign(ev.deltaY) * 0.08).toFixed(2))));
@@ -6746,6 +7718,11 @@ class RuneCastPanel extends HTMLElement {
             speaker_override: String(d.speaker_override || "").trim(),
             uid: normalizeUidClient(d.uid),
             artwork_url: d.artwork_url || "",
+            favorite: Boolean(d.favorite),
+            tags: String(d.tags || "")
+              .split(",")
+              .map((s) => s.trim())
+              .filter(Boolean),
             card_style: d.card_style,
           },
         });
@@ -6763,6 +7740,10 @@ class RuneCastPanel extends HTMLElement {
             this._view = "library";
             this._renderBody();
           }
+        } else if (this._studioReturnView === "shard_detail" && (savedItem?.id || this._selectedShardId)) {
+          this._selectedShardId = savedItem?.id || this._selectedShardId;
+          this._view = "shard_detail";
+          this._renderBody();
         } else {
           this._view = this._studioReturnView === "device" && this._selectedDeviceId ? "device" : "library";
           this._renderBody();

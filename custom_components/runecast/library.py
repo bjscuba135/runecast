@@ -14,6 +14,9 @@ import uuid
 from .ndef import ShardPayload, encode_shard_payload
 
 MAX_ARTWORK_DATA_URL_CHARS = 350_000
+MAX_ACTIVITY_LOG = 30
+MAX_TAGS_PER_SHARD = 12
+MAX_TAG_LEN = 28
 VALID_CARD_LAYOUTS: frozenset[str] = frozenset({"obsidian", "poster", "cinema", "light"})
 VALID_CARD_FITS: frozenset[str] = frozenset({"auto", "contain", "cover"})
 STYLE_CATEGORIES: tuple[str, ...] = (
@@ -495,6 +498,33 @@ def library_category_for_type(action_type: str) -> str:
     return "music"
 
 
+def normalize_tags(raw: Any) -> list[str]:
+    """Normalize shard tags from a list or comma-separated string."""
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        parts = [p for p in raw.split(",")]
+    elif isinstance(raw, (list, tuple, set)):
+        parts = [str(p) for p in raw]
+    else:
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for part in parts:
+        cleaned = re.sub(r"\s+", " ", str(part or "").strip().lstrip("#")).strip()
+        if not cleaned:
+            continue
+        cleaned = cleaned[:MAX_TAG_LEN]
+        low = cleaned.lower()
+        if low in seen:
+            continue
+        seen.add(low)
+        out.append(cleaned)
+        if len(out) >= MAX_TAGS_PER_SHARD:
+            break
+    return out
+
+
 def normalize_shard_item(
     raw: dict[str, Any], *, now_iso: str | None = None
 ) -> dict[str, Any]:
@@ -544,6 +574,13 @@ def normalize_shard_item(
         "uid": uid,
         "artwork_url": artwork_url,
         "card_style": normalize_card_style(raw.get("card_style")),
+        "favorite": bool(raw.get("favorite", False)),
+        "tags": normalize_tags(raw.get("tags")),
+        "burned_at": str(raw.get("burned_at") or "").strip(),
+        "printed_at": str(raw.get("printed_at") or "").strip(),
+        "last_seen_at": str(raw.get("last_seen_at") or "").strip(),
+        "last_seen_room": str(raw.get("last_seen_room") or "").strip(),
+        "last_seen_device_id": str(raw.get("last_seen_device_id") or "").strip(),
         "created_at": created_at,
         "updated_at": updated_at,
     }
@@ -564,8 +601,20 @@ def upsert_shard_item(
     )
 
     merged_input = dict(payload)
-    if existing_item is not None and not merged_input.get("created_at"):
-        merged_input["created_at"] = existing_item.get("created_at") or stamp
+    if existing_item is not None:
+        if not merged_input.get("created_at"):
+            merged_input["created_at"] = existing_item.get("created_at") or stamp
+        for keep_key in (
+            "favorite",
+            "tags",
+            "burned_at",
+            "printed_at",
+            "last_seen_at",
+            "last_seen_room",
+            "last_seen_device_id",
+        ):
+            if keep_key not in merged_input and keep_key in existing_item:
+                merged_input[keep_key] = existing_item[keep_key]
 
     saved = normalize_shard_item(merged_input, now_iso=stamp)
     saved_id = saved["id"]
@@ -612,6 +661,183 @@ def find_shard_by_uid(
         if normalize_uid(it.get("uid")) == norm:
             return it
     return None
+
+
+def find_shard_by_payload(
+    items: list[dict[str, Any]], action_type: str | None, media: str | None
+) -> dict[str, Any] | None:
+    """Find a saved RuneShard matching ``(action_type, media)`` case-insensitively."""
+    t = str(action_type or "").strip().lower()
+    m = str(media or "").strip().lower()
+    if not t or not m:
+        return None
+    for it in items:
+        if (
+            str(it.get("action_type") or "").strip().lower() == t
+            and str(it.get("media") or "").strip().lower() == m
+        ):
+            return it
+    return None
+
+
+def merge_library_import(
+    existing_items: list[dict[str, Any]],
+    incoming_items: list[Any],
+    *,
+    replace: bool = False,
+    now_iso: str | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Merge or replace Library items from an imported JSON backup."""
+    stamp = now_iso or _utc_now_iso()
+    working: list[dict[str, Any]] = [] if replace else [dict(it) for it in existing_items]
+    existing_ids = {str(it.get("id") or "") for it in working}
+    stats = {"added": 0, "updated": 0, "skipped": 0}
+    for raw in incoming_items:
+        try:
+            incoming_id = str(raw.get("id") or "").strip() if isinstance(raw, dict) else ""
+            was_existing = bool(incoming_id and incoming_id in existing_ids)
+            working, saved = upsert_shard_item(working, raw, now_iso=stamp)
+            existing_ids.add(str(saved["id"]))
+            if was_existing:
+                stats["updated"] += 1
+            else:
+                stats["added"] += 1
+        except (ValueError, TypeError):
+            stats["skipped"] += 1
+    return working, stats
+
+
+def normalize_activity_entry(
+    raw: dict[str, Any], *, now_iso: str | None = None
+) -> dict[str, Any]:
+    """Normalize a single persisted NFC scan / burn activity log entry."""
+    src = raw if isinstance(raw, dict) else {}
+    stamp = str(src.get("timestamp") or now_iso or _utc_now_iso()).strip()
+    return {
+        "id": str(src.get("id") or uuid.uuid4().hex[:10]),
+        "timestamp": stamp,
+        "device_id": str(src.get("device_id") or "").strip(),
+        "device_name": str(src.get("device_name") or "").strip(),
+        "room": str(src.get("room") or src.get("device_name") or "Unknown").strip(),
+        "action_type": str(src.get("action_type") or src.get("type") or "").strip().lower(),
+        "media": str(src.get("media") or "").strip(),
+        "title": str(src.get("title") or src.get("media") or "Unknown Tag").strip(),
+        "uid": normalize_uid(src.get("uid") or src.get("tag_uid")),
+        "tag_type": str(src.get("tag_type") or "").strip(),
+        "status": str(src.get("status") or "played").strip().lower(),
+        "library_id": str(src.get("library_id") or "").strip(),
+    }
+
+
+def append_activity_entry(
+    entries: list[dict[str, Any]],
+    entry: dict[str, Any],
+    *,
+    max_entries: int = MAX_ACTIVITY_LOG,
+    now_iso: str | None = None,
+) -> list[dict[str, Any]]:
+    """Prepend a normalized activity log entry and cap to ``max_entries``."""
+    norm = normalize_activity_entry(entry, now_iso=now_iso)
+    out = [norm, *[dict(e) for e in (entries or [])]]
+    return out[: max(1, int(max_entries))]
+
+
+def parse_semver_tuple(raw: str | None) -> tuple[int, int, int, int, int] | None:
+    """Parse ``v0.1.0-beta.34`` or ``0.1.0`` into a comparable tuple."""
+    text = str(raw or "").strip().lstrip("vV")
+    if not text:
+        return None
+    m = re.match(r"^(\d+)\.(\d+)\.(\d+)(?:-(?:beta|alpha|rc)\.?(\d+))?", text, re.I)
+    if not m:
+        return None
+    major, minor, patch = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    pre_raw = m.group(4)
+    if pre_raw is None:
+        return (major, minor, patch, 1, 0)
+    return (major, minor, patch, 0, int(pre_raw))
+
+
+def parse_esphome_compile_time(sw_version: str | None) -> datetime | None:
+    """Extract UTC compile datetime from ESPHome ``sw_version`` strings."""
+    text = str(sw_version or "").strip()
+    if not text:
+        return None
+    m = re.search(r"\(([A-Za-z]{3}\s+\d{1,2}\s+\d{4},\s*\d{2}:\d{2}:\d{2})\)", text)
+    if not m:
+        return None
+    try:
+        return datetime.strptime(m.group(1), "%b %d %Y, %H:%M:%S").replace(
+            tzinfo=timezone.utc
+        )
+    except ValueError:
+        return None
+
+
+def _parse_iso_utc(raw: str | None) -> datetime | None:
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    try:
+        norm = text[:-1] + "+00:00" if text.endswith("Z") else text
+        dt = datetime.fromisoformat(norm)
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def check_firmware_update(
+    hw_version: str | None,
+    sw_version: str | None,
+    latest_tag: str | None,
+    latest_firmware_iso: str | None,
+) -> dict[str, Any]:
+    """Compare an ESPHome device's installed version/build time against latest."""
+    installed_label = str(hw_version or "").strip()
+    latest_label = str(latest_tag or "").strip()
+    if not latest_label:
+        return {
+            "update_available": False,
+            "installed": installed_label,
+            "latest": "",
+            "reason": "",
+        }
+
+    inst_ver = parse_semver_tuple(installed_label)
+    lat_ver = parse_semver_tuple(latest_label)
+    # Compare base major.minor.patch when comparing firmware project version vs release tag
+    if inst_ver and lat_ver and inst_ver[:3] < lat_ver[:3]:
+        return {
+            "update_available": True,
+            "installed": installed_label,
+            "latest": latest_label,
+            "reason": "newer_version",
+        }
+    if inst_ver and lat_ver and inst_ver[:3] > lat_ver[:3]:
+        return {
+            "update_available": False,
+            "installed": installed_label,
+            "latest": latest_label,
+            "reason": "",
+        }
+
+    # Same base version: compare compile timestamp against latest firmware commit timestamp
+    fw_dt = _parse_iso_utc(latest_firmware_iso)
+    build_dt = parse_esphome_compile_time(sw_version)
+    if fw_dt and build_dt:
+        # 15-minute grace window so CI build/release timestamps don't self-flag
+        if (fw_dt - build_dt).total_seconds() > 900:
+            return {
+                "update_available": True,
+                "installed": installed_label or build_dt.strftime("%Y-%m-%d"),
+                "latest": latest_label,
+                "reason": "newer_build",
+            }
+    return {
+        "update_available": False,
+        "installed": installed_label,
+        "latest": latest_label,
+        "reason": "",
+    }
 
 
 def filter_shard_items(

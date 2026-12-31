@@ -7,6 +7,7 @@ import base64
 from collections.abc import Mapping
 import logging
 from pathlib import Path
+import time
 from typing import Any
 from urllib.parse import quote, urlparse
 
@@ -29,6 +30,7 @@ from .const import (
     CONF_DEBOUNCE_SECONDS,
     CONF_DEFAULT_PLAYER,
     CONF_ENTRY_TYPE,
+    CONF_FIRMWARE_CHECK_PRERELEASES,
     CONF_LED_LIGHT,
     CONF_PLEX_FILMS_LIBRARY,
     CONF_PLEX_SCAN_BUTTON,
@@ -66,6 +68,7 @@ from .const import (
     CONF_READERS,
     CONF_RUNEBOUND_MODE,
     DEFAULT_DEBOUNCE_SECONDS,
+    DEFAULT_FIRMWARE_CHECK_PRERELEASES,
     DEFAULT_LED_FLASH_SECONDS,
     DEFAULT_LED_IDLE_ACTION,
     DEFAULT_LED_MODE,
@@ -78,6 +81,7 @@ from .const import (
     ENTRY_TYPE_HUB,
     ENTRY_TYPE_READER,
     FLASHER_URL,
+    GITHUB_REPO_SLUG,
     PANEL_ICONS_URL,
     PANEL_STATIC_URL,
     PANEL_URL_PATH,
@@ -86,6 +90,7 @@ from .const import (
 )
 from .discovery import group_discovered_devices
 from .library import (
+    check_firmware_update,
     extract_google_books_cover_candidates,
     extract_openlibrary_cover_candidates,
     extract_plex_search_candidates,
@@ -295,6 +300,70 @@ def _list_entities_for_domain(hass: HomeAssistant, domain: str) -> list[dict[str
     return items
 
 
+async def _get_latest_firmware_info(
+    hass: HomeAssistant, *, include_prereleases: bool
+) -> dict[str, Any]:
+    """Fetch and cache (6 h) latest GitHub release & firmware commit timestamp."""
+    store = hass.data.setdefault(DOMAIN, {})
+    cache_key = f"fw_cache_{'pre' if include_prereleases else 'stable'}"
+    cached = store.get(cache_key)
+    now_mono = time.monotonic()
+    if isinstance(cached, dict) and (now_mono - float(cached.get("ts", 0))) < 21600:
+        return cached
+
+    session = async_get_clientsession(hass)
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "RuneCast-HA"}
+    latest_tag = ""
+    release_url = FLASHER_URL
+    latest_fw_iso = ""
+    try:
+        async with session.get(
+            f"https://api.github.com/repos/{GITHUB_REPO_SLUG}/releases?per_page=15",
+            headers=headers,
+            timeout=aiohttp.ClientTimeout(total=6),
+        ) as resp:
+            if resp.status == 200:
+                releases = await resp.json()
+                if isinstance(releases, list):
+                    for rel in releases:
+                        if not isinstance(rel, dict) or rel.get("draft"):
+                            continue
+                        if not include_prereleases and rel.get("prerelease"):
+                            continue
+                        latest_tag = str(rel.get("tag_name") or "").strip()
+                        release_url = str(rel.get("html_url") or FLASHER_URL)
+                        latest_fw_iso = str(rel.get("published_at") or "").strip()
+                        break
+        if include_prereleases:
+            async with session.get(
+                f"https://api.github.com/repos/{GITHUB_REPO_SLUG}/commits?path=esphome&per_page=1",
+                headers=headers,
+                timeout=aiohttp.ClientTimeout(total=6),
+            ) as cresp:
+                if cresp.status == 200:
+                    commits = await cresp.json()
+                    if isinstance(commits, list) and commits:
+                        cdate = (
+                            commits[0]
+                            .get("commit", {})
+                            .get("committer", {})
+                            .get("date")
+                        )
+                        if isinstance(cdate, str) and cdate.strip():
+                            latest_fw_iso = cdate.strip()
+    except Exception as err:  # noqa: BLE001
+        _LOGGER.debug("RuneCast firmware update check skipped: %s", err)
+
+    info = {
+        "ts": now_mono,
+        "latest_tag": latest_tag,
+        "release_url": release_url or FLASHER_URL,
+        "latest_fw_iso": latest_fw_iso,
+    }
+    store[cache_key] = info
+    return info
+
+
 @websocket_api.websocket_command({vol.Required("type"): "runecast/overview"})
 @websocket_api.async_response
 async def ws_runecast_overview(
@@ -312,6 +381,10 @@ async def ws_runecast_overview(
     all_readers = get_all_configured_readers(hass, hub_entry)
     reader_entries = _reader_entries_by_device(hass)
     dev_reg = dr.async_get(hass)
+    fw_prereleases = bool(
+        hub_merged.get(CONF_FIRMWARE_CHECK_PRERELEASES, DEFAULT_FIRMWARE_CHECK_PRERELEASES)
+    )
+    fw_info = await _get_latest_firmware_info(hass, include_prereleases=fw_prereleases)
 
     detected = discover_rune_devices(
         hass,
@@ -336,10 +409,21 @@ async def ws_runecast_overview(
             if dev.is_configured
             else str(dev.detected_led or "").strip()
         )
+        reg_dev = dev_reg.async_get(dev.device_id)
+        fw_check = check_firmware_update(
+            reg_dev.hw_version if reg_dev is not None else None,
+            reg_dev.sw_version if reg_dev is not None else None,
+            fw_info.get("latest_tag"),
+            fw_info.get("latest_fw_iso"),
+        )
         return {
             "device_id": dev.device_id,
             "entry_id": reader_entry.entry_id if reader_entry else None,
             "esphome_entry_id": _find_esphome_entry_id(hass, dev.device_id),
+            "firmware_version": fw_check["installed"],
+            "firmware_latest": fw_check["latest"],
+            "firmware_update_available": bool(fw_check["update_available"]),
+            "firmware_release_url": fw_info.get("release_url") or FLASHER_URL,
             "name": dev.name,
             "role": dev.role,
             "role_label": dev.role_label,
@@ -582,6 +666,7 @@ async def ws_runecast_overview(
                 "apple_tv_remote": hub_merged.get(CONF_APPLE_TV_REMOTE, ""),
                 "plex_scan_button": hub_merged.get(CONF_PLEX_SCAN_BUTTON, ""),
                 "allowed_players": list(hub_merged.get(CONF_ALLOWED_PLAYERS) or []),
+                "firmware_check_prereleases": fw_prereleases,
             },
             "groups": {
                 "runeboxes": [_serialize_device(d) for d in grouped["runeboxes"]],
@@ -763,6 +848,7 @@ async def ws_runecast_save_reader(
         vol.Required("plex_tv_library"): str,
         vol.Optional("apple_tv_remote"): vol.Any(str, None),
         vol.Optional("plex_scan_button"): vol.Any(str, None),
+        vol.Optional("firmware_check_prereleases"): bool,
     }
 )
 @websocket_api.async_response
@@ -800,6 +886,10 @@ async def ws_runecast_save_hub(
     updated_options[CONF_PLEX_SCAN_BUTTON] = (
         scan_val.strip() if isinstance(scan_val, str) else ""
     )
+    if "firmware_check_prereleases" in msg:
+        updated_options[CONF_FIRMWARE_CHECK_PRERELEASES] = bool(
+            msg["firmware_check_prereleases"]
+        )
 
     hass.config_entries.async_update_entry(hub_entry, options=updated_options)
     connection.send_result(msg["id"], {"ok": True})
@@ -1640,6 +1730,10 @@ async def ws_runecast_library_save_defaults(
         vol.Optional("uid"): vol.Any(str, None),
         vol.Optional("artwork_url"): vol.Any(str, None),
         vol.Optional("card_style"): vol.Any(dict, None),
+        vol.Optional("favorite"): bool,
+        vol.Optional("tags"): vol.Any(list, str),
+        vol.Optional("burned_at"): vol.Any(str, None),
+        vol.Optional("printed_at"): vol.Any(str, None),
     }
 )
 @websocket_api.async_response
@@ -1688,6 +1782,97 @@ async def ws_runecast_library_delete(
         msg["id"],
         {"ok": deleted, "items": library.list_items()},
     )
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "runecast/library_mark_status",
+        vol.Required("shard_ids"): [str],
+        vol.Optional("burned"): bool,
+        vol.Optional("printed"): bool,
+        vol.Optional("favorite"): bool,
+    }
+)
+@websocket_api.async_response
+async def ws_runecast_library_mark_status(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Toggle burned, printed, or favorite flags on one or more Library shards."""
+    library = await async_get_library(hass)
+    items = await library.async_mark_workflow(
+        list(msg["shard_ids"]),
+        burned=msg.get("burned"),
+        printed=msg.get("printed"),
+        favorite=msg.get("favorite"),
+    )
+    connection.send_result(msg["id"], {"ok": True, "items": items})
+
+
+@websocket_api.websocket_command({vol.Required("type"): "runecast/library_export"})
+@websocket_api.async_response
+async def ws_runecast_library_export(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Export the entire RuneShard Library as a portable JSON bundle."""
+    library = await async_get_library(hass)
+    connection.send_result(msg["id"], library.export_bundle())
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "runecast/library_import",
+        vol.Required("bundle"): dict,
+        vol.Optional("replace", default=False): bool,
+    }
+)
+@websocket_api.async_response
+async def ws_runecast_library_import(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Import a RuneShard Library JSON backup (merge by default, or replace all)."""
+    library = await async_get_library(hass)
+    try:
+        res = await library.async_import_bundle(
+            msg["bundle"], replace=bool(msg.get("replace", False))
+        )
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid_format", str(err))
+        return
+    connection.send_result(msg["id"], {"ok": True, **res})
+
+
+@websocket_api.websocket_command({vol.Required("type"): "runecast/activity_log"})
+@websocket_api.async_response
+async def ws_runecast_activity_log(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Return the persisted 30-entry NFC scan / burn activity log."""
+    library = await async_get_library(hass)
+    connection.send_result(msg["id"], {"entries": library.list_activity()})
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "runecast/activity_clear"})
+@websocket_api.async_response
+async def ws_runecast_activity_clear(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Clear the persisted NFC scan / burn activity log."""
+    library = await async_get_library(hass)
+    await library.async_clear_activity()
+    connection.send_result(msg["id"], {"ok": True, "entries": []})
 
 
 @websocket_api.websocket_command(
@@ -2189,6 +2374,11 @@ async def async_register_panel_and_ws(hass: HomeAssistant) -> None:
         websocket_api.async_register_command(hass, ws_runecast_library_save)
         websocket_api.async_register_command(hass, ws_runecast_library_save_defaults)
         websocket_api.async_register_command(hass, ws_runecast_library_delete)
+        websocket_api.async_register_command(hass, ws_runecast_library_mark_status)
+        websocket_api.async_register_command(hass, ws_runecast_library_export)
+        websocket_api.async_register_command(hass, ws_runecast_library_import)
+        websocket_api.async_register_command(hass, ws_runecast_activity_log)
+        websocket_api.async_register_command(hass, ws_runecast_activity_clear)
         websocket_api.async_register_command(hass, ws_runecast_cast_shard)
         websocket_api.async_register_command(hass, ws_runecast_search_artwork)
         websocket_api.async_register_command(hass, ws_runecast_search_media)

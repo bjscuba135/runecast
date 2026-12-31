@@ -16,6 +16,7 @@ from homeassistant.config_entries import ConfigEntry, SOURCE_INTEGRATION_DISCOVE
 from homeassistant.const import EVENT_STATE_CHANGED, Platform
 from homeassistant.core import Event, HomeAssistant, ServiceCall, callback
 from homeassistant.helpers import (
+    area_registry as ar,
     device_registry as dr,
     discovery_flow,
     entity_registry as er,
@@ -796,6 +797,44 @@ class RuneCastRuntime:
             _LOGGER.debug(
                 "Ignoring unrecognised tag payload: %r (uid=%r)", raw_payload, raw_uid
             )
+            if norm_uid:
+                unmap_key = f"unmapped|{device_id}|{norm_uid}"
+                now_u = time.monotonic()
+                if unmap_key != self._last_scan_key or (now_u - self._last_scan_ts) >= 8.0:
+                    self._last_scan_key = unmap_key
+                    self._last_scan_ts = now_u
+                    lib_obj = store.get("library")
+                    if lib_obj is None:
+                        lib_obj = await async_get_library(self.hass)
+                    u_dev_name = ""
+                    u_room = ""
+                    if device_id:
+                        u_dev = dr.async_get(self.hass).async_get(device_id)
+                        if u_dev is not None:
+                            u_dev_name = u_dev.name_by_user or u_dev.name or ""
+                            if u_dev.area_id:
+                                area_obj = ar.async_get(self.hass).async_get_area(u_dev.area_id)
+                                if area_obj is not None:
+                                    u_room = area_obj.name
+                    tag_type_entity = self._find_sibling_entity(device_id, "_card_tag_type")
+                    hw_tt = (
+                        self.hass.states.get(tag_type_entity).state
+                        if tag_type_entity and self.hass.states.get(tag_type_entity)
+                        else None
+                    )
+                    await lib_obj.async_record_activity(
+                        {
+                            "device_id": str(device_id or ""),
+                            "device_name": u_dev_name,
+                            "room": u_room or u_dev_name or str(device_id or "Unknown"),
+                            "action_type": "",
+                            "media": "",
+                            "title": f"Blank / Unmapped Tag ({norm_uid})",
+                            "uid": norm_uid,
+                            "tag_type": classify_nfc_tag(raw_uid, hw_tt)["label"],
+                            "status": "unmapped",
+                        }
+                    )
             return
 
         debounce = float(self.config.get(CONF_DEBOUNCE_SECONDS, DEFAULT_DEBOUNCE_SECONDS))
@@ -835,10 +874,16 @@ class RuneCastRuntime:
             tv_library=tv_lib,
         )
         dev_name: str | None = None
+        area_name: str = ""
         if device_id:
             dev = dr.async_get(self.hass).async_get(device_id)
             if dev is not None:
                 dev_name = dev.name_by_user or dev.name
+                if dev.area_id:
+                    area_obj = ar.async_get(self.hass).async_get_area(dev.area_id)
+                    if area_obj is not None:
+                        area_name = area_obj.name
+        room_label = area_name or dev_name or str(device_id or "Unknown")
 
         dry_run = bool(route.testing_mode)
         if dry_run:
@@ -858,6 +903,36 @@ class RuneCastRuntime:
         if tag_type_entity and (st := self.hass.states.get(tag_type_entity)):
             hw_tag_type = st.state
         tag_info = classify_nfc_tag(raw_uid, hw_tag_type)
+
+        # Record Last Seen & persistent Scan Activity Log entry
+        lib_obj = store.get("library")
+        if lib_obj is None:
+            lib_obj = await async_get_library(self.hass)
+        seen_item = await lib_obj.async_record_seen(
+            matched_library_id,
+            uid=norm_uid,
+            action_type=shard.type,
+            media=shard.media,
+            room=room_label,
+            device_id=str(device_id or ""),
+        )
+        if seen_item is not None and not matched_library_id:
+            matched_library_id = str(seen_item.get("id") or "")
+        act_status = "dry_run" if dry_run else ("blocked" if not allowed else "played")
+        await lib_obj.async_record_activity(
+            {
+                "device_id": str(device_id or ""),
+                "device_name": dev_name or "",
+                "room": room_label,
+                "action_type": shard.type,
+                "media": shard.media,
+                "title": (seen_item.get("title") if seen_item else None) or shard.media,
+                "uid": norm_uid,
+                "tag_type": tag_info["label"],
+                "status": act_status,
+                "library_id": matched_library_id or "",
+            }
+        )
 
         event_payload = {
             "device_id": device_id,
@@ -1400,6 +1475,24 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             {"entity_id": f"button.{prefix}_write_next_card"},
             blocking=True,
         )
+        try:
+            lib_obj = await async_get_library(hass)
+            matched = lib_obj.find_by_payload(action_type, media)
+            if matched is not None:
+                await lib_obj.async_mark_workflow([str(matched["id"])], burned=True)
+            await lib_obj.async_record_activity(
+                {
+                    "device_name": prefix,
+                    "room": prefix.replace("_", " ").title(),
+                    "action_type": action_type,
+                    "media": media,
+                    "title": (matched.get("title") if matched else None) or media,
+                    "status": "burned",
+                    "library_id": str(matched["id"]) if matched else "",
+                }
+            )
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug("Failed to record burn activity: %s", err)
 
     if not hass.services.has_service(DOMAIN, SERVICE_PLAY_SHARD):
         hass.services.async_register(DOMAIN, SERVICE_PLAY_SHARD, _handle_play_shard)

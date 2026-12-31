@@ -524,6 +524,110 @@ class TestRuneShardLibrary(unittest.TestCase):
             "https://books.google.com/books/content?id=abc&zoom=2",
         )
 
+    def test_wave2_workflow_tags_seen_preservation(self) -> None:
+        self.assertEqual(
+            lib_mod.normalize_tags(" #Kids, bedtime, kids ,  Movie Night ,"),
+            ["Kids", "bedtime", "Movie Night"],
+        )
+        items, saved = upsert_shard_item(
+            [],
+            {
+                "action_type": "album",
+                "media": "Kind of Blue",
+                "title": "Kind of Blue",
+                "favorite": True,
+                "tags": "Jazz, Classic",
+                "burned_at": "2026-12-30T10:00:00+00:00",
+                "printed_at": "2026-12-30T11:00:00+00:00",
+                "last_seen_at": "2026-12-31T09:00:00+00:00",
+                "last_seen_room": "Lounge",
+                "last_seen_device_id": "dev-123",
+            },
+            now_iso="2026-12-31T10:00:00+00:00",
+        )
+        # Updating only title in Studio must preserve workflow & last_seen fields
+        items, updated = upsert_shard_item(
+            items,
+            {
+                "id": saved["id"],
+                "action_type": "album",
+                "media": "Kind of Blue",
+                "title": "Kind of Blue (Remastered)",
+            },
+            now_iso="2026-12-31T12:00:00+00:00",
+        )
+        self.assertTrue(updated["favorite"])
+        self.assertEqual(updated["tags"], ["Jazz", "Classic"])
+        self.assertEqual(updated["burned_at"], "2026-12-30T10:00:00+00:00")
+        self.assertEqual(updated["printed_at"], "2026-12-30T11:00:00+00:00")
+        self.assertEqual(updated["last_seen_room"], "Lounge")
+        self.assertEqual(updated["last_seen_device_id"], "dev-123")
+
+    def test_wave2_import_merge_and_replace(self) -> None:
+        base, _ = upsert_shard_item(
+            [],
+            {"id": "a1", "action_type": "album", "media": "Album One", "title": "Album One"},
+        )
+        merged, stats = lib_mod.merge_library_import(
+            base,
+            [
+                {"id": "a1", "action_type": "album", "media": "Album One", "title": "Album One Edited"},
+                {"id": "a2", "action_type": "plex_film", "media": "Dune", "title": "Dune"},
+                {"action_type": "invalid_type", "media": "Bad"},
+            ],
+            replace=False,
+        )
+        self.assertEqual(stats, {"added": 1, "updated": 1, "skipped": 1})
+        self.assertEqual(len(merged), 2)
+        self.assertEqual(next(it for it in merged if it["id"] == "a1")["title"], "Album One Edited")
+
+        replaced, rstats = lib_mod.merge_library_import(
+            merged,
+            [{"id": "b1", "action_type": "track", "media": "Song", "title": "Song"}],
+            replace=True,
+        )
+        self.assertEqual(rstats, {"added": 1, "updated": 0, "skipped": 0})
+        self.assertEqual([it["id"] for it in replaced], ["b1"])
+
+    def test_wave2_activity_log_cap_and_firmware_check(self) -> None:
+        entries = []
+        for i in range(35):
+            entries = lib_mod.append_activity_entry(
+                entries,
+                {"title": f"Card {i}", "room": "Study", "status": "played"},
+                max_entries=30,
+            )
+        self.assertEqual(len(entries), 30)
+        self.assertEqual(entries[0]["title"], "Card 34")
+        self.assertEqual(entries[-1]["title"], "Card 5")
+
+        dt = lib_mod.parse_esphome_compile_time("2026.12.2 (Dec 31 2026, 10:00:00)")
+        self.assertIsNotNone(dt)
+        self.assertEqual(dt.year, 2026)
+
+        # Older project version -> update available
+        res_old = lib_mod.check_firmware_update("0.1.0", "2026.12.2 (Dec 30 2026, 10:00:00)", "v0.2.0", "")
+        self.assertTrue(res_old["update_available"])
+
+        # Same base version, firmware commit newer than compile time -> update available
+        res_newer_build = lib_mod.check_firmware_update(
+            "0.1.0",
+            "2026.12.2 (Dec 30 2026, 10:00:00)",
+            "v0.1.0-beta.34",
+            "2026-12-31T12:00:00Z",
+        )
+        self.assertTrue(res_newer_build["update_available"])
+        self.assertEqual(res_newer_build["reason"], "newer_build")
+
+        # Same base version, device built after firmware commit -> up to date (no false positive!)
+        res_current = lib_mod.check_firmware_update(
+            "0.1.0",
+            "2026.12.2 (Dec 31 2026, 13:00:00)",
+            "v0.1.0-beta.34",
+            "2026-12-31T12:00:00Z",
+        )
+        self.assertFalse(res_current["update_available"])
+
     def test_uid_cache_action_for_writer_status(self) -> None:
         action = lib_mod.uid_cache_action_for_writer_status
         self.assertEqual(

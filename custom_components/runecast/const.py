@@ -9,7 +9,8 @@ FLASHER_URL = "https://bjscuba135.github.io/runecast/"
 PANEL_URL_PATH = "runecast"
 PANEL_STATIC_URL = "/runecast-static/runecast-panel.js"
 PANEL_ICONS_URL = "/runecast-static/icons"
-PANEL_VERSION = "0.1.0-beta.35"
+PANEL_VERSION = "0.1.0-beta.36"
+GITHUB_REPO_SLUG = "bjscuba135/runecast"
 
 # Config / Options keys
 CONF_NAME = "name"
@@ -22,6 +23,7 @@ CONF_PLEX_FILMS_LIBRARY = "plex_films_library"
 CONF_PLEX_TV_LIBRARY = "plex_tv_library"
 CONF_APPLE_TV_REMOTE = "apple_tv_remote"
 CONF_PLEX_SCAN_BUTTON = "plex_scan_button"
+CONF_FIRMWARE_CHECK_PRERELEASES = "firmware_check_prereleases"
 CONF_READERS = "readers"
 CONF_ENTRY_TYPE = "entry_type"
 ENTRY_TYPE_HUB = "hub"
@@ -80,6 +82,7 @@ DEFAULT_READER_VOLUME = 0
 DEFAULT_VIDEO_END_TIMEOUT = 10
 DEFAULT_PLEX_FILMS_LIBRARY = "Films"
 DEFAULT_PLEX_TV_LIBRARY = "TV programmes"
+DEFAULT_FIRMWARE_CHECK_PRERELEASES = "-beta" in PANEL_VERSION
 
 MAX_NDEF_BYTES = 220
 APPLE_TV_WAIT_SECONDS = 90
