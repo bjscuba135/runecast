@@ -1573,7 +1573,41 @@ async def ws_runecast_library_list(
 ) -> None:
     """Return all saved RuneShards from persistent storage."""
     library = await async_get_library(hass)
-    connection.send_result(msg["id"], {"items": library.list_items()})
+    connection.send_result(
+        msg["id"],
+        {
+            "items": library.list_items(),
+            "default_styles": library.get_default_styles(),
+        },
+    )
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "runecast/library_save_defaults",
+        vol.Optional("default_styles"): dict,
+        vol.Optional("category"): str,
+        vol.Optional("style"): dict,
+        vol.Optional("reset", default=False): bool,
+    }
+)
+@websocket_api.async_response
+async def ws_runecast_library_save_defaults(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Save or reset per-category default CR80 card styles."""
+    library = await async_get_library(hass)
+    if msg.get("reset"):
+        saved = await library.async_set_default_styles(None, reset=True)
+    elif msg.get("category") and isinstance(msg.get("style"), dict):
+        cat = str(msg["category"]).strip().lower()
+        saved = await library.async_set_default_styles({cat: msg["style"]})
+    else:
+        saved = await library.async_set_default_styles(msg.get("default_styles") or {})
+    connection.send_result(msg["id"], {"ok": True, "default_styles": saved})
 
 
 @websocket_api.require_admin
@@ -1826,6 +1860,7 @@ async def async_register_panel_and_ws(hass: HomeAssistant) -> None:
         websocket_api.async_register_command(hass, ws_runecast_set_testing_mode)
         websocket_api.async_register_command(hass, ws_runecast_library_list)
         websocket_api.async_register_command(hass, ws_runecast_library_save)
+        websocket_api.async_register_command(hass, ws_runecast_library_save_defaults)
         websocket_api.async_register_command(hass, ws_runecast_library_delete)
         websocket_api.async_register_command(hass, ws_runecast_cast_shard)
         websocket_api.async_register_command(hass, ws_runecast_search_artwork)

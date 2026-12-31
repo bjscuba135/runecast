@@ -14,10 +14,18 @@ import uuid
 from .ndef import ShardPayload, encode_shard_payload
 
 MAX_ARTWORK_DATA_URL_CHARS = 350_000
-VALID_CARD_LAYOUTS: frozenset[str] = frozenset({"obsidian", "poster", "light"})
+VALID_CARD_LAYOUTS: frozenset[str] = frozenset({"obsidian", "poster", "cinema", "light"})
 VALID_CARD_FITS: frozenset[str] = frozenset({"auto", "contain", "cover"})
+STYLE_CATEGORIES: tuple[str, ...] = (
+    "music",
+    "audiobook",
+    "film",
+    "tv",
+    "controls",
+    "scene",
+)
 VALID_LIBRARY_CATEGORIES: frozenset[str] = frozenset(
-    {"all", "music", "audiobook", "film", "tv", "controls", "scene"}
+    {"all", *STYLE_CATEGORIES}
 )
 
 _HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
@@ -130,7 +138,11 @@ def normalize_card_style(raw: dict[str, Any] | None) -> dict[str, Any]:
     raw_accent = str(src.get("accent", "") or "").strip()
     accent = raw_accent.upper() if _HEX_COLOR_RE.match(raw_accent) else ""
 
-    show_sub = src.get("show_subtitle", True)
+    default_text_visible = layout != "cinema"
+    raw_show_title = src.get("show_title")
+    show_title = default_text_visible if raw_show_title is None else bool(raw_show_title)
+    raw_show_sub = src.get("show_subtitle")
+    show_sub = default_text_visible if raw_show_sub is None else bool(raw_show_sub)
     return {
         "layout": layout,
         "fit": fit,
@@ -138,8 +150,46 @@ def normalize_card_style(raw: dict[str, Any] | None) -> dict[str, Any]:
         "zoom": _clamp_float(src.get("zoom", 1.0), 0.7, 2.5, 1.0),
         "offset_x": _clamp_int(src.get("offset_x", 0), -50, 50, 0),
         "offset_y": _clamp_int(src.get("offset_y", 0), -50, 50, 0),
-        "show_subtitle": bool(show_sub) if show_sub is not None else True,
+        "show_title": show_title,
+        "show_subtitle": show_sub,
     }
+
+
+def default_style_for_category(category: str) -> dict[str, Any]:
+    """Return the built-in default card style for a RuneShard category."""
+    cat = str(category or "").strip().lower()
+    if cat in {"film", "tv"}:
+        return normalize_card_style(
+            {
+                "layout": "cinema",
+                "fit": "auto",
+                "show_title": False,
+                "show_subtitle": False,
+            }
+        )
+    return normalize_card_style(
+        {
+            "layout": "obsidian",
+            "fit": "auto",
+            "show_title": True,
+            "show_subtitle": True,
+        }
+    )
+
+
+def normalize_default_styles(
+    raw: dict[str, Any] | None,
+) -> dict[str, dict[str, Any]]:
+    """Validate and merge per-category default card styles onto built-in defaults."""
+    src = raw if isinstance(raw, dict) else {}
+    resolved: dict[str, dict[str, Any]] = {}
+    for cat in STYLE_CATEGORIES:
+        override = src.get(cat)
+        if isinstance(override, dict):
+            resolved[cat] = normalize_card_style(override)
+        else:
+            resolved[cat] = default_style_for_category(cat)
+    return resolved
 
 
 def simplify_artwork_query(query: str) -> list[str]:

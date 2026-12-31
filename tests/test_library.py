@@ -24,6 +24,7 @@ for _name in ("const", "ndef", "library"):
 lib_mod = sys.modules["runecast_lib_test_pkg.library"]
 MAX_ARTWORK_DATA_URL_CHARS = lib_mod.MAX_ARTWORK_DATA_URL_CHARS
 classify_nfc_tag = lib_mod.classify_nfc_tag
+default_style_for_category = lib_mod.default_style_for_category
 delete_shard_item = lib_mod.delete_shard_item
 extract_plex_search_candidates = lib_mod.extract_plex_search_candidates
 extract_plex_section_keys = lib_mod.extract_plex_section_keys
@@ -31,6 +32,7 @@ filter_shard_items = lib_mod.filter_shard_items
 find_shard_by_uid = lib_mod.find_shard_by_uid
 library_category_for_type = lib_mod.library_category_for_type
 normalize_card_style = lib_mod.normalize_card_style
+normalize_default_styles = lib_mod.normalize_default_styles
 normalize_shard_item = lib_mod.normalize_shard_item
 normalize_uid = lib_mod.normalize_uid
 shard_item_to_ndef_string = lib_mod.shard_item_to_ndef_string
@@ -60,9 +62,21 @@ class TestRuneShardLibrary(unittest.TestCase):
                 "zoom": 1.0,
                 "offset_x": 0,
                 "offset_y": 0,
+                "show_title": True,
                 "show_subtitle": True,
             },
         )
+        cinema = normalize_card_style({"layout": "cinema"})
+        self.assertEqual(cinema["layout"], "cinema")
+        self.assertFalse(cinema["show_title"])
+        self.assertFalse(cinema["show_subtitle"])
+
+        cinema_override = normalize_card_style(
+            {"layout": "cinema", "show_title": True, "show_subtitle": False}
+        )
+        self.assertTrue(cinema_override["show_title"])
+        self.assertFalse(cinema_override["show_subtitle"])
+
         custom = normalize_card_style(
             {
                 "layout": "POSTER",
@@ -71,6 +85,7 @@ class TestRuneShardLibrary(unittest.TestCase):
                 "zoom": 4.2,
                 "offset_x": -99,
                 "offset_y": 75,
+                "show_title": False,
                 "show_subtitle": False,
             }
         )
@@ -80,6 +95,7 @@ class TestRuneShardLibrary(unittest.TestCase):
         self.assertEqual(custom["zoom"], 2.5)
         self.assertEqual(custom["offset_x"], -50)
         self.assertEqual(custom["offset_y"], 50)
+        self.assertFalse(custom["show_title"])
         self.assertFalse(custom["show_subtitle"])
 
         zoomed_out = normalize_card_style({"fit": "cover", "zoom": 0.75})
@@ -91,6 +107,33 @@ class TestRuneShardLibrary(unittest.TestCase):
         self.assertEqual(invalid["fit"], "auto")
         self.assertEqual(invalid["accent"], "")
         self.assertEqual(invalid["zoom"], 0.7)
+        self.assertTrue(invalid["show_title"])
+
+    def test_default_styles_per_category(self) -> None:
+        defaults = normalize_default_styles(None)
+        self.assertEqual(set(defaults.keys()), {"music", "audiobook", "film", "tv", "controls", "scene"})
+        self.assertEqual(defaults["film"]["layout"], "cinema")
+        self.assertFalse(defaults["film"]["show_title"])
+        self.assertFalse(defaults["film"]["show_subtitle"])
+        self.assertEqual(defaults["tv"]["layout"], "cinema")
+        self.assertEqual(defaults["music"]["layout"], "obsidian")
+        self.assertTrue(defaults["music"]["show_title"])
+        self.assertEqual(default_style_for_category("audiobook")["layout"], "obsidian")
+
+        custom = normalize_default_styles(
+            {
+                "music": {"layout": "light", "fit": "cover", "show_title": True, "show_subtitle": False},
+                "film": {"layout": "obsidian", "fit": "contain", "show_title": True, "accent": "#112233"},
+                "bogus": {"layout": "poster"},
+            }
+        )
+        self.assertNotIn("bogus", custom)
+        self.assertEqual(custom["music"]["layout"], "light")
+        self.assertEqual(custom["music"]["fit"], "cover")
+        self.assertFalse(custom["music"]["show_subtitle"])
+        self.assertEqual(custom["film"]["layout"], "obsidian")
+        self.assertEqual(custom["film"]["accent"], "#112233")
+        self.assertEqual(custom["tv"]["layout"], "cinema")
 
     def test_normalize_shard_item_and_validation(self) -> None:
         item = normalize_shard_item(

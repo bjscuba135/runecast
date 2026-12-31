@@ -92,6 +92,24 @@ function libraryCategoryForType(actionType) {
   return "music";
 }
 
+const STYLE_CATEGORY_META = [
+  { id: "music", label: "Music", icon: "music", color: "#F59E0B" },
+  { id: "audiobook", label: "Audiobooks", icon: "audiobook", color: "#10B981" },
+  { id: "film", label: "Films", icon: "film", color: "#EF4444" },
+  { id: "tv", label: "TV Shows", icon: "tv", color: "#8B5CF6" },
+  { id: "controls", label: "Controls", icon: "controls", color: "#06B6D4" },
+  { id: "scene", label: "Scenes", icon: "scene", color: "#EC4899" },
+];
+
+const DEFAULT_CATEGORY_STYLES = {
+  music: { layout: "obsidian", fit: "auto", accent: "", zoom: 1.0, offset_x: 0, offset_y: 0, show_title: true, show_subtitle: true },
+  audiobook: { layout: "obsidian", fit: "auto", accent: "", zoom: 1.0, offset_x: 0, offset_y: 0, show_title: true, show_subtitle: true },
+  film: { layout: "cinema", fit: "auto", accent: "", zoom: 1.0, offset_x: 0, offset_y: 0, show_title: false, show_subtitle: false },
+  tv: { layout: "cinema", fit: "auto", accent: "", zoom: 1.0, offset_x: 0, offset_y: 0, show_title: false, show_subtitle: false },
+  controls: { layout: "obsidian", fit: "auto", accent: "", zoom: 1.0, offset_x: 0, offset_y: 0, show_title: true, show_subtitle: true },
+  scene: { layout: "obsidian", fit: "auto", accent: "", zoom: 1.0, offset_x: 0, offset_y: 0, show_title: true, show_subtitle: true },
+};
+
 function normalizeUidClient(raw) {
   const text = String(raw ?? "").trim();
   if (!text || ["unknown", "unavailable", "none"].includes(text.toLowerCase())) return "";
@@ -352,13 +370,18 @@ function drawFramedImage(ctx, img, dx, dy, dw, dh, style, fitMode, isLight, s = 
 function drawCr80CardToCanvas(ctx, x, y, w, h, item, imgEl) {
   const meta = CATEGORY_META[item?.action_type] || { color: "#F59E0B", label: "RuneShard", icon: "music" };
   const style = item?.card_style || {};
-  const layout = ["obsidian", "poster", "light"].includes(style.layout) ? style.layout : "obsidian";
+  const layout = ["obsidian", "poster", "cinema", "light"].includes(style.layout) ? style.layout : "obsidian";
+  const isPosterLike = layout === "poster" || layout === "cinema";
   const fitPref = ["auto", "contain", "cover"].includes(style.fit) ? style.fit : "auto";
   const imgRatio = imgEl ? imgEl.width / Math.max(1, imgEl.height) : 1;
   const accent = /^#[0-9A-Fa-f]{6}$/.test(String(style.accent || "")) ? style.accent.toUpperCase() : meta.color;
   const title = String(item?.title || item?.media || "Untitled RuneShard").trim();
   const subtitle = String(item?.subtitle || "").trim();
-  const showSub = style.show_subtitle !== false && Boolean(subtitle);
+  const showTitle = style.show_title !== undefined ? Boolean(style.show_title) : layout !== "cinema";
+  const showSub =
+    (style.show_subtitle !== undefined ? Boolean(style.show_subtitle) : layout !== "cinema") &&
+    Boolean(subtitle);
+  const hasText = showTitle || showSub;
   const s = w / CR80_WIDTH;
   const cornerR = 36 * s;
 
@@ -380,13 +403,13 @@ function drawCr80CardToCanvas(ctx, x, y, w, h, item, imgEl) {
   }
 
   // Artwork area
-  if (layout === "poster") {
+  if (isPosterLike) {
     if (imgEl && (fitPref === "contain" || (fitPref === "auto" && imgRatio > 0.85))) {
       drawBlurredAmbientBackdrop(ctx, imgEl, 0, 0, w, h, s, false);
       const zoneX = 28 * s;
       const zoneY = 108 * s;
       const zoneW = w - 56 * s;
-      const zoneH = h - 320 * s;
+      const zoneH = hasText ? h - 320 * s : h - 160 * s;
       ctx.save();
       roundedRectPath(ctx, zoneX, zoneY, zoneW, zoneH, 18 * s);
       ctx.clip();
@@ -402,28 +425,58 @@ function drawCr80CardToCanvas(ctx, x, y, w, h, item, imgEl) {
       ctx.fillRect(0, 0, w, h);
       drawMonolineCanvasIcon(ctx, meta.icon, w * 0.5, h * 0.4, 210 * s, accent);
     }
-    const scrim = ctx.createLinearGradient(0, h * 0.56, 0, h);
-    scrim.addColorStop(0, "rgba(11,14,20,0)");
-    scrim.addColorStop(0.45, "rgba(11,14,20,0.68)");
-    scrim.addColorStop(1, "rgba(11,14,20,0.96)");
-    ctx.fillStyle = scrim;
-    ctx.fillRect(0, h * 0.56, w, h * 0.44);
+    if (hasText) {
+      const scrim = ctx.createLinearGradient(0, h * 0.56, 0, h);
+      scrim.addColorStop(0, "rgba(11,14,20,0)");
+      scrim.addColorStop(0.45, "rgba(11,14,20,0.68)");
+      scrim.addColorStop(1, "rgba(11,14,20,0.96)");
+      ctx.fillStyle = scrim;
+      ctx.fillRect(0, h * 0.56, w, h * 0.44);
+    }
   } else {
+    // Hug-the-Art True-Ratio Frame for Obsidian Frame & Minimalist Light
     const pad = 42 * s;
-    const isPortrait = Boolean(imgEl) && imgRatio < 0.85;
-    const artX = pad;
-    const artW = w - pad * 2;
-    const artY = isPortrait ? 114 * s : 128 * s;
-    const artH = isPortrait ? 626 * s : 554 * s;
-    const fitMode = isPortrait
-      ? fitPref === "cover"
-        ? "cover"
-        : "contain"
-      : fitPref === "auto"
-      ? imgRatio >= 0.92 && imgRatio <= 1.08
-        ? "cover"
-        : "contain"
-      : fitPref;
+    const maxW = w - pad * 2;
+    const topY = 114 * s;
+    const bottomLimit = !hasText
+      ? h - 76 * s
+      : showTitle && showSub
+      ? h - 252 * s
+      : h - 204 * s;
+    const maxH = Math.max(240 * s, bottomLimit - topY);
+
+    let artW = maxW;
+    let artH = Math.min(maxH, 554 * s);
+    let artX = pad;
+    let artY = topY + (maxH - artH) / 2;
+    let fitMode = "cover";
+
+    if (imgEl && fitPref !== "cover") {
+      const targetRatio = Math.max(0.55, Math.min(1.45, imgRatio));
+      if (maxW / maxH > targetRatio) {
+        artH = maxH;
+        artW = artH * targetRatio;
+      } else {
+        artW = maxW;
+        artH = artW / targetRatio;
+      }
+      artX = (w - artW) / 2;
+      artY = topY + (maxH - artH) / 2;
+      const boxRatio = artW / Math.max(1, artH);
+      fitMode =
+        fitPref === "auto"
+          ? Math.abs(imgRatio - boxRatio) <= 0.08
+            ? "cover"
+            : "contain"
+          : "contain";
+    } else if (imgEl) {
+      artW = maxW;
+      artH = imgRatio < 0.85 ? maxH : Math.min(maxH, 554 * s);
+      artX = pad;
+      artY = topY + (maxH - artH) / 2;
+      fitMode = "cover";
+    }
+
     ctx.save();
     roundedRectPath(ctx, artX, artY, artW, artH, 22 * s);
     ctx.clip();
@@ -451,12 +504,10 @@ function drawCr80CardToCanvas(ctx, x, y, w, h, item, imgEl) {
     ctx.stroke();
   }
 
-  // Subtle decorative top-right accent glow line
-  ctx.fillStyle = hexToGlow(accent, 0.25);
-  ctx.fillRect(156 * s, 54 * s, w - 198 * s, 3 * s);
-
-  // Category label next to notch (for obsidian & light)
-  if (layout !== "poster") {
+  // Header accent line & category label (only on framed layouts)
+  if (!isPosterLike) {
+    ctx.fillStyle = hexToGlow(accent, 0.25);
+    ctx.fillRect(156 * s, 54 * s, w - 198 * s, 3 * s);
     ctx.fillStyle = accent;
     ctx.font = `800 ${Math.round(24 * s)}px Inter, Roboto, system-ui, sans-serif`;
     ctx.textBaseline = "middle";
@@ -464,56 +515,72 @@ function drawCr80CardToCanvas(ctx, x, y, w, h, item, imgEl) {
   }
 
   // Title & subtitle block
-  const textX = 46 * s;
-  const maxTextW = w - 92 * s;
-  const textColor = layout === "light" ? "#0F172A" : "#F8FAFC";
-  const subColor = layout === "light" ? "#475569" : "#CBD5E1";
+  if (hasText) {
+    const textX = 46 * s;
+    const maxTextW = w - 92 * s;
+    const textColor = layout === "light" ? "#0F172A" : "#F8FAFC";
+    const subColor = layout === "light" ? "#475569" : "#CBD5E1";
 
-  let titleFontSize = 54 * s;
-  ctx.font = `800 ${titleFontSize}px Inter, Roboto, system-ui, sans-serif`;
-  if (ctx.measureText(title).width > maxTextW * 1.9) {
-    titleFontSize = 44 * s;
-    ctx.font = `800 ${titleFontSize}px Inter, Roboto, system-ui, sans-serif`;
-  }
-  const titleLines = wrapCanvasLines(ctx, title, maxTextW, 2);
-  const lineH = titleFontSize * 1.15;
-  const subSpace = showSub ? 52 * s : 0;
-  const baseTextY = h - 98 * s - subSpace - (titleLines.length - 1) * lineH;
+    let titleLines = [];
+    let lineH = 54 * 1.15 * s;
+    if (showTitle) {
+      let titleFontSize = 54 * s;
+      ctx.font = `800 ${titleFontSize}px Inter, Roboto, system-ui, sans-serif`;
+      if (ctx.measureText(title).width > maxTextW * 1.9) {
+        titleFontSize = 44 * s;
+        ctx.font = `800 ${titleFontSize}px Inter, Roboto, system-ui, sans-serif`;
+      }
+      titleLines = wrapCanvasLines(ctx, title, maxTextW, 2);
+      lineH = titleFontSize * 1.15;
+    }
 
-  ctx.fillStyle = textColor;
-  ctx.textBaseline = "top";
-  titleLines.forEach((ln, idx) => {
-    ctx.fillText(ln, textX, baseTextY + idx * lineH);
-  });
+    const subSpace = showSub ? 52 * s : 0;
+    const titleBlockH = titleLines.length ? (titleLines.length - 1) * lineH : 0;
+    const baseTextY = h - 98 * s - subSpace - titleBlockH;
 
-  if (showSub) {
-    ctx.fillStyle = subColor;
-    ctx.font = `600 ${Math.round(29 * s)}px Inter, Roboto, system-ui, sans-serif`;
-    const subLines = wrapCanvasLines(ctx, subtitle, maxTextW, 1);
-    if (subLines[0]) {
-      ctx.fillText(subLines[0], textX, baseTextY + titleLines.length * lineH + 10 * s);
+    if (showTitle && titleLines.length) {
+      ctx.fillStyle = textColor;
+      ctx.textBaseline = "top";
+      titleLines.forEach((ln, idx) => {
+        ctx.fillText(ln, textX, baseTextY + idx * lineH);
+      });
+    }
+
+    if (showSub) {
+      ctx.fillStyle = subColor;
+      ctx.textBaseline = "top";
+      ctx.font = `600 ${Math.round(29 * s)}px Inter, Roboto, system-ui, sans-serif`;
+      const subLines = wrapCanvasLines(ctx, subtitle, maxTextW, 1);
+      if (subLines[0]) {
+        const subY = showTitle && titleLines.length
+          ? baseTextY + titleLines.length * lineH + 10 * s
+          : h - 102 * s;
+        ctx.fillText(subLines[0], textX, subY);
+      }
     }
   }
 
-  // Bottom accent strip & subtle RuneCast hex emblem
-  ctx.fillStyle = hexToGlow(accent, layout === "light" ? 0.55 : 0.7);
-  ctx.fillRect(46 * s, h - 54 * s, 96 * s, 6 * s);
+  // Bottom accent strip & subtle RuneCast hex emblem (hidden on clean text-free Cinema Posters)
+  if (layout !== "cinema" || hasText) {
+    ctx.fillStyle = hexToGlow(accent, layout === "light" ? 0.55 : 0.7);
+    ctx.fillRect(46 * s, h - 54 * s, 96 * s, 6 * s);
 
-  const hx = w - 64 * s;
-  const hy = h - 52 * s;
-  const hr = 18 * s;
-  ctx.beginPath();
-  for (let i = 0; i < 6; i += 1) {
-    const a = (Math.PI / 3) * i - Math.PI / 2;
-    const px = hx + Math.cos(a) * hr;
-    const py = hy + Math.sin(a) * hr;
-    if (i === 0) ctx.moveTo(px, py);
-    else ctx.lineTo(px, py);
+    const hx = w - 64 * s;
+    const hy = h - 52 * s;
+    const hr = 18 * s;
+    ctx.beginPath();
+    for (let i = 0; i < 6; i += 1) {
+      const a = (Math.PI / 3) * i - Math.PI / 2;
+      const px = hx + Math.cos(a) * hr;
+      const py = hy + Math.sin(a) * hr;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.strokeStyle = hexToGlow(accent, 0.8);
+    ctx.lineWidth = 3 * s;
+    ctx.stroke();
   }
-  ctx.closePath();
-  ctx.strokeStyle = hexToGlow(accent, 0.8);
-  ctx.lineWidth = 3 * s;
-  ctx.stroke();
 
   // Signature tight chamfered top-left Minimalist Monoline icon notch
   const nw = 128 * s;
@@ -703,6 +770,10 @@ class RuneCastPanel extends HTMLElement {
     this._studioSearching = false;
     this._studioSearchQuery = "";
     this._studioSearchNote = "";
+    this._studioStyleTouched = false;
+    this._libraryDefaultStyles = {};
+    this._showDefaultStylesPanel = false;
+    this._defaultStylesDraft = null;
     this._studioImageCache = new Map();
     this._studioReturnView = "library";
     this._forgePrefill = null;
@@ -1570,6 +1641,21 @@ class RuneCastPanel extends HTMLElement {
         .lib-search:focus { border-color: var(--rc-amber); box-shadow: 0 0 0 2px rgba(245,158,11,0.18); }
         .lib-cast-select { padding: 8px 11px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.12); background: var(--rc-inset); color: var(--rc-text); font-size: 12px; max-width: 240px; }
         .lib-pills { display: flex; gap: 7px; flex-wrap: wrap; }
+        .defaults-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 12px; }
+        .defaults-card {
+          background: var(--rc-inset);
+          border: 1px solid rgba(255,255,255,0.08);
+          border-top: 2.5px solid var(--def-color, var(--rc-amber));
+          border-radius: 12px;
+          padding: 13px;
+          display: flex;
+          flex-direction: column;
+          gap: 9px;
+        }
+        .defaults-head { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase; color: var(--def-color, var(--rc-amber-hi)); }
+        .defaults-checks { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--rc-text); }
+        .defaults-checks label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+        .defaults-checks input[type="checkbox"] { accent-color: var(--rc-amber); }
         .lib-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 16px; }
         .lib-card {
           background: linear-gradient(170deg, rgba(22,28,40,0.96), rgba(12,16,25,0.96));
@@ -1795,13 +1881,52 @@ class RuneCastPanel extends HTMLElement {
       : "none";
   }
 
+  _defaultStyleForCategory(category) {
+    const cat = String(category || "music").toLowerCase();
+    const fallback = DEFAULT_CATEGORY_STYLES[cat] || DEFAULT_CATEGORY_STYLES.music;
+    const saved = this._libraryDefaultStyles?.[cat];
+    const src = saved && typeof saved === "object" ? saved : fallback;
+    const layout = ["obsidian", "poster", "cinema", "light"].includes(src.layout) ? src.layout : fallback.layout;
+    const defaultText = layout !== "cinema";
+    return {
+      layout,
+      fit: ["auto", "contain", "cover"].includes(src.fit) ? src.fit : "auto",
+      accent: /^#[0-9A-Fa-f]{6}$/.test(String(src.accent || "")) ? String(src.accent).toUpperCase() : "",
+      zoom: Number(src.zoom || 1.0),
+      offset_x: Number(src.offset_x || 0),
+      offset_y: Number(src.offset_y || 0),
+      show_title: src.show_title !== undefined ? Boolean(src.show_title) : defaultText,
+      show_subtitle: src.show_subtitle !== undefined ? Boolean(src.show_subtitle) : defaultText,
+    };
+  }
+
+  _defaultStyleForActionType(actionType) {
+    return this._defaultStyleForCategory(libraryCategoryForType(actionType));
+  }
+
+  _initDefaultStylesDraft() {
+    const draft = {};
+    for (const meta of STYLE_CATEGORY_META) {
+      draft[meta.id] = { ...this._defaultStyleForCategory(meta.id) };
+    }
+    this._defaultStylesDraft = draft;
+  }
+
   _newStudioDraft(prefill = {}) {
-    const style = prefill.card_style || {};
+    const actionType = prefill.action_type || "album";
+    const baseStyle =
+      !prefill.id && !prefill.card_style
+        ? this._defaultStyleForActionType(actionType)
+        : prefill.card_style || this._defaultStyleForActionType(actionType);
+    const layout = ["obsidian", "poster", "cinema", "light"].includes(baseStyle.layout)
+      ? baseStyle.layout
+      : "obsidian";
+    const defaultText = layout !== "cinema";
     return {
       id: prefill.id || "",
       title: prefill.title || prefill.media || "",
       subtitle: prefill.subtitle || "",
-      action_type: prefill.action_type || "album",
+      action_type: actionType,
       media: prefill.media || "",
       volume: Number(prefill.volume || 0),
       sleep_minutes: Number(prefill.sleep_minutes || 0),
@@ -1809,13 +1934,14 @@ class RuneCastPanel extends HTMLElement {
       uid: normalizeUidClient(prefill.uid || ""),
       artwork_url: prefill.artwork_url || "",
       card_style: {
-        layout: ["obsidian", "poster", "light"].includes(style.layout) ? style.layout : "obsidian",
-        fit: ["auto", "contain", "cover"].includes(style.fit) ? style.fit : "auto",
-        accent: /^#[0-9A-Fa-f]{6}$/.test(String(style.accent || "")) ? String(style.accent).toUpperCase() : "",
-        zoom: Number(style.zoom || 1.0),
-        offset_x: Number(style.offset_x || 0),
-        offset_y: Number(style.offset_y || 0),
-        show_subtitle: style.show_subtitle !== false,
+        layout,
+        fit: ["auto", "contain", "cover"].includes(baseStyle.fit) ? baseStyle.fit : "auto",
+        accent: /^#[0-9A-Fa-f]{6}$/.test(String(baseStyle.accent || "")) ? String(baseStyle.accent).toUpperCase() : "",
+        zoom: Number(baseStyle.zoom || 1.0),
+        offset_x: Number(baseStyle.offset_x || 0),
+        offset_y: Number(baseStyle.offset_y || 0),
+        show_title: baseStyle.show_title !== undefined ? Boolean(baseStyle.show_title) : defaultText,
+        show_subtitle: baseStyle.show_subtitle !== undefined ? Boolean(baseStyle.show_subtitle) : defaultText,
       },
     };
   }
@@ -1828,6 +1954,9 @@ class RuneCastPanel extends HTMLElement {
     try {
       const resp = await this._hass.callWS({ type: "runecast/library_list" });
       this._library = Array.isArray(resp?.items) ? resp.items : [];
+      if (resp?.default_styles && typeof resp.default_styles === "object") {
+        this._libraryDefaultStyles = resp.default_styles;
+      }
       this._libraryLoaded = true;
       if (this._data) this._data.library_count = this._library.length;
     } catch (err) {
@@ -2037,6 +2166,7 @@ class RuneCastPanel extends HTMLElement {
   }
 
   _openStudio(prefill = {}, returnView = "library") {
+    this._studioStyleTouched = Boolean(prefill?.id || prefill?.card_style);
     this._studioDraft = this._newStudioDraft(prefill);
     this._studioArtworkResults = [];
     this._studioSearching = false;
@@ -3277,6 +3407,64 @@ class RuneCastPanel extends HTMLElement {
         </div>
       `;
 
+    const defaultsPanelHtml = this._showDefaultStylesPanel
+      ? (() => {
+          if (!this._defaultStylesDraft) this._initDefaultStylesDraft();
+          const draft = this._defaultStylesDraft;
+          return `
+            <div class="card" style="gap:14px;padding:18px 20px">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+                <div>
+                  <h3 class="settings-heading">Default Shard Style per Type</h3>
+                  <span class="hint">Applied automatically whenever you create a new RuneShard of each category.</span>
+                </div>
+                <button type="button" class="btn btn-sm" id="libDefaultsCloseBtn">Close</button>
+              </div>
+              <div class="defaults-grid">
+                ${STYLE_CATEGORY_META.map((cat) => {
+                  const s = draft[cat.id] || this._defaultStyleForCategory(cat.id);
+                  const effAccent = s.accent || cat.color;
+                  return `
+                    <div class="defaults-card" style="--def-color:${escapeHtml(cat.color)}">
+                      <div class="defaults-head">${MONOLINE_ICONS[cat.icon] || ""}<span>${escapeHtml(cat.label)}</span></div>
+                      <div class="field">
+                        <label>Layout</label>
+                        <select data-def-cat="${escapeHtml(cat.id)}" data-def-key="layout">
+                          <option value="obsidian"${s.layout === "obsidian" ? " selected" : ""}>Obsidian Frame</option>
+                          <option value="cinema"${s.layout === "cinema" ? " selected" : ""}>Cinema Poster</option>
+                          <option value="poster"${s.layout === "poster" ? " selected" : ""}>Full-Bleed Poster</option>
+                          <option value="light"${s.layout === "light" ? " selected" : ""}>Minimalist Light</option>
+                        </select>
+                      </div>
+                      <div class="field">
+                        <label>Artwork Fit</label>
+                        <select data-def-cat="${escapeHtml(cat.id)}" data-def-key="fit">
+                          <option value="auto"${s.fit === "auto" ? " selected" : ""}>Auto (Smart)</option>
+                          <option value="contain"${s.fit === "contain" ? " selected" : ""}>Fit Full Art</option>
+                          <option value="cover"${s.fit === "cover" ? " selected" : ""}>Fill / Crop</option>
+                        </select>
+                      </div>
+                      <div class="defaults-checks">
+                        <label><input type="checkbox" data-def-cat="${escapeHtml(cat.id)}" data-def-bool="show_title" ${s.show_title ? "checked" : ""} /> Title</label>
+                        <label><input type="checkbox" data-def-cat="${escapeHtml(cat.id)}" data-def-bool="show_subtitle" ${s.show_subtitle ? "checked" : ""} /> Subtitle</label>
+                      </div>
+                      <div class="color-row">
+                        <input type="color" data-def-cat="${escapeHtml(cat.id)}" data-def-color="accent" value="${escapeHtml(effAccent)}" />
+                        <button type="button" class="btn btn-sm" data-def-accent-auto="${escapeHtml(cat.id)}">${s.accent ? "Reset Auto" : "Auto Colour"}</button>
+                      </div>
+                    </div>
+                  `;
+                }).join("")}
+              </div>
+              <div class="save-bar" style="padding-top:12px">
+                <button type="button" class="btn btn-sm" id="libDefaultsResetBtn">Reset Built-In Defaults</button>
+                <button type="button" class="btn btn-primary btn-sm" id="libDefaultsSaveBtn">Save Default Styles</button>
+              </div>
+            </div>
+          `;
+        })()
+      : "";
+
     return `
       <div class="detail-bar">
         <div class="detail-head">
@@ -3287,10 +3475,12 @@ class RuneCastPanel extends HTMLElement {
           </div>
         </div>
         <div class="btn-row">
+          <button class="btn${this._showDefaultStylesPanel ? " is-active" : ""}" type="button" id="libDefaultsBtn">⚙ Default Styles</button>
           <button class="btn" type="button" id="libPrintBtn">${escapeHtml(printLabel)}</button>
           <button class="btn btn-primary" type="button" id="libNewBtn">+ New Shard</button>
         </div>
       </div>
+      ${defaultsPanelHtml}
       <div class="card" style="gap:14px;padding:18px 20px">
         <div class="lib-toolbar">
           <input type="text" class="lib-search" id="libSearchInput" placeholder="Search title, media, subtitle, or NFC UID…" value="${escapeHtml(this._libraryQuery)}" />
@@ -3433,9 +3623,13 @@ class RuneCastPanel extends HTMLElement {
           </div>
 
           <div class="studio-section">
-            <h3 class="settings-heading">3. Card Style &amp; Framing</h3>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+              <h3 class="settings-heading">3. Card Style &amp; Framing</h3>
+              <button type="button" class="btn btn-sm" id="studioSetDefaultBtn">★ Set as Default for ${escapeHtml((STYLE_CATEGORY_META.find((c) => c.id === libraryCategoryForType(d.action_type)) || { label: "Category" }).label)}</button>
+            </div>
             <div class="layout-pills">
               <button type="button" class="subtab-btn${st.layout === "obsidian" ? " active" : ""}" data-studio-layout="obsidian">Obsidian Frame</button>
+              <button type="button" class="subtab-btn${st.layout === "cinema" ? " active" : ""}" data-studio-layout="cinema">Cinema Poster</button>
               <button type="button" class="subtab-btn${st.layout === "poster" ? " active" : ""}" data-studio-layout="poster">Full-Bleed Poster</button>
               <button type="button" class="subtab-btn${st.layout === "light" ? " active" : ""}" data-studio-layout="light">Minimalist Light</button>
             </div>
@@ -3454,6 +3648,16 @@ class RuneCastPanel extends HTMLElement {
                   <input type="color" id="studioAccentPicker" value="${escapeHtml(effectiveAccent)}" />
                   <button type="button" class="btn btn-sm" id="studioAccentAutoBtn">${st.accent ? "Reset to Auto" : "Auto (Category)"}</button>
                 </div>
+              </div>
+              <div class="field">
+                <label>Show Title</label>
+                <label class="toggle-row" style="padding:7px 12px">
+                  <span style="font-size:12px">Display title overlay</span>
+                  <span class="toggle-switch">
+                    <input type="checkbox" id="studioShowTitle" ${st.show_title !== false ? "checked" : ""} />
+                    <span class="toggle-track"></span>
+                  </span>
+                </label>
               </div>
               <div class="field">
                 <label>Show Subtitle</label>
@@ -4183,6 +4387,88 @@ class RuneCastPanel extends HTMLElement {
     const openNewShard = () => this._openStudio({}, "library");
     this.shadowRoot.getElementById("libNewBtn")?.addEventListener("click", openNewShard);
     this.shadowRoot.getElementById("libEmptyNewBtn")?.addEventListener("click", openNewShard);
+    this.shadowRoot.getElementById("libDefaultsBtn")?.addEventListener("click", () => {
+      this._showDefaultStylesPanel = !this._showDefaultStylesPanel;
+      if (this._showDefaultStylesPanel) this._initDefaultStylesDraft();
+      this._renderBody();
+    });
+    this.shadowRoot.getElementById("libDefaultsCloseBtn")?.addEventListener("click", () => {
+      this._showDefaultStylesPanel = false;
+      this._renderBody();
+    });
+    this.shadowRoot.querySelectorAll("[data-def-cat][data-def-key]").forEach((el) => {
+      el.addEventListener("change", () => {
+        if (!this._defaultStylesDraft) return;
+        const cat = el.dataset.defCat;
+        const key = el.dataset.defKey;
+        const entry = this._defaultStylesDraft[cat];
+        if (!entry) return;
+        const prev = entry[key];
+        entry[key] = el.value;
+        if (key === "layout") {
+          if (el.value === "cinema") {
+            entry.show_title = false;
+            entry.show_subtitle = false;
+            this._renderBody();
+          } else if (prev === "cinema" && !entry.show_title && !entry.show_subtitle) {
+            entry.show_title = true;
+            entry.show_subtitle = true;
+            this._renderBody();
+          }
+        }
+      });
+    });
+    this.shadowRoot.querySelectorAll("[data-def-cat][data-def-bool]").forEach((el) => {
+      el.addEventListener("change", () => {
+        if (!this._defaultStylesDraft) return;
+        const entry = this._defaultStylesDraft[el.dataset.defCat];
+        if (entry) entry[el.dataset.defBool] = Boolean(el.checked);
+      });
+    });
+    this.shadowRoot.querySelectorAll("[data-def-cat][data-def-color]").forEach((el) => {
+      el.addEventListener("input", () => {
+        if (!this._defaultStylesDraft) return;
+        const entry = this._defaultStylesDraft[el.dataset.defCat];
+        if (entry) entry[el.dataset.defColor] = el.value.toUpperCase();
+      });
+    });
+    this.shadowRoot.querySelectorAll("[data-def-accent-auto]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (!this._defaultStylesDraft) return;
+        const entry = this._defaultStylesDraft[btn.dataset.defAccentAuto];
+        if (entry) entry.accent = "";
+        this._renderBody();
+      });
+    });
+    this.shadowRoot.getElementById("libDefaultsResetBtn")?.addEventListener("click", async () => {
+      try {
+        const resp = await this._hass.callWS({
+          type: "runecast/library_save_defaults",
+          reset: true,
+        });
+        this._libraryDefaultStyles = resp?.default_styles || {};
+        this._initDefaultStylesDraft();
+        this._showToast("Reset default shard styles to built-in presets");
+        this._renderBody();
+      } catch (err) {
+        this._showToast(`Error: ${err?.message || "Reset failed"}`, true);
+      }
+    });
+    this.shadowRoot.getElementById("libDefaultsSaveBtn")?.addEventListener("click", async () => {
+      if (!this._defaultStylesDraft) return;
+      try {
+        const resp = await this._hass.callWS({
+          type: "runecast/library_save_defaults",
+          default_styles: this._defaultStylesDraft,
+        });
+        this._libraryDefaultStyles = resp?.default_styles || this._defaultStylesDraft;
+        this._showDefaultStylesPanel = false;
+        this._showToast("Saved default shard styles");
+        this._renderBody();
+      } catch (err) {
+        this._showToast(`Error: ${err?.message || "Save failed"}`, true);
+      }
+    });
     this.shadowRoot.getElementById("libPrintBtn")?.addEventListener("click", async () => {
       const visible = this._filteredLibraryItems();
       const chosen =
@@ -4276,6 +4562,15 @@ class RuneCastPanel extends HTMLElement {
           this._studioDraft[field] = Number(el.value || 0);
         } else if (field === "uid") {
           this._studioDraft[field] = normalizeUidClient(el.value);
+        } else if (field === "action_type") {
+          this._studioDraft[field] = el.value;
+          if (!this._studioDraft.id && !this._studioStyleTouched) {
+            this._studioDraft.card_style = this._defaultStyleForActionType(el.value);
+            this._renderBody();
+            return;
+          }
+          this._renderBody();
+          return;
         } else {
           this._studioDraft[field] = el.value;
         }
@@ -4290,7 +4585,21 @@ class RuneCastPanel extends HTMLElement {
     this.shadowRoot.querySelectorAll("[data-studio-layout]").forEach((btn) => {
       btn.addEventListener("click", () => {
         if (!this._studioDraft) return;
-        this._studioDraft.card_style.layout = btn.dataset.studioLayout;
+        const prev = this._studioDraft.card_style.layout;
+        const next = btn.dataset.studioLayout;
+        this._studioStyleTouched = true;
+        this._studioDraft.card_style.layout = next;
+        if (next === "cinema") {
+          this._studioDraft.card_style.show_title = false;
+          this._studioDraft.card_style.show_subtitle = false;
+        } else if (
+          prev === "cinema" &&
+          !this._studioDraft.card_style.show_title &&
+          !this._studioDraft.card_style.show_subtitle
+        ) {
+          this._studioDraft.card_style.show_title = true;
+          this._studioDraft.card_style.show_subtitle = true;
+        }
         this._renderBody();
       });
     });
@@ -4298,28 +4607,58 @@ class RuneCastPanel extends HTMLElement {
     this.shadowRoot.querySelectorAll("[data-studio-fit]").forEach((btn) => {
       btn.addEventListener("click", () => {
         if (!this._studioDraft) return;
+        this._studioStyleTouched = true;
         this._studioDraft.card_style.fit = btn.dataset.studioFit;
         this._renderBody();
       });
+    });
+
+    this.shadowRoot.getElementById("studioSetDefaultBtn")?.addEventListener("click", async () => {
+      if (!this._studioDraft) return;
+      const cat = libraryCategoryForType(this._studioDraft.action_type);
+      const catMeta = STYLE_CATEGORY_META.find((c) => c.id === cat);
+      try {
+        const resp = await this._hass.callWS({
+          type: "runecast/library_save_defaults",
+          category: cat,
+          style: this._studioDraft.card_style,
+        });
+        if (resp?.default_styles) this._libraryDefaultStyles = resp.default_styles;
+        this._showToast(`Saved default style for ${catMeta ? catMeta.label : cat}`);
+      } catch (err) {
+        this._showToast(`Error: ${err?.message || "Could not save default"}`, true);
+      }
     });
 
     const accentPicker = this.shadowRoot.getElementById("studioAccentPicker");
     if (accentPicker) {
       accentPicker.addEventListener("input", () => {
         if (!this._studioDraft) return;
+        this._studioStyleTouched = true;
         this._studioDraft.card_style.accent = accentPicker.value.toUpperCase();
         this._redrawStudioCanvas();
       });
     }
     this.shadowRoot.getElementById("studioAccentAutoBtn")?.addEventListener("click", () => {
       if (!this._studioDraft) return;
+      this._studioStyleTouched = true;
       this._studioDraft.card_style.accent = "";
       this._renderBody();
     });
+    const showTitleCb = this.shadowRoot.getElementById("studioShowTitle");
+    if (showTitleCb) {
+      showTitleCb.addEventListener("change", () => {
+        if (!this._studioDraft) return;
+        this._studioStyleTouched = true;
+        this._studioDraft.card_style.show_title = Boolean(showTitleCb.checked);
+        this._redrawStudioCanvas();
+      });
+    }
     const showSubCb = this.shadowRoot.getElementById("studioShowSub");
     if (showSubCb) {
       showSubCb.addEventListener("change", () => {
         if (!this._studioDraft) return;
+        this._studioStyleTouched = true;
         this._studioDraft.card_style.show_subtitle = Boolean(showSubCb.checked);
         this._redrawStudioCanvas();
       });
