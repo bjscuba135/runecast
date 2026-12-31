@@ -26,6 +26,8 @@ MAX_ARTWORK_DATA_URL_CHARS = lib_mod.MAX_ARTWORK_DATA_URL_CHARS
 classify_nfc_tag = lib_mod.classify_nfc_tag
 default_style_for_category = lib_mod.default_style_for_category
 delete_shard_item = lib_mod.delete_shard_item
+extract_google_books_cover_candidates = lib_mod.extract_google_books_cover_candidates
+extract_openlibrary_cover_candidates = lib_mod.extract_openlibrary_cover_candidates
 extract_plex_search_candidates = lib_mod.extract_plex_search_candidates
 extract_plex_section_keys = lib_mod.extract_plex_section_keys
 filter_shard_items = lib_mod.filter_shard_items
@@ -440,6 +442,73 @@ class TestRuneShardLibrary(unittest.TestCase):
         self.assertEqual(
             extract_plex_section_keys(sections_payload, ""),
             [("1", "Films"), ("2", "TV Shows"), ("3", "Music")],
+        )
+
+    def test_extract_book_cover_candidates(self) -> None:
+        ol_payload = {
+            "docs": [
+                {
+                    "title": "Yumi and the Nightmare Painter",
+                    "author_name": ["Brandon Sanderson"],
+                    "first_publish_year": 2023,
+                    "cover_i": 12345678,
+                },
+                {
+                    # Duplicate title + cover_i
+                    "title": "Yumi and the Nightmare Painter",
+                    "author_name": ["Brandon Sanderson"],
+                    "cover_i": 12345678,
+                },
+                {
+                    # Missing cover_i skipped
+                    "title": "No Cover Book",
+                    "author_name": ["Unknown"],
+                },
+                {
+                    # Invalid cover_i skipped
+                    "title": "Bad Cover Book",
+                    "cover_i": 0,
+                },
+            ]
+        }
+        ol_hits = extract_openlibrary_cover_candidates(ol_payload)
+        self.assertEqual(len(ol_hits), 1)
+        self.assertEqual(ol_hits[0]["title"], "Yumi and the Nightmare Painter")
+        self.assertEqual(ol_hits[0]["subtitle"], "Brandon Sanderson · 2023")
+        self.assertEqual(ol_hits[0]["source"], "Book Cover")
+        self.assertEqual(
+            ol_hits[0]["raw_url"],
+            "https://covers.openlibrary.org/b/id/12345678-L.jpg?default=false",
+        )
+
+        gb_payload = {
+            "items": [
+                {
+                    "volumeInfo": {
+                        "title": "The Hobbit",
+                        "authors": ["J. R. R. Tolkien"],
+                        "publishedDate": "1937-09-21",
+                        "imageLinks": {
+                            "thumbnail": "http://books.google.com/books/content?id=abc&zoom=1&edge=curl"
+                        },
+                    }
+                },
+                {
+                    "volumeInfo": {
+                        "title": "Missing Images",
+                        "authors": ["Nobody"],
+                    }
+                },
+            ]
+        }
+        gb_hits = extract_google_books_cover_candidates(gb_payload)
+        self.assertEqual(len(gb_hits), 1)
+        self.assertEqual(gb_hits[0]["title"], "The Hobbit")
+        self.assertEqual(gb_hits[0]["subtitle"], "J. R. R. Tolkien · 1937")
+        self.assertEqual(gb_hits[0]["source"], "Book Cover")
+        self.assertEqual(
+            gb_hits[0]["raw_url"],
+            "https://books.google.com/books/content?id=abc&zoom=2",
         )
 
 

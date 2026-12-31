@@ -86,6 +86,8 @@ from .const import (
 )
 from .discovery import group_discovered_devices
 from .library import (
+    extract_google_books_cover_candidates,
+    extract_openlibrary_cover_candidates,
     extract_plex_search_candidates,
     extract_plex_section_keys,
     shard_item_to_payload,
@@ -1741,11 +1743,87 @@ async def ws_runecast_cast_shard(
     connection.send_result(msg["id"], {"ok": True})
 
 
+async def _search_book_cover_artwork(
+    hass: HomeAssistant, query: str
+) -> list[dict[str, str]]:
+    """Search Open Library (with Google Books fallback) for original book covers."""
+    variants = simplify_artwork_query(query)
+    if not variants:
+        return []
+    session = async_get_clientsession(hass)
+    timeout = aiohttp.ClientTimeout(total=8)
+    book_headers = {
+        "User-Agent": f"RuneCast-HomeAssistant/{PANEL_VERSION} (https://github.com/bjscuba135/runecast)",
+        "Accept": "application/json",
+    }
+
+    candidates: list[dict[str, str]] = []
+    seen_urls: set[str] = set()
+
+    def _add_all(rows: list[dict[str, str]]) -> None:
+        for row in rows:
+            u = row.get("raw_url", "")
+            if not u or u in seen_urls:
+                continue
+            seen_urls.add(u)
+            candidates.append(row)
+
+    for q in variants:
+        encoded_q = quote(q, safe="")
+        ol_url = (
+            "https://openlibrary.org/search.json"
+            f"?q={encoded_q}&fields=title,author_name,first_publish_year,cover_i&limit=10"
+        )
+        try:
+            async with session.get(ol_url, headers=book_headers, timeout=timeout) as resp:
+                if resp.status == 200:
+                    payload = await resp.json(content_type=None)
+                    _add_all(extract_openlibrary_cover_candidates(payload, limit=6))
+                else:
+                    _LOGGER.debug("Open Library search HTTP %s", resp.status)
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, OSError) as err:
+            _LOGGER.debug("Open Library search failed: %s", type(err).__name__)
+        if candidates:
+            break
+
+    if len(candidates) < 4:
+        encoded_q = quote(variants[0], safe="")
+        gb_url = f"https://www.googleapis.com/books/v1/volumes?q={encoded_q}&maxResults=6"
+        try:
+            async with session.get(gb_url, headers=book_headers, timeout=timeout) as resp:
+                if resp.status == 200:
+                    payload = await resp.json(content_type=None)
+                    _add_all(extract_google_books_cover_candidates(payload, limit=6))
+                else:
+                    _LOGGER.debug("Google Books search HTTP %s", resp.status)
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, OSError) as err:
+            _LOGGER.debug("Google Books search failed: %s", type(err).__name__)
+
+    if not candidates:
+        return []
+
+    async def _hydrate(cand: dict[str, str]) -> dict[str, str] | None:
+        data_url = await _fetch_url_as_data_url(hass, cand["raw_url"], headers=book_headers)
+        if not data_url or len(data_url) < 2000:
+            return None
+        return {
+            "title": cand["title"],
+            "subtitle": cand["subtitle"],
+            "source": cand["source"],
+            "media_title": cand["media_title"],
+            "data_url": data_url,
+        }
+
+    hydrated = await asyncio.gather(*(_hydrate(c) for c in candidates[:6]))
+    return [item for item in hydrated if item is not None]
+
+
 @websocket_api.websocket_command(
     {
         vol.Required("type"): "runecast/search_artwork",
         vol.Required("query"): str,
         vol.Optional("action_type", default=""): str,
+        vol.Optional("source", default="auto"): str,
     }
 )
 @websocket_api.async_response
@@ -1754,9 +1832,12 @@ async def ws_runecast_search_artwork(
     connection: websocket_api.ActiveConnection,
     msg: dict[str, Any],
 ) -> None:
-    """Search Plex & Music Assistant for shard artwork returned as safe data URLs."""
+    """Search Plex, Music Assistant, and Book Covers for shard artwork."""
     query = str(msg["query"] or "").strip()
     action_type = str(msg.get("action_type") or "").strip().lower()
+    source = str(msg.get("source") or "auto").strip().lower()
+    if source not in {"auto", "book_cover", "audiobook"}:
+        source = "auto"
     if not query:
         connection.send_result(msg["id"], {"results": [], "note": ""})
         return
@@ -1776,7 +1857,25 @@ async def ws_runecast_search_artwork(
     results: list[dict[str, str]] = []
     plex_diag: list[str] = []
 
-    if is_video:
+    if source == "book_cover":
+        results.extend(await _search_book_cover_artwork(hass, query))
+    elif source == "audiobook":
+        ma_items, active_items = await asyncio.gather(
+            _search_music_assistant_artwork(hass, query, "audiobook"),
+            _search_active_player_artwork(hass, query),
+        )
+        results.extend(ma_items)
+        results.extend(active_items)
+    elif action_type == "audiobook":
+        book_items, ma_items, active_items = await asyncio.gather(
+            _search_book_cover_artwork(hass, query),
+            _search_music_assistant_artwork(hass, query, "audiobook"),
+            _search_active_player_artwork(hass, query),
+        )
+        results.extend(book_items)
+        results.extend(ma_items)
+        results.extend(active_items)
+    elif is_video:
         (plex_items, d1), active_items = await asyncio.gather(
             _search_plex_artwork(hass, query, action_type),
             _search_active_player_artwork(hass, query),
@@ -1817,10 +1916,14 @@ async def ws_runecast_search_artwork(
                 if entry not in dedup_diag:
                     dedup_diag.append(entry)
             note = "No artwork found (" + "; ".join(dedup_diag[:3]) + ")"
+        elif source == "book_cover":
+            note = "No matching book covers found on Open Library or Google Books."
+        elif source == "audiobook":
+            note = "No matching audiobook artwork found in Music Assistant."
         else:
-            note = "No matching artwork found in Plex or Music Assistant."
+            note = "No matching artwork found."
 
-    connection.send_result(msg["id"], {"results": results[:10], "note": note})
+    connection.send_result(msg["id"], {"results": results[:12], "note": note})
 
 
 @websocket_api.websocket_command(

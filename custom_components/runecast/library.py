@@ -336,6 +336,123 @@ def extract_plex_search_candidates(
     return candidates
 
 
+def extract_openlibrary_cover_candidates(
+    payload: dict[str, Any] | None, limit: int = 6
+) -> list[dict[str, str]]:
+    """Parse Open Library ``/search.json`` payloads into portrait book cover candidates."""
+    if not isinstance(payload, dict):
+        return []
+    docs = payload.get("docs")
+    if not isinstance(docs, list):
+        return []
+
+    candidates: list[dict[str, str]] = []
+    seen: set[tuple[str, int]] = set()
+    for doc in docs:
+        if not isinstance(doc, dict):
+            continue
+        raw_cover_id = doc.get("cover_i")
+        try:
+            cover_id = int(raw_cover_id)
+        except (TypeError, ValueError):
+            continue
+        if cover_id <= 0:
+            continue
+        title = str(doc.get("title") or "").strip()
+        if not title:
+            continue
+        key = (title.lower(), cover_id)
+        if key in seen:
+            continue
+        seen.add(key)
+
+        author = ""
+        authors = doc.get("author_name")
+        if isinstance(authors, list) and authors:
+            author = str(authors[0] or "").strip()
+        year_raw = doc.get("first_publish_year")
+        year = str(year_raw).strip() if year_raw else ""
+        subtitle = " · ".join(p for p in (author, year) if p)
+
+        candidates.append(
+            {
+                "title": title,
+                "subtitle": subtitle,
+                "source": "Book Cover",
+                "media_title": title,
+                "raw_url": f"https://covers.openlibrary.org/b/id/{cover_id}-L.jpg?default=false",
+            }
+        )
+        if len(candidates) >= limit:
+            break
+    return candidates
+
+
+def extract_google_books_cover_candidates(
+    payload: dict[str, Any] | None, limit: int = 6
+) -> list[dict[str, str]]:
+    """Parse Google Books ``/books/v1/volumes`` payloads into book cover candidates."""
+    if not isinstance(payload, dict):
+        return []
+    items = payload.get("items")
+    if not isinstance(items, list):
+        return []
+
+    candidates: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        info = item.get("volumeInfo")
+        if not isinstance(info, dict):
+            continue
+        title = str(info.get("title") or "").strip()
+        if not title:
+            continue
+        links = info.get("imageLinks")
+        if not isinstance(links, dict):
+            continue
+        raw_url = ""
+        for field in ("large", "medium", "thumbnail", "smallThumbnail"):
+            val = str(links.get(field) or "").strip()
+            if val:
+                raw_url = val
+                break
+        if not raw_url:
+            continue
+        if raw_url.startswith("http://"):
+            raw_url = "https://" + raw_url[7:]
+        raw_url = re.sub(r"&edge=curl\b", "", raw_url)
+        raw_url = re.sub(r"([?&])zoom=1\b", r"\1zoom=2", raw_url)
+
+        key = (title.lower(), raw_url)
+        if key in seen:
+            continue
+        seen.add(key)
+
+        author = ""
+        authors = info.get("authors")
+        if isinstance(authors, list) and authors:
+            author = str(authors[0] or "").strip()
+        pub_raw = str(info.get("publishedDate") or "").strip()
+        year_match = re.match(r"^(\d{4})", pub_raw)
+        year = year_match.group(1) if year_match else ""
+        subtitle = " · ".join(p for p in (author, year) if p)
+
+        candidates.append(
+            {
+                "title": title,
+                "subtitle": subtitle,
+                "source": "Book Cover",
+                "media_title": title,
+                "raw_url": raw_url,
+            }
+        )
+        if len(candidates) >= limit:
+            break
+    return candidates
+
+
 def library_category_for_type(action_type: str) -> str:
     """Map a shard action_type to its Library gallery category."""
     clean = str(action_type or "").strip().lower()

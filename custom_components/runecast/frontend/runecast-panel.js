@@ -770,6 +770,7 @@ class RuneCastPanel extends HTMLElement {
     this._studioSearching = false;
     this._studioSearchQuery = "";
     this._studioSearchNote = "";
+    this._studioArtSource = "auto";
     this._studioStyleTouched = false;
     this._libraryDefaultStyles = {};
     this._showDefaultStylesPanel = false;
@@ -2172,6 +2173,7 @@ class RuneCastPanel extends HTMLElement {
     this._studioSearching = false;
     this._studioSearchQuery = this._studioDraft.title || this._studioDraft.media || "";
     this._studioSearchNote = "";
+    this._studioArtSource = "auto";
     this._studioReturnView = returnView;
     this._view = "studio";
     this._renderBody();
@@ -3515,7 +3517,7 @@ class RuneCastPanel extends HTMLElement {
     const effectiveAccent = st.accent || meta.color;
 
     const artResultsHtml = this._studioSearching
-      ? `<span class="hint">Searching Plex &amp; Music Assistant for artwork…</span>`
+      ? `<span class="hint">${d.action_type === "audiobook" ? "Searching Original Book Covers &amp; Music Assistant…" : "Searching Plex &amp; Music Assistant for artwork…"}</span>`
       : this._studioArtworkResults.length
       ? `
         <div class="artwork-grid">
@@ -3599,11 +3601,22 @@ class RuneCastPanel extends HTMLElement {
           </div>
 
           <div class="studio-section">
-            <h3 class="settings-heading">2. Artwork Finder (Plex &amp; Music Assistant)</h3>
+            <h3 class="settings-heading">2. Artwork Finder (Plex, Music Assistant &amp; Book Covers)</h3>
             <div class="btn-row">
-              <input type="text" class="lib-search" id="artworkSearchInput" placeholder="Search posters, albums, or audiobooks…" value="${escapeHtml(this._studioSearchQuery)}" />
+              <input type="text" class="lib-search" id="artworkSearchInput" placeholder="Search posters, book covers, or albums…" value="${escapeHtml(this._studioSearchQuery)}" />
               <button type="button" class="btn btn-primary" id="searchArtworkBtn">🔍 Find Artwork</button>
             </div>
+            ${
+              d.action_type === "audiobook"
+                ? `
+              <div class="layout-pills">
+                <button type="button" class="subtab-btn${this._studioArtSource === "auto" ? " active" : ""}" data-art-source="auto">Both (Book + Audio)</button>
+                <button type="button" class="subtab-btn${this._studioArtSource === "book_cover" ? " active" : ""}" data-art-source="book_cover">Original Book Covers</button>
+                <button type="button" class="subtab-btn${this._studioArtSource === "audiobook" ? " active" : ""}" data-art-source="audiobook">Audiobook Art (MA)</button>
+              </div>
+            `
+                : ""
+            }
             ${this._studioSearchNote && !this._studioSearching && !this._studioArtworkResults.length ? `<span class="hint">${escapeHtml(this._studioSearchNote)}</span>` : ""}
             ${artResultsHtml}
             <div class="form-grid">
@@ -4564,6 +4577,7 @@ class RuneCastPanel extends HTMLElement {
           this._studioDraft[field] = normalizeUidClient(el.value);
         } else if (field === "action_type") {
           this._studioDraft[field] = el.value;
+          if (el.value !== "audiobook") this._studioArtSource = "auto";
           if (!this._studioDraft.id && !this._studioStyleTouched) {
             this._studioDraft.card_style = this._defaultStyleForActionType(el.value);
             this._renderBody();
@@ -4696,6 +4710,16 @@ class RuneCastPanel extends HTMLElement {
       });
     }
 
+    this.shadowRoot.querySelectorAll("[data-art-source]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        this._studioArtSource = btn.dataset.artSource || "auto";
+        this._renderBody();
+        if (this._studioSearchQuery && this._studioSearchQuery.trim()) {
+          this.shadowRoot.getElementById("searchArtworkBtn")?.click();
+        }
+      });
+    });
+
     this.shadowRoot.getElementById("searchArtworkBtn")?.addEventListener("click", async () => {
       const qEl = this.shadowRoot.getElementById("artworkSearchInput");
       const query = String(qEl?.value || this._studioSearchQuery || this._studioDraft?.title || this._studioDraft?.media || "").trim();
@@ -4712,6 +4736,7 @@ class RuneCastPanel extends HTMLElement {
           type: "runecast/search_artwork",
           query,
           action_type: this._studioDraft?.action_type || "",
+          source: this._studioDraft?.action_type === "audiobook" ? this._studioArtSource : "auto",
         });
         this._studioArtworkResults = Array.isArray(resp?.results) ? resp.results : [];
         if (!this._studioArtworkResults.length) {
