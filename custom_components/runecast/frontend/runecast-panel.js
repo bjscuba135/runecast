@@ -224,6 +224,15 @@ function iconKeyForShard(type, media = "") {
 
 function actionBadgeForShard(item) {
   const t = String(item?.action_type || "").trim().toLowerCase();
+  if (t === "album") return { label: "ALBUM", icon: "music" };
+  if (t === "playlist") return { label: "PLAYLIST", icon: "music" };
+  if (t === "playlist_shuffle") return { label: "SHUFFLE", icon: "shuffle" };
+  if (t === "artist") return { label: "ARTIST", icon: "music" };
+  if (t === "track") return { label: "TRACK", icon: "music" };
+  if (t === "radio") return { label: "RADIO", icon: "music" };
+  if (t === "uri") return { label: "URI", icon: "music" };
+  if (t === "podcast") return { label: "UNPLAYED", icon: "next" };
+  if (t === "podcast_latest") return { label: "LATEST", icon: "dot" };
   if (t === "plex_show") return { label: "NEXT EP", icon: "next" };
   if (t === "plex_shuffle") return { label: "RANDOM", icon: "shuffle" };
   if (t === "plex_season") {
@@ -238,9 +247,11 @@ function actionBadgeForShard(item) {
         : "EPISODE";
     return { label, icon: "play" };
   }
-  if (t === "playlist_shuffle") return { label: "SHUFFLE", icon: "shuffle" };
-  if (t === "podcast") return { label: "UNPLAYED", icon: "next" };
-  if (t === "podcast_latest") return { label: "LATEST", icon: "dot" };
+  if (t === "cmd") {
+    const cmd = String(item?.media || "").trim().toLowerCase();
+    if (cmd === "sleep_15") return { label: "15 MIN", icon: "moon" };
+    if (cmd === "sleep_30") return { label: "30 MIN", icon: "hourglass" };
+  }
   return null;
 }
 
@@ -746,19 +757,8 @@ function drawCr80CardToCanvas(ctx, x, y, w, h, item, imgEl, sceneIconPath = "") 
     ctx.stroke();
   }
 
-  // Header accent line & category label (only on framed layouts)
-  if (!isPosterLike) {
-    ctx.fillStyle = hexToGlow(accent, 0.25);
-    ctx.fillRect(156 * s, 54 * s, w - 198 * s, 3 * s);
-    ctx.fillStyle = accent;
-    ctx.font = `800 ${Math.round(24 * s)}px Inter, Roboto, system-ui, sans-serif`;
-    ctx.textBaseline = "middle";
-    const headerLabel = actionBadge
-      ? `${(STYLE_CATEGORY_META.find((c) => c.id === libraryCategoryForType(item?.action_type))?.label || meta.label).toUpperCase()} · ${actionBadge.label}`
-      : meta.label.toUpperCase();
-    ctx.fillText(headerLabel, 156 * s, 44 * s);
-  } else if (actionBadge) {
-    // Sleek frosted top-right action badge pill so Cinema/Poster shards always show what they do
+  // Standardised top-right subtype pill across all 4 layouts (obsidian, light, poster, cinema)
+  if (actionBadge) {
     ctx.save();
     const fontPx = Math.round(22 * s);
     ctx.font = `800 ${fontPx}px Inter, Roboto, system-ui, sans-serif`;
@@ -770,12 +770,21 @@ function drawCr80CardToCanvas(ctx, x, y, w, h, item, imgEl, sceneIconPath = "") 
     const pillX = w - 26 * s - pillW;
     const pillY = 24 * s;
     roundedRectPath(ctx, pillX, pillY, pillW, pillH, pillH / 2);
-    ctx.fillStyle = "rgba(11,14,20,0.78)";
-    ctx.fill();
-    ctx.strokeStyle = hexToGlow(accent, 0.9);
-    ctx.lineWidth = 2.5 * s;
-    ctx.stroke();
-    ctx.fillStyle = "#F8FAFC";
+    if (layout === "light") {
+      ctx.fillStyle = "rgba(255,255,255,0.92)";
+      ctx.fill();
+      ctx.strokeStyle = hexToGlow(accent, 0.85);
+      ctx.lineWidth = 2.5 * s;
+      ctx.stroke();
+      ctx.fillStyle = "#0F172A";
+    } else {
+      ctx.fillStyle = "rgba(11,14,20,0.80)";
+      ctx.fill();
+      ctx.strokeStyle = hexToGlow(accent, 0.9);
+      ctx.lineWidth = 2.5 * s;
+      ctx.stroke();
+      ctx.fillStyle = "#F8FAFC";
+    }
     ctx.textBaseline = "middle";
     ctx.fillText(labelText, pillX + padX, pillY + pillH / 2 + 1 * s);
     ctx.restore();
@@ -1044,6 +1053,8 @@ class RuneCastPanel extends HTMLElement {
     this._forgeLibCategory = "all";
     this._pendingBurnConfirm = null;
     this._forgePrefill = null;
+    this._overviewShardItems = new Map();
+    this._prevOverviewShardKeys = new Map();
   }
 
   set hass(hass) {
@@ -1638,7 +1649,51 @@ class RuneCastPanel extends HTMLElement {
           border: 1px solid rgba(255,255,255,0.12);
           color: var(--rc-amber-hi);
         }
-        .product-icon-wrap { display: flex; align-items: center; justify-content: center; padding: 12px 0 10px; }
+        .product-icon-wrap {
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          min-height: 156px;
+          gap: 0;
+          padding: 10px 0;
+          transition: gap 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+        }
+        .product-icon-wrap.has-shard-card {
+          gap: 16px;
+        }
+        .product-icon-wrap.has-shard-card .product-icon-stage {
+          width: 112px;
+          height: 112px;
+        }
+        .product-icon-wrap.has-shard-card.is-entering .product-icon-stage {
+          animation: tileIconSlideLeft 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+        }
+        .tile-shard-preview {
+          width: 86px;
+          height: 136px;
+          aspect-ratio: 638 / 1011;
+          border-radius: 10px;
+          overflow: hidden;
+          flex-shrink: 0;
+          background: #0b0e14;
+          box-shadow: 0 12px 26px rgba(0, 0, 0, 0.52), 0 0 22px var(--shard-card-glow, rgba(245, 158, 11, 0.3));
+        }
+        .product-icon-wrap.is-entering .tile-shard-preview {
+          animation: tileShardSlideIn 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+        }
+        .tile-shard-canvas {
+          width: 100%;
+          height: 100%;
+          display: block;
+        }
+        @keyframes tileIconSlideLeft {
+          from { transform: translateX(26px) scale(1.12); }
+          to { transform: translateX(0) scale(1); }
+        }
+        @keyframes tileShardSlideIn {
+          from { opacity: 0; transform: translateX(18px) scale(0.9); }
+          to { opacity: 1; transform: translateX(0) scale(1); }
+        }
         .product-icon-stage {
           position: relative;
           width: var(--icon-size, 132px);
@@ -1646,7 +1701,7 @@ class RuneCastPanel extends HTMLElement {
           border-radius: 22%;
           flex-shrink: 0;
           box-shadow: 0 12px 26px rgba(0, 0, 0, 0.44);
-          transition: box-shadow 0.25s ease, transform 0.2s ease;
+          transition: box-shadow 0.25s ease, transform 0.2s ease, width 0.32s cubic-bezier(0.22, 1, 0.36, 1), height 0.32s cubic-bezier(0.22, 1, 0.36, 1);
         }
         .product-icon-stage.is-lit {
           box-shadow: 0 14px 28px rgba(0, 0, 0, 0.48), 0 0 28px var(--icon-glow, rgba(245, 158, 11, 0.3));
@@ -1942,7 +1997,7 @@ class RuneCastPanel extends HTMLElement {
         .defaults-checks { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--rc-text); }
         .defaults-checks label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
         .defaults-checks input[type="checkbox"] { accent-color: var(--rc-amber); }
-        .lib-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 16px; }
+        .lib-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 16px; }
         .lib-card {
           background: linear-gradient(170deg, rgba(22,28,40,0.96), rgba(12,16,25,0.96));
           border: 1px solid var(--rc-border-subtle);
@@ -1956,29 +2011,65 @@ class RuneCastPanel extends HTMLElement {
         }
         .lib-card:hover { transform: translateY(-2px); border-color: rgba(245,158,11,0.45); }
         .lib-card.is-selected { border-color: var(--rc-amber); box-shadow: 0 0 0 1px var(--rc-amber), 0 10px 26px rgba(245,158,11,0.15); }
+        .lib-card-main {
+          display: flex;
+          align-items: stretch;
+          gap: 10px;
+        }
+        .lib-rail {
+          width: 36px;
+          flex-shrink: 0;
+          display: flex;
+          flex-direction: column;
+          align-items: center;
+          gap: 6px;
+        }
+        .lib-select-check {
+          width: 20px;
+          height: 20px;
+          margin: 2px 0 4px;
+          accent-color: var(--rc-amber);
+          cursor: pointer;
+          flex-shrink: 0;
+        }
+        .lib-rail-actions {
+          display: flex;
+          flex-direction: column;
+          gap: 6px;
+          width: 100%;
+        }
+        .lib-rail-actions .btn {
+          width: 36px;
+          height: 34px;
+          padding: 0;
+          font-size: 13px;
+          border-radius: 9px;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+        }
+        .lib-face-wrap {
+          flex: 1;
+          min-width: 0;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          padding: 4px 2px;
+        }
         .lib-face {
           position: relative;
+          width: 100%;
+          max-width: 176px;
           aspect-ratio: 638 / 1011;
-          border-radius: 14px;
+          border-radius: 13px;
           overflow: hidden;
           cursor: pointer;
           background: #0b0e14;
+          box-shadow: 0 8px 20px rgba(0,0,0,0.38);
         }
         .lib-face-canvas { width: 100%; height: 100%; display: block; }
-        .lib-select-check {
-          position: absolute;
-          top: 7px;
-          right: 7px;
-          z-index: 4;
-          width: 20px;
-          height: 20px;
-          accent-color: var(--rc-amber);
-          cursor: pointer;
-        }
         .lib-meta-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 10px; color: var(--rc-muted); }
         .lib-uid-pill { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 9px; font-weight: 700; padding: 2px 6px; border-radius: 6px; background: rgba(56,189,248,0.14); border: 1px solid rgba(56,189,248,0.35); color: #7dd3fc; }
-        .lib-actions { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; }
-        .lib-actions .btn { padding: 6px 4px; font-size: 11px; border-radius: 8px; }
         /* CR80 Card Studio */
         .studio-grid { display: grid; grid-template-columns: 310px 1fr; gap: 24px; align-items: start; }
         @media (max-width: 860px) { .studio-grid { grid-template-columns: 1fr; } .studio-preview-col { position: static !important; } }
@@ -2425,6 +2516,23 @@ class RuneCastPanel extends HTMLElement {
     return null;
   }
 
+  _cardItemForLiveShard(shard) {
+    if (!shard || !shard.cardPresent || shard.isBlankCard || !shard.hasShardData) return null;
+    const libItem = this._findLibraryItemForLiveShard(shard);
+    if (libItem) return libItem;
+    const type = shard.type || "album";
+    const catId = libraryCategoryForType(type);
+    const defStyle = this._defaultStyleForCategory(catId);
+    return {
+      action_type: type,
+      media: shard.media || shard.raw || "",
+      title: shard.media || shard.raw || "RuneShard",
+      subtitle: shard.meta?.label || "",
+      artwork_url: "",
+      card_style: { ...defStyle, show_title: true },
+    };
+  }
+
   _downscaleImageDataUrl(dataUrl, maxDim = 640) {
     return new Promise((resolve) => {
       const img = new Image();
@@ -2495,6 +2603,32 @@ class RuneCastPanel extends HTMLElement {
     const byId = new Map((this._library || []).map((it) => [it.id, it]));
     canvases.forEach((canvas) => {
       const item = byId.get(canvas.dataset.libCanvasId);
+      if (!item) return;
+      const ctx = canvas.getContext("2d");
+      const cached = item.artwork_url ? this._studioImageCache.get(item.artwork_url) || null : null;
+      const iconName = item.action_type === "scene" ? this._sceneIconFor(item.media) : "";
+      const cachedIcon = iconName ? this._mdiPathCache.get(iconName) || "" : "";
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      drawCr80CardToCanvas(ctx, 0, 0, canvas.width, canvas.height, item, cached, cachedIcon);
+      if ((item.artwork_url && !cached) || (iconName && !this._mdiPathCache.has(iconName))) {
+        Promise.all([
+          item.artwork_url ? this._loadImageCached(item.artwork_url) : Promise.resolve(cached),
+          iconName ? this._resolveMdiPath(iconName) : Promise.resolve(cachedIcon),
+        ]).then(([imgEl, iconPath]) => {
+          if (!canvas.isConnected) return;
+          const nextCtx = canvas.getContext("2d");
+          nextCtx.clearRect(0, 0, canvas.width, canvas.height);
+          drawCr80CardToCanvas(nextCtx, 0, 0, canvas.width, canvas.height, item, imgEl, iconPath);
+        });
+      }
+    });
+  }
+
+  _redrawOverviewShardCanvases() {
+    const canvases = this.shadowRoot?.querySelectorAll("canvas[data-tile-shard-dev]");
+    if (!canvases || !canvases.length) return;
+    canvases.forEach((canvas) => {
+      const item = this._overviewShardItems?.get(canvas.dataset.tileShardDev);
       if (!item) return;
       const ctx = canvas.getContext("2d");
       const cached = item.artwork_url ? this._studioImageCache.get(item.artwork_url) || null : null;
@@ -3070,9 +3204,20 @@ class RuneCastPanel extends HTMLElement {
       .filter(Boolean)
       .join(" · ");
     const isMediaActive = pState === "playing" || pState === "paused";
-    const matchedLibItem = shard.cardPresent && !shard.isBlankCard ? this._findLibraryItemForLiveShard(shard) : null;
-    const shardArtUrl = matchedLibItem?.artwork_url || "";
-    const effectiveThumb = shardArtUrl || attrs.entity_picture || "";
+    const liveCardItem = this._cardItemForLiveShard(shard);
+    const shardKey = liveCardItem
+      ? `${liveCardItem.id || ""}|${liveCardItem.action_type || ""}|${liveCardItem.media || ""}|${liveCardItem.artwork_url || ""}`
+      : "";
+    const prevKey = this._prevOverviewShardKeys.get(dev.device_id) || "";
+    const isEntering =
+      Boolean(liveCardItem) &&
+      shardKey !== prevKey &&
+      this._prevOverviewShardKeys.has(dev.device_id);
+    this._prevOverviewShardKeys.set(dev.device_id, shardKey);
+    if (liveCardItem) {
+      this._overviewShardItems.set(dev.device_id, liveCardItem);
+    }
+    const effectiveThumb = attrs.entity_picture || "";
     const thumbHtml = effectiveThumb
       ? `<img class="tile-thumb" src="${escapeHtml(effectiveThumb)}" alt="" />`
       : `<div class="tile-thumb">${shard.hasShardData ? iconForShard(shard.type, shard.media) : ROLE_ICONS[dev.role] || ROLE_ICONS.other}</div>`;
@@ -3113,12 +3258,17 @@ class RuneCastPanel extends HTMLElement {
             <span class="role-pill">${escapeHtml(dev.role_label)}</span>
             ${this._statusChip(pState, shard.cardPresent, dev.testing_mode, shard.isBlankCard)}
           </div>
-          <div class="product-icon-wrap">
+          <div class="product-icon-wrap${liveCardItem ? " has-shard-card" : ""}${isEntering ? " is-entering" : ""}">
             ${catalogProductIconHtml(dev.role, shard, pState === "playing", {
               iconsUrl: this._data?.icons_url || "/runecast-static/icons",
               version: this._data?.version || "",
               size: 134,
             })}
+            ${
+              liveCardItem
+                ? `<div class="tile-shard-preview" style="--shard-card-glow:${hexToGlow(shard.color, 0.34)}"><canvas class="tile-shard-canvas" width="256" height="406" data-tile-shard-dev="${escapeHtml(dev.device_id)}"></canvas></div>`
+                : ""
+            }
           </div>
         </div>
         <div class="tile-body">
@@ -3174,6 +3324,7 @@ class RuneCastPanel extends HTMLElement {
   }
 
   _renderOverview() {
+    this._overviewShardItems.clear();
     const groups = this._data.groups || {};
     const boxes = groups.runeboxes || [];
     const taps = groups.runetaps || [];
@@ -3228,9 +3379,7 @@ class RuneCastPanel extends HTMLElement {
     const playerName = this._playerName(active.entityId);
 
     const isMediaActive = pState === "playing" || pState === "paused";
-    const matchedLibItem = shard.cardPresent && !shard.isBlankCard ? this._findLibraryItemForLiveShard(shard) : null;
-    const shardArtUrl = matchedLibItem?.artwork_url || "";
-    const heroArtUrl = shardArtUrl || attrs.entity_picture || "";
+    const heroArtUrl = attrs.entity_picture || "";
     const artColor = shard.hasShardData ? shard.color : "#F59E0B";
     const artHtml = heroArtUrl
       ? `<div class="np-art" style="--art-color:${artColor};--art-glow:${hexToGlow(artColor)}"><img src="${escapeHtml(heroArtUrl)}" alt="" /></div>`
@@ -4042,13 +4191,21 @@ class RuneCastPanel extends HTMLElement {
             const confirmingDel = this._libraryDeleteConfirmId === item.id;
             return `
               <div class="lib-card${isSel ? " is-selected" : ""}">
-                <div class="lib-face" data-edit-shard="${escapeHtml(item.id)}" title="Open in Card Studio">
-                  <canvas class="lib-face-canvas" width="319" height="506" data-lib-canvas-id="${escapeHtml(item.id)}"></canvas>
-                  <input type="checkbox" class="lib-select-check" data-select-shard="${escapeHtml(item.id)}" ${isSel ? "checked" : ""} title="Select for A4 print sheet" />
-                </div>
-                <div class="lib-meta-row">
-                  <span>${escapeHtml(meta.label)}</span>
-                  ${item.uid ? `<span class="lib-uid-pill" title="Bound read-only NFC UID">${escapeHtml(item.uid)}</span>` : ""}
+                <div class="lib-card-main">
+                  <div class="lib-rail">
+                    <input type="checkbox" class="lib-select-check" data-select-shard="${escapeHtml(item.id)}" ${isSel ? "checked" : ""} title="Select for A4 print sheet" />
+                    <div class="lib-rail-actions">
+                      <button type="button" class="btn btn-primary" data-cast-shard="${escapeHtml(item.id)}" title="Cast to selected room">▶</button>
+                      <button type="button" class="btn" data-forge-shard="${escapeHtml(item.id)}" title="Reforge on RuneForge">✦</button>
+                      <button type="button" class="btn" data-edit-shard="${escapeHtml(item.id)}" title="Edit in Card Studio">🎨</button>
+                      <button type="button" class="btn btn-danger" data-ask-del-shard="${escapeHtml(item.id)}" title="Delete from Library">🗑</button>
+                    </div>
+                  </div>
+                  <div class="lib-face-wrap">
+                    <div class="lib-face" data-edit-shard="${escapeHtml(item.id)}" title="Open in Card Studio">
+                      <canvas class="lib-face-canvas" width="319" height="506" data-lib-canvas-id="${escapeHtml(item.id)}"></canvas>
+                    </div>
+                  </div>
                 </div>
                 ${
                   confirmingDel
@@ -4058,15 +4215,12 @@ class RuneCastPanel extends HTMLElement {
                     <button type="button" class="btn btn-sm" data-cancel-del-shard>Cancel</button>
                   </div>
                 `
-                    : `
-                  <div class="lib-actions">
-                    <button type="button" class="btn btn-primary" data-cast-shard="${escapeHtml(item.id)}" title="Cast to selected room">▶</button>
-                    <button type="button" class="btn" data-forge-shard="${escapeHtml(item.id)}" title="Reforge on RuneForge">✦</button>
-                    <button type="button" class="btn" data-edit-shard="${escapeHtml(item.id)}" title="Edit in Card Studio">🎨</button>
-                    <button type="button" class="btn btn-danger" data-ask-del-shard="${escapeHtml(item.id)}" title="Delete from Library">🗑</button>
-                  </div>
-                `
+                    : ""
                 }
+                <div class="lib-meta-row">
+                  <span>${escapeHtml(meta.label)}</span>
+                  ${item.uid ? `<span class="lib-uid-pill" title="Bound read-only NFC UID">${escapeHtml(item.uid)}</span>` : ""}
+                </div>
               </div>
             `;
           })
@@ -4550,6 +4704,8 @@ class RuneCastPanel extends HTMLElement {
       this._redrawStudioCanvas();
     } else if (this._view === "library" || (this._view === "device" && this._deviceTab === "forge")) {
       this._redrawLibraryCanvases();
+    } else if (this._view === "overview") {
+      this._redrawOverviewShardCanvases();
     }
   }
 
