@@ -211,6 +211,11 @@ script:
           id(nfc_phase_failed) = false;
           id(nfc_announced_waiting) = false;
 
+          // Drop any blank-card retry the reader had in progress
+          id(nfc_report_unread).stop();
+          id(nfc_blank_uid).clear();
+          id(nfc_blank_tries) = 0;
+
           id(nfc_onboard_led).turn_on();
           id(nfc_writer_status).publish_state("STEP 1/4 · PREPARING — Getting RuneForge ready...");
 

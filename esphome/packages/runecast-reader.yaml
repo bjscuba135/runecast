@@ -15,12 +15,14 @@
 #   nfc_scl_pin: GPIO22
 #   nfc_led_pin: GPIO2
 #   nfc_i2c_address: "0x24"
+#   nfc_blank_retries: "4"     # extra reads (~0.5 s apart) before reporting a blank card
 
 substitutions:
   nfc_sda_pin: GPIO21
   nfc_scl_pin: GPIO22
   nfc_led_pin: GPIO2
   nfc_i2c_address: "0x24"
+  nfc_blank_retries: "4"
 
 i2c:
   id: nfc_i2c
@@ -47,7 +49,55 @@ script:
       - delay: 120ms
       - output.turn_off: nfc_onboard_led
 
+  # A card was lifted while its blank read was still being retried: report the UID
+  # anyway, so quick taps of UID-mapped cards still work.
+  - id: nfc_report_unread
+    mode: restart
+    then:
+      - delay: 1200ms
+      - lambda: |-
+          const std::string uid = id(nfc_blank_uid);
+          id(nfc_blank_uid).clear();
+          id(nfc_blank_tries) = 0;
+          const bool same_card = id(nfc_card_present).state && (uid == id(nfc_current_card).state);
+          id(nfc_should_fire_scan) = !uid.empty() && !same_card;
+          if (!id(nfc_should_fire_scan)) {
+            return;
+          }
+          id(nfc_card_present).publish_state(true);
+          id(nfc_current_card).publish_state(uid);
+          id(nfc_card_tag_type).publish_state(id(nfc_blank_tag_type));
+          id(nfc_card_ndef).publish_state("");
+          id(nfc_card_present).publish_state(false);
+          if (id(nfc_scan_led_enabled).state) {
+            id(nfc_blink_scan).execute();
+          }
+      - if:
+          condition:
+            lambda: 'return id(nfc_should_fire_scan);'
+          then:
+            - delay: 50ms
+            - homeassistant.tag_scanned: !lambda 'return id(nfc_current_card).state;'
+
 globals:
+  # Card whose blank read is being retried, and how many retries it has had
+  - id: nfc_blank_uid
+    type: std::string
+    restore_value: no
+    initial_value: '""'
+  - id: nfc_blank_tag_type
+    type: std::string
+    restore_value: no
+    initial_value: '""'
+  - id: nfc_blank_tries
+    type: int
+    restore_value: no
+    initial_value: '0'
+  # Seated card that stayed blank through every retry
+  - id: nfc_settled_blank
+    type: std::string
+    restore_value: no
+    initial_value: '""'
   - id: nfc_should_fire_scan
     type: bool
     restore_value: no
@@ -119,6 +169,46 @@ pn532_i2c:
                 }
               }
             }
+
+            // The PN532 component reads a card once, when its UID first appears, which
+            // can be while it is still sliding in. If that read looks blank, forget the
+            // UID so the next poll reads the card again before we report it.
+            if (x != id(nfc_settled_blank)) {
+              id(nfc_settled_blank).clear();
+            }
+            const bool keeps_prev_ndef = same_card && !prev_ndef.empty();
+            if (new_ndef.empty() && !keeps_prev_ndef && x != id(nfc_settled_blank)) {
+              if (x != id(nfc_blank_uid)) {
+                id(nfc_blank_uid) = x;
+                id(nfc_blank_tries) = 0;
+              }
+              if (id(nfc_blank_tries) < ${nfc_blank_retries}) {
+                id(nfc_blank_tries)++;
+                id(nfc_blank_tag_type) = tag_type;
+                ESP_LOGD("runecast", "Card %s read as blank, retrying (%d/${nfc_blank_retries})", x.c_str(),
+                         id(nfc_blank_tries));
+                // Removal is not reported for a forgotten UID, so start the release
+                // timer now; a successful read cancels it.
+                if (id(nfc_card_present).state) {
+                  id(nfc_card_present).publish_state(false);
+                }
+                struct ReRead : pn532::PN532 {
+                  static void forget_card(pn532::PN532 *reader) { reader->*(&ReRead::current_uid_) = {}; }
+                };
+                ReRead::forget_card(id(nfc_pn532));
+                id(nfc_report_unread).execute();
+                id(nfc_should_fire_scan) = false;
+                return;
+              }
+              ESP_LOGD("runecast", "Card %s is blank", x.c_str());
+              id(nfc_settled_blank) = x;
+            } else if (!new_ndef.empty() && x == id(nfc_blank_uid)) {
+              ESP_LOGD("runecast", "Card %s read OK on retry %d", x.c_str(), id(nfc_blank_tries));
+            }
+            id(nfc_report_unread).stop();
+            id(nfc_blank_uid).clear();
+            id(nfc_blank_tries) = 0;
+
             bool got_new_ndef = !new_ndef.empty() && (!same_card || prev_ndef.empty());
             id(nfc_card_present).publish_state(true);
             if (!same_card) {
@@ -150,6 +240,7 @@ pn532_i2c:
               - homeassistant.tag_scanned: !lambda 'return x;'
     on_tag_removed:
       then:
+        - lambda: 'id(nfc_settled_blank).clear();'
         - binary_sensor.template.publish:
             id: nfc_card_present
             state: false
