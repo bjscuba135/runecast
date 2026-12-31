@@ -9,7 +9,7 @@ FLASHER_URL = "https://bjscuba135.github.io/runecast/"
 PANEL_URL_PATH = "runecast"
 PANEL_STATIC_URL = "/runecast-static/runecast-panel.js"
 PANEL_ICONS_URL = "/runecast-static/icons"
-PANEL_VERSION = "0.1.0-beta.39"
+PANEL_VERSION = "0.1.0-beta.40"
 # Reader/writer firmware this release expects. Keep in step with
 # `runecast_firmware_version` in esphome/packages/runecast-reader.yaml.
 LATEST_FIRMWARE_VERSION = "0.2.0"
@@ -92,14 +92,22 @@ EVENT_SHARD_SCANNED = "runecast_shard_scanned"
 DEFAULT_NAME = "RuneCast"
 DEFAULT_RUNEBOUND_MODE = False
 DEFAULT_DEBOUNCE_SECONDS = 4
+# A lifted card carries on, instead of starting again, if it is back within this time
+CARD_RESUME_SECONDS = 600
+# How long a speaker may take to start playing after a card is read
+AUDIO_START_SECONDS = 30
 DEFAULT_READER_VOLUME = 0
 DEFAULT_VIDEO_END_TIMEOUT = 10
 DEFAULT_PLEX_FILMS_LIBRARY = "Films"
 DEFAULT_PLEX_TV_LIBRARY = "TV programmes"
 
 MAX_NDEF_BYTES = 220
-APPLE_TV_WAIT_SECONDS = 90
+# Long enough to choose an Apple TV user and then a Plex user
+APPLE_TV_WAIT_SECONDS = 180
 PLEX_ANDROID_APP = "com.plexapp.android"
+# Opening the app by its ID makes many TVs drop the connection; this link works
+PLEX_ANDROID_LINK = "plex://"
+SPEAKER_TEST_SECONDS = 12
 APPLE_TV_POLL_SECONDS = 2
 
 # Service names

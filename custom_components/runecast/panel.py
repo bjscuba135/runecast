@@ -16,7 +16,7 @@ import voluptuous as vol
 from homeassistant.components import frontend, panel_custom, websocket_api
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers import (
     area_registry as ar,
     device_registry as dr,
@@ -27,6 +27,7 @@ from homeassistant.helpers.dispatcher import (
     async_dispatcher_connect,
     async_dispatcher_send,
 )
+from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.network import NoURLAvailableError, get_url
 
 from .const import (
@@ -92,6 +93,7 @@ from .const import (
     PANEL_STATIC_URL,
     PANEL_URL_PATH,
     PANEL_VERSION,
+    SPEAKER_TEST_SECONDS,
     SIGNAL_LIBRARY_CHANGED,
     SIGNAL_READERS_CHANGED,
 )
@@ -1012,6 +1014,17 @@ async def ws_runecast_test_media(
             msg["id"], {"ok": False, "message": "This speaker isn't available right now"}
         )
         return
+    started = asyncio.Event()
+
+    @callback
+    def _state_changed(event: Event) -> None:
+        new_state = event.data.get("new_state")
+        if new_state is not None and new_state.state == "playing":
+            started.set()
+
+    # Some speakers accept a sound without ever playing it, so watch what happens
+    was_playing = st.state == "playing"
+    stop_watching = async_track_state_change_event(hass, [entity_id], _state_changed)
     try:
         base = get_url(hass, prefer_external=False)
         await hass.services.async_call(
@@ -1025,14 +1038,17 @@ async def ws_runecast_test_media(
             },
             blocking=True,
         )
+        if not was_playing:
+            await asyncio.wait_for(started.wait(), SPEAKER_TEST_SECONDS)
+        ok, message = True, "The sound was played. Did you hear it?"
+    except TimeoutError:
+        ok = False
+        message = "The sound was sent, but this speaker never started playing it"
     except Exception as err:  # noqa: BLE001 - other integrations raise many types
-        connection.send_result(
-            msg["id"], {"ok": False, "message": str(err) or type(err).__name__}
-        )
-        return
-    connection.send_result(
-        msg["id"], {"ok": True, "message": "Sound sent. Did you hear it?"}
-    )
+        ok, message = False, str(err) or type(err).__name__
+    finally:
+        stop_watching()
+    connection.send_result(msg["id"], {"ok": ok, "message": message})
 
 
 @websocket_api.require_admin

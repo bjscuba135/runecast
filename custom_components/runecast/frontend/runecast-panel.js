@@ -5789,7 +5789,7 @@ class RuneCastPanel extends HTMLElement {
         const tests = this._mediaTests;
         tests[key] = {
           busy: true,
-          message: !isScreen ? "Playing a short sound…" : row.kind === "direct" ? "Checking…" : "Opening Plex. This can take up to 90 seconds…",
+          message: !isScreen ? "Playing a short sound…" : row.kind === "direct" ? "Checking…" : "Opening Plex. This can take up to 3 minutes…",
         };
         this._renderBody();
         try {

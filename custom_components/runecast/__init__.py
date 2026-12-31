@@ -32,6 +32,7 @@ from .const import (
     APPLE_TV_POLL_SECONDS,
     APPLE_TV_WAIT_SECONDS,
     PLEX_ANDROID_APP,
+    PLEX_ANDROID_LINK,
     ATTR_ACTION_TYPE,
     ATTR_DEVICE_PREFIX,
     ATTR_MEDIA,
@@ -42,6 +43,8 @@ from .const import (
     ATTR_VOLUME,
     CONF_ALLOWED_PLAYERS,
     CONF_APPLE_TV_REMOTE,
+    AUDIO_START_SECONDS,
+    CARD_RESUME_SECONDS,
     CONF_DEBOUNCE_SECONDS,
     CONF_DEFAULT_PLAYER,
     CONF_ENTRY_TYPE,
@@ -403,6 +406,8 @@ class RuneCastRuntime:
         self._sleep_cancels: dict[str, Any] = {}
         self._pending_burns: dict[str, dict[str, str]] = {}
         self._video_sessions: dict[str, dict[str, Any]] = {}
+        # What each Runebound reader's card is playing, so it can carry on
+        self._audio_sessions: dict[str, dict[str, Any]] = {}
         self._led_restore_cancels: dict[str, Any] = {}
         self._led_snapshots: dict[str, dict[str, Any]] = {}
         self._uid_shard_cache: dict[str, ShardPayload] = {}
@@ -521,6 +526,7 @@ class RuneCastRuntime:
         for dev_id in list(self._video_sessions):
             self._cancel_video_end_timer(dev_id)
         self._video_sessions.clear()
+        self._audio_sessions.clear()
         # Put any light that is mid-flash back before we stop
         for cancel in list(self._led_restore_cancels.values()):
             cancel()
@@ -635,6 +641,67 @@ class RuneCastRuntime:
         self._sleep_cancels[player] = async_call_later(
             self.hass, timedelta(minutes=minutes), _finish
         )
+
+    def _now_playing(self, player: str) -> tuple[Any, Any]:
+        """Identify what a player has loaded; ``(None, None)`` if it doesn't say."""
+        st = self.hass.states.get(player)
+        attrs = st.attributes if st is not None else {}
+        return attrs.get("media_content_id"), attrs.get("media_title")
+
+    def _start_audio_session(self, device_id: str, key: str, target: str) -> None:
+        """Remember what a Runebound reader's card has just been asked to play."""
+        self._audio_sessions[device_id] = {
+            "key": key,
+            "target": target,
+            "requested": time.monotonic(),
+            "started": False,
+            "content": self._now_playing(target),
+            "lifted": None,
+        }
+
+    def _should_carry_on(self, device_id: str, key: str, target: str | None) -> bool:
+        """Whether a card that has been read again should not start afresh."""
+        session = self._audio_sessions.get(device_id)
+        st = self.hass.states.get(target) if target else None
+        if (
+            session is None
+            or st is None
+            or session["key"] != key
+            or session["target"] != target
+        ):
+            return False
+        lifted = session["lifted"]
+        if lifted is None:
+            # The reader lost sight of the card or restarted: let the music be
+            return st.state == "playing"
+        if time.monotonic() - lifted > CARD_RESUME_SECONDS:
+            return False
+        content = self._now_playing(st.entity_id)
+        if session["started"] and any(content) and content != session["content"]:
+            # Something else has been played on this speaker since
+            return False
+        # Music Assistant keeps its place after going idle; other players don't
+        return st.state in {"playing", "paused"} or (
+            st.state == "idle" and self._platform_of(st.entity_id) == "music_assistant"
+        )
+
+    async def _track_audio_sessions(self, player: str, started_playing: bool) -> None:
+        """Note when a card's music starts, and stop it if the card has gone."""
+        for session in list(self._audio_sessions.values()):
+            if session["target"] != player or session["started"]:
+                continue
+            content = self._now_playing(player)
+            if not started_playing and content == session["content"]:
+                continue
+            if session["lifted"] is None:
+                session["started"] = True
+            elif time.monotonic() - session["requested"] <= AUDIO_START_SECONDS:
+                # The card was lifted while its music was still loading
+                session["started"] = True
+                session["content"] = content
+                await self.hass.services.async_call(
+                    "media_player", "media_pause", {"entity_id": player}, blocking=False
+                )
 
     def _is_quiet_now(self, route: ReaderRoute | None) -> bool:
         now = dt_util.now()
@@ -1071,7 +1138,20 @@ class RuneCastRuntime:
         debounce = float(self.config.get(CONF_DEBOUNCE_SECONDS, DEFAULT_DEBOUNCE_SECONDS))
         scan_key = f"{device_id}|{shard.type}|{shard.media}"
         now = time.monotonic()
-        if debounce > 0 and scan_key == self._last_scan_key and (now - self._last_scan_ts) < debounce:
+        audio_key = f"{shard.type}|{shard.media}"
+        audio_session = self._audio_sessions.get(str(device_id or ""))
+        # A card put back after being lifted is not a duplicate read
+        put_back = (
+            audio_session is not None
+            and audio_session["lifted"] is not None
+            and audio_session["key"] == audio_key
+        )
+        if (
+            debounce > 0
+            and not put_back
+            and scan_key == self._last_scan_key
+            and (now - self._last_scan_ts) < debounce
+        ):
             _LOGGER.debug("Debounced duplicate RuneShard scan: %s", scan_key)
             return
         self._last_scan_key = scan_key
@@ -1140,8 +1220,27 @@ class RuneCastRuntime:
                 group,
             )
         else:
+            carry_on = False
+            if group == "audio" and device_id:
+                if route.runebound_mode and effective_target:
+                    carry_on = self._should_carry_on(
+                        device_id, audio_key, effective_target
+                    )
+                    self._start_audio_session(device_id, audio_key, effective_target)
+                    if carry_on:
+                        st = self.hass.states.get(effective_target)
+                        self._audio_sessions[device_id]["started"] = (
+                            st is not None and st.state == "playing"
+                        )
+                else:
+                    self._audio_sessions.pop(device_id, None)
+            elif group == "video" and device_id:
+                self._audio_sessions.pop(device_id, None)
+            elif audio_session is not None:
+                # A Play or Next card may start the music again after a lift
+                audio_session["started"] = True
             starting = await self.async_execute_shard(
-                shard, route=route, device_id=device_id
+                shard, route=route, device_id=device_id, carry_on=carry_on
             )
 
         tag_type_entity = self._find_sibling_entity(device_id, "_card_tag_type")
@@ -1230,6 +1329,8 @@ class RuneCastRuntime:
         if entity_id.startswith("media_player.") and new_state is not None:
             new_val = new_state.state
             old_val = old_state.state if old_state is not None else None
+            if new_val == "playing" and self._audio_sessions:
+                await self._track_audio_sessions(entity_id, old_val != "playing")
             if new_val != old_val:
                 for dev_id, session in list(self._video_sessions.items()):
                     if entity_id not in session.get("players", set()):
@@ -1307,6 +1408,21 @@ class RuneCastRuntime:
             if vid_state is not None and vid_state.state == "playing":
                 pause_candidate = route.video_player
         player = await self._resolve_player(None, fallback=pause_candidate)
+        session = self._audio_sessions.get(device_id or "")
+        if session is not None:
+            # A card can name its own speaker, so pause the one it is playing on
+            player = session["target"]
+            st = self.hass.states.get(player)
+            if (
+                st is not None
+                and session["started"]
+                and st.state not in {"playing", "paused"}
+            ):
+                # It had already finished, so next time starts afresh
+                self._audio_sessions.pop(device_id or "", None)
+            else:
+                session["lifted"] = time.monotonic()
+                session["content"] = self._now_playing(player)
         if player:
             await self.hass.services.async_call(
                 "media_player",
@@ -1367,6 +1483,7 @@ class RuneCastRuntime:
         if not _is_off() and (found := self._find_plex_player(screen)):
             return found
 
+        was_off = _is_off()
         remote = screen["remote"]
         if not remote:
             remote = player.replace("media_player.", "remote.", 1)
@@ -1377,6 +1494,7 @@ class RuneCastRuntime:
         if _is_off():
             await _call("media_player", "turn_on", {"entity_id": player})
 
+        opened_at: list[int] = []
         scan_button = self.config.get(CONF_PLEX_SCAN_BUTTON)
         loops = max(1, APPLE_TV_WAIT_SECONDS // APPLE_TV_POLL_SECONDS)
         for attempt in range(loops):
@@ -1388,8 +1506,16 @@ class RuneCastRuntime:
             in_plex = (
                 attrs.get("app_name") == "Plex" or attrs.get("app_id") == PLEX_ANDROID_APP
             )
-            # A waking screen can miss the first request, so ask again
-            if not in_plex and attempt % 4 == 0:
+            if _is_off() and attempt < 10:
+                # Still waking up, which can take 15 seconds or more
+                continue
+            # A waking screen can miss the first request, so ask once more. Never
+            # keep asking: that interrupts someone choosing who is watching.
+            if not in_plex and (
+                not opened_at
+                or (was_off and len(opened_at) == 1 and attempt - opened_at[0] == 4)
+            ):
+                opened_at.append(attempt)
                 if not android:
                     await _call(
                         "media_player",
@@ -1400,7 +1526,7 @@ class RuneCastRuntime:
                     await _call(
                         "remote",
                         "turn_on",
-                        {"entity_id": remote, "activity": PLEX_ANDROID_APP},
+                        {"entity_id": remote, "activity": PLEX_ANDROID_LINK},
                     )
                 else:
                     await _call(
@@ -1408,8 +1534,8 @@ class RuneCastRuntime:
                         "play_media",
                         {
                             "entity_id": player,
-                            "media_content_type": "app",
-                            "media_content_id": PLEX_ANDROID_APP,
+                            "media_content_type": "url",
+                            "media_content_id": PLEX_ANDROID_LINK,
                         },
                     )
             if scan_button:
@@ -1418,6 +1544,21 @@ class RuneCastRuntime:
                 await asyncio.sleep(1.0)
                 return found
         return None
+
+    @staticmethod
+    def _plex_not_ready(screen: dict[str, str]) -> str:
+        """Explain why a film could not be sent to a screen."""
+        if screen["kind"] == KIND_APPLE_TV:
+            return (
+                f"Plex on {screen['name']} didn't let Home Assistant control it. "
+                "Plex's 2026 Apple TV app can't be controlled this way. Plex says "
+                "version 2027.0 brings it back, under Settings > Advanced > "
+                "Allow Remote Control."
+            )
+        return (
+            f"Plex on {screen['name']} didn't connect within "
+            f"{APPLE_TV_WAIT_SECONDS} seconds"
+        )
 
     async def async_test_screen(self, screen: dict[str, str]) -> tuple[bool, str]:
         """Turn a screen on and open Plex. Return ``(ok, message)``."""
@@ -1433,9 +1574,7 @@ class RuneCastRuntime:
             return True, "This player is available and ready for a film"
         found = await self._wait_for_plex(screen, lambda: False)
         if found is None:
-            return False, (
-                f"Plex didn't connect within {APPLE_TV_WAIT_SECONDS} seconds"
-            )
+            return False, self._plex_not_ready(screen)
         return True, "Plex is open and ready for a film"
 
     async def _start_plex(
@@ -1467,10 +1606,7 @@ class RuneCastRuntime:
                     await self._end_video_session(device_id)
                 return "cancelled", "Card lifted or replaced before Plex was ready"
             if player is None:
-                error = (
-                    f"Plex on {screen['name']} didn't connect within "
-                    f"{APPLE_TV_WAIT_SECONDS} seconds"
-                )
+                error = self._plex_not_ready(screen)
             else:
                 if session is not None:
                     session["players"].add(player)
@@ -1516,8 +1652,11 @@ class RuneCastRuntime:
         sleep_override: int | None = None,
         route: ReaderRoute | None = None,
         device_id: str | None = None,
+        carry_on: bool = False,
     ) -> asyncio.Task[tuple[str, str]] | None:
         """Execute a parsed RuneShard payload.
+
+        ``carry_on`` resumes what an audio card was already playing.
 
         Plex shards start in the background. The returned task gives their
         ``(status, detail)`` once playback has started or failed.
@@ -1542,7 +1681,7 @@ class RuneCastRuntime:
             )
             if mode_action:
                 await self._invoke_entity_action(mode_action)
-        elif is_audio and route is not None and route.pre_audio_action:
+        elif is_audio and not carry_on and route is not None and route.pre_audio_action:
             await self._invoke_entity_action(route.pre_audio_action)
         if is_video and route is not None:
             default_player = route.video_player or route.target_player
@@ -1569,6 +1708,9 @@ class RuneCastRuntime:
         vol_pct, sleep_min = self._playback_limits(
             shard, route, target, volume_override, sleep_override
         )
+        if carry_on and not self._is_quiet_now(route):
+            # Keep any change made to the volume since the card was first read
+            vol_pct = 0
         if vol_pct > 0:
             await self.hass.services.async_call(
                 "media_player",
@@ -1579,6 +1721,23 @@ class RuneCastRuntime:
 
         if sleep_min > 0:
             self._schedule_sleep_timer(target, sleep_min)
+
+        if carry_on:
+            st = self.hass.states.get(target)
+            if st is None or st.state != "playing":
+                await self.hass.services.async_call(
+                    "media_player", "media_play", {"entity_id": target}, blocking=False
+                )
+            return
+
+        if is_audio:
+            # This replaces what another reader's card was playing here
+            for other in [
+                dev
+                for dev, row in self._audio_sessions.items()
+                if row["target"] == target and dev != device_id
+            ]:
+                self._audio_sessions.pop(other)
 
         if shard.type == "cmd":
             cmd = shard.media.lower()
