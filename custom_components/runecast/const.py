@@ -9,8 +9,10 @@ FLASHER_URL = "https://bjscuba135.github.io/runecast/"
 PANEL_URL_PATH = "runecast"
 PANEL_STATIC_URL = "/runecast-static/runecast-panel.js"
 PANEL_ICONS_URL = "/runecast-static/icons"
-PANEL_VERSION = "0.1.0-beta.36"
-GITHUB_REPO_SLUG = "bjscuba135/runecast"
+PANEL_VERSION = "0.1.0-beta.37"
+# Reader/writer firmware this release expects. Keep in step with
+# `runecast_firmware_version` in esphome/packages/runecast-reader.yaml.
+LATEST_FIRMWARE_VERSION = "0.2.0"
 
 # Config / Options keys
 CONF_NAME = "name"
@@ -23,7 +25,6 @@ CONF_PLEX_FILMS_LIBRARY = "plex_films_library"
 CONF_PLEX_TV_LIBRARY = "plex_tv_library"
 CONF_APPLE_TV_REMOTE = "apple_tv_remote"
 CONF_PLEX_SCAN_BUTTON = "plex_scan_button"
-CONF_FIRMWARE_CHECK_PRERELEASES = "firmware_check_prereleases"
 CONF_READERS = "readers"
 CONF_ENTRY_TYPE = "entry_type"
 ENTRY_TYPE_HUB = "hub"
@@ -57,6 +58,16 @@ CONF_READER_LED_MODE = "led_mode"
 CONF_READER_LED_FLASH_SECONDS = "led_flash_seconds"
 CONF_READER_LED_EFFECT = "led_effect"
 CONF_READER_LED_IDLE_ACTION = "led_idle_action"
+CONF_READER_LED_PRESETS = "led_presets"
+CONF_READER_QUIET_ENABLED = "quiet_hours_enabled"
+CONF_READER_QUIET_START = "quiet_hours_start"
+CONF_READER_QUIET_END = "quiet_hours_end"
+CONF_READER_QUIET_MAX_VOLUME = "quiet_max_volume"
+CONF_READER_QUIET_AUTO_SLEEP = "quiet_auto_sleep"
+DEFAULT_QUIET_START = "19:30"
+DEFAULT_QUIET_END = "07:00"
+DEFAULT_QUIET_MAX_VOLUME = 30
+DEFAULT_QUIET_AUTO_SLEEP = 0
 LED_MODE_PERSISTENT = "persistent"
 LED_MODE_FLASH_RESTORE = "flash_restore"
 LED_IDLE_OFF = "off"
@@ -72,6 +83,7 @@ CONF_CARD_UID_MAP = "card_uid_map"
 
 SIGNAL_SHARD_SCANNED = f"{DOMAIN}_shard_scanned"
 SIGNAL_READERS_CHANGED = f"{DOMAIN}_readers_changed"
+SIGNAL_LIBRARY_CHANGED = f"{DOMAIN}_library_changed"
 EVENT_SHARD_SCANNED = "runecast_shard_scanned"
 
 # Defaults
@@ -82,7 +94,6 @@ DEFAULT_READER_VOLUME = 0
 DEFAULT_VIDEO_END_TIMEOUT = 10
 DEFAULT_PLEX_FILMS_LIBRARY = "Films"
 DEFAULT_PLEX_TV_LIBRARY = "TV programmes"
-DEFAULT_FIRMWARE_CHECK_PRERELEASES = "-beta" in PANEL_VERSION
 
 MAX_NDEF_BYTES = 220
 APPLE_TV_WAIT_SECONDS = 90
@@ -121,6 +132,7 @@ VALID_TYPES: frozenset[str] = frozenset(
         "plex_season",
         "plex_episode",
         "scene",
+        "script",
         "cmd",
     }
 )
@@ -166,8 +178,9 @@ CATEGORY_RGB: dict[str, tuple[int, int, int]] = {
     "plex_episode": (139, 92, 246),
     # Controls & Timers — Cyan (#38BDF8)
     "cmd": (56, 189, 248),
-    # Smart Scenes — Magenta (#EC4899)
+    # Smart Scenes & Scripts — Magenta (#EC4899)
     "scene": (236, 72, 153),
+    "script": (236, 72, 153),
 }
 
 DEFAULT_RGB: tuple[int, int, int] = (245, 158, 11)
@@ -190,6 +203,7 @@ ACTION_LABELS: dict[str, tuple[str, str | None]] = {
     "Plex: Play Season": ("plex_season", None),
     "Plex: Play Episode": ("plex_episode", None),
     "Smart Scene": ("scene", None),
+    "Smart Script": ("script", None),
     "Control: Pause": ("cmd", "pause"),
     "Control: Stop": ("cmd", "stop"),
     "Control: Play / Pause": ("cmd", "play_pause"),

@@ -26,6 +26,7 @@ from .library import (
 _LOGGER = logging.getLogger(__name__)
 
 LIBRARY_STORAGE_VERSION = 1
+SCAN_SAVE_DELAY_SECONDS = 15
 LIBRARY_STORAGE_KEY = f"{DOMAIN}.library"
 
 
@@ -51,6 +52,13 @@ class RuneShardLibrary:
             "default_styles": self._default_styles,
             "activity_log": self._activity_log,
         }
+
+    def _save_soon(self) -> None:
+        """Batch scan history writes: the file can be large when it holds artwork.
+
+        Home Assistant flushes a pending save when it shuts down.
+        """
+        self._store.async_delay_save(self._serialize, SCAN_SAVE_DELAY_SECONDS)
 
     async def async_load(self) -> list[dict[str, Any]]:
         """Load library items, default card styles, and scan log from storage."""
@@ -156,7 +164,7 @@ class RuneShardLibrary:
         self._activity_log = append_activity_entry(
             self._activity_log, entry, max_entries=MAX_ACTIVITY_LOG
         )
-        await self._store.async_save(self._serialize())
+        self._save_soon()
         return self.list_activity()
 
     async def async_clear_activity(self) -> None:
@@ -207,7 +215,7 @@ class RuneShardLibrary:
                 new_items.append(it)
         if updated_item is not None:
             self._items = new_items
-            await self._store.async_save(self._serialize())
+            self._save_soon()
             return dict(updated_item)
         return None
 

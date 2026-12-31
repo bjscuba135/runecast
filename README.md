@@ -20,10 +20,12 @@
 ## Features
 
 - **Smart Speaker Filtering (Music Assistant + TVs):** Dropdowns automatically hide raw ESPHome Voice duplicates, Cast duplicates, and transient mobile Plex clients — showing only **Music Assistant** speakers and **TV / Apple TV** devices (or your own curated list via **Hub Defaults → Curated speakers**).
-- **RuneCast Sidebar Panel &amp; Unified Merged Devices:** Each ESPHome board merges automatically with its RuneCast reader via MAC address into **one unified device** with native interactive **`Target speaker`**, **`Runebound mode`**, **`Default volume`**, and **`Last RuneShard`** entities (keeping ESPHome firmware pure hardware only). Open **RuneCast** in the sidebar for grouped **Main Settings**, **RuneBoxes**, **RuneTaps**, and **RuneForges** sections, an inline **Forge a RuneShard** writer, and a **+ Flash Rune Device** button.
+- **RuneCast Sidebar Panel &amp; Unified Merged Devices:** Each ESPHome board merges automatically with its RuneCast reader via MAC address into **one unified device** with native interactive **`Target speaker`**, **`Runebound mode`**, **`Default volume`**, and **`Last RuneShard`** entities (keeping ESPHome firmware pure hardware only). Open **RuneCast** in the sidebar for every device on one page, with filter pills for RuneForges, RuneBoxes, RuneTaps and Now Playing, an inline **Forge a RuneShard** writer, and a **+ Flash Rune Device** button.
 - **One-Click Web Flasher (Zero YAML):** Flash ready-to-use **RuneBox**, **RuneTap**, or **RuneForge** firmware straight from Chrome/Edge at [**bjscuba135.github.io/runecast**](https://bjscuba135.github.io/runecast/) with Improv Wi-Fi setup — no ESPHome YAML editing required.
 - **Self-Contained NDEF Cards (`RuneShards`):** Store the action directly on blank NTAG215 cards — either plain human-readable text or compact JSON with optional one-off volume, sleep timer, and speaker overrides.
-- **Music Assistant + Audiobookshelf + Plex:** Plays albums, shuffled playlists, audiobooks, podcasts, radio, films, next unwatched TV episodes (including Apple TV profile/PIN login-wait), playback commands, and HA scenes.
+- **Music Assistant + Audiobookshelf + Plex:** Plays albums, shuffled playlists, audiobooks, podcasts, radio, films, next unwatched TV episodes (including Apple TV profile/PIN login-wait), playback commands, and HA scenes and scripts.
+- **Quiet Hours:** Give a room a quiet window (it can run past midnight) with a volume limit and an optional auto sleep timer. It applies to anything RuneCast plays there; turning the speaker up by hand still works.
+- **WLED Presets:** Choose a saved WLED preset for each kind of shard. In Flash & Restore mode the light goes back to how it was.
 - **Category-Coded RGB Feedback:** Automatically tints an optional 7-LED **`CJMCU-2812-7`** WS2812 ring to match each card category (Amber Music · Emerald Audiobooks · Crimson Films · Violet TV · Cyan Controls · Magenta Scenes).
 - **Built-In Toggleable Bluetooth Proxy:** Enabled by default on standalone RuneCast boards and switchable **ON / OFF** directly from the Home Assistant device page (just like Everything Presence sensors), so rooms that already have a BLE proxy can turn it off without reflashing.
 - **Generic ESPHome Packages:** Drop-in reader, **RuneForge** desk card writer, toggleable Bluetooth Proxy, and optional RGB LED ring packages with zero hardcoded room/speaker names.
@@ -46,8 +48,8 @@ Compact JSON format (with optional one-off overrides, max `220` bytes):
 
 | Field | Meaning |
 |---|---|
-| `t` | Shard type (`album`, `playlist`, `playlist_shuffle`, `audiobook`, `artist`, `track`, `podcast`, `radio`, `folder`, `uri`, `plex_film`, `plex_show`, `plex_shuffle`, `scene`, `cmd`) |
-| `m` | Media title, URI, scene entity ID, or command (`pause`, `stop`, `play_pause`, `next`, `previous`, `vol_up`, `vol_down`, `sleep_15`, `sleep_30`, `transfer`) |
+| `t` | Shard type (`album`, `playlist`, `playlist_shuffle`, `audiobook`, `artist`, `track`, `podcast`, `radio`, `folder`, `uri`, `plex_film`, `plex_show`, `plex_shuffle`, `plex_season`, `plex_episode`, `scene`, `script`, `cmd`) |
+| `m` | Media title, URI, scene or script entity ID, or command (`pause`, `stop`, `play_pause`, `next`, `previous`, `vol_up`, `vol_down`, `sleep_15`, `sleep_30`, `transfer`) |
 | `v` | Optional volume override (`1–100%`) |
 | `sl` | Optional sleep timer (`1–120 min`) |
 | `sp` | Optional one-off `media_player` entity ID or friendly name |
@@ -58,7 +60,7 @@ Compact JSON format (with optional one-off overrides, max `220` bytes):
 
 1. Open **HACS → Integrations → ⋮ → Custom repositories**.
 2. Add `https://github.com/bjscuba135/runecast` as category **Integration**.
-3. Open **RuneCast** in HACS → click **Download** → toggle **Show beta versions** **ON** → select **`v0.1.0-beta.11`** → download & restart Home Assistant.
+3. Open **RuneCast** in HACS → click **Download** → toggle **Show beta versions** **ON** → select the newest beta → download & restart Home Assistant.
 4. Go to **Settings → Devices &amp; Services → Add Integration → RuneCast**.
 
 ## ESPHome Setup

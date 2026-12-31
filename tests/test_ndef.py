@@ -132,6 +132,24 @@ class TestRuneShardNdef(unittest.TestCase):
             "podcast_latest",
         )
 
+    def test_script_shards_only_accept_script_entities(self) -> None:
+        shard = parse_shard_payload("script: script.goodnight")
+        self.assertEqual((shard.type, shard.media), ("script", "script.goodnight"))
+        self.assertEqual(
+            encode_shard_payload("script", "script.goodnight"), "script: script.goodnight"
+        )
+        for bad in ("lock.front_door", "goodnight", "script.a, lock.b", "script."):
+            self.assertIsNone(parse_shard_payload(f"script: {bad}"), bad)
+            self.assertIsNone(parse_shard_payload({"type": "script", "media": bad}), bad)
+            with self.assertRaises(ValueError):
+                encode_shard_payload("script", bad)
+
+    def test_firmware_version_matches_package(self) -> None:
+        text = (PKG_DIR.parents[1] / "esphome/packages/runecast-reader.yaml").read_text("utf-8")
+        self.assertIn(
+            f'runecast_firmware_version: "{const_mod.LATEST_FIRMWARE_VERSION}"', text
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -601,32 +601,15 @@ class TestRuneShardLibrary(unittest.TestCase):
         self.assertEqual(entries[0]["title"], "Card 34")
         self.assertEqual(entries[-1]["title"], "Card 5")
 
-        dt = lib_mod.parse_esphome_compile_time("2026.12.2 (Dec 31 2026, 10:00:00)")
-        self.assertIsNotNone(dt)
-        self.assertEqual(dt.year, 2026)
-
-        # Older project version -> update available
-        res_old = lib_mod.check_firmware_update("0.1.0", "2026.12.2 (Dec 30 2026, 10:00:00)", "v0.2.0", "")
-        self.assertTrue(res_old["update_available"])
-
-        # Same base version, firmware commit newer than compile time -> update available
-        res_newer_build = lib_mod.check_firmware_update(
-            "0.1.0",
-            "2026.12.2 (Dec 30 2026, 10:00:00)",
-            "v0.1.0-beta.34",
-            "2026-12-31T12:00:00Z",
-        )
-        self.assertTrue(res_newer_build["update_available"])
-        self.assertEqual(res_newer_build["reason"], "newer_build")
-
-        # Same base version, device built after firmware commit -> up to date (no false positive!)
-        res_current = lib_mod.check_firmware_update(
-            "0.1.0",
-            "2026.12.2 (Dec 31 2026, 13:00:00)",
-            "v0.1.0-beta.34",
-            "2026-12-31T12:00:00Z",
-        )
-        self.assertFalse(res_current["update_available"])
+        check = lib_mod.check_firmware_update
+        # Firmware from before readers reported a version is always out of date
+        old_build = check(None, "0.2.0", reports_version=False)
+        self.assertTrue(old_build["update_available"])
+        self.assertEqual(old_build["installed"], "older build")
+        self.assertTrue(check("0.1.9", "0.2.0")["update_available"])
+        self.assertTrue(check("0.9.0", "0.10.0")["update_available"])
+        for current in ("0.2.0", "0.3.0", "unavailable", "", None):
+            self.assertFalse(check(current, "0.2.0")["update_available"], current)
 
     def test_uid_cache_action_for_writer_status(self) -> None:
         action = lib_mod.uid_cache_action_for_writer_status

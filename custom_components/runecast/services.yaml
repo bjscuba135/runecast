@@ -63,12 +63,16 @@ write_shard:
             - "artist"
             - "track"
             - "podcast"
+            - "podcast_latest"
             - "radio"
             - "uri"
             - "plex_film"
             - "plex_show"
             - "plex_shuffle"
+            - "plex_season"
+            - "plex_episode"
             - "scene"
+            - "script"
             - "cmd"
     media:
       name: Media / title / command

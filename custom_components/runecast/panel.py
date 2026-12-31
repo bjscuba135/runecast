@@ -7,7 +7,6 @@ import base64
 from collections.abc import Mapping
 import logging
 from pathlib import Path
-import time
 from typing import Any
 from urllib.parse import quote, urlparse
 
@@ -17,10 +16,13 @@ import voluptuous as vol
 from homeassistant.components import frontend, panel_custom, websocket_api
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
-from homeassistant.helpers.dispatcher import async_dispatcher_send
+from homeassistant.helpers.dispatcher import (
+    async_dispatcher_connect,
+    async_dispatcher_send,
+)
 from homeassistant.helpers.network import NoURLAvailableError, get_url
 
 from .const import (
@@ -30,7 +32,6 @@ from .const import (
     CONF_DEBOUNCE_SECONDS,
     CONF_DEFAULT_PLAYER,
     CONF_ENTRY_TYPE,
-    CONF_FIRMWARE_CHECK_PRERELEASES,
     CONF_LED_LIGHT,
     CONF_PLEX_FILMS_LIBRARY,
     CONF_PLEX_SCAN_BUTTON,
@@ -68,7 +69,6 @@ from .const import (
     CONF_READERS,
     CONF_RUNEBOUND_MODE,
     DEFAULT_DEBOUNCE_SECONDS,
-    DEFAULT_FIRMWARE_CHECK_PRERELEASES,
     DEFAULT_LED_FLASH_SECONDS,
     DEFAULT_LED_IDLE_ACTION,
     DEFAULT_LED_MODE,
@@ -81,11 +81,12 @@ from .const import (
     ENTRY_TYPE_HUB,
     ENTRY_TYPE_READER,
     FLASHER_URL,
-    GITHUB_REPO_SLUG,
+    LATEST_FIRMWARE_VERSION,
     PANEL_ICONS_URL,
     PANEL_STATIC_URL,
     PANEL_URL_PATH,
     PANEL_VERSION,
+    SIGNAL_LIBRARY_CHANGED,
     SIGNAL_READERS_CHANGED,
 )
 from .discovery import group_discovered_devices
@@ -100,8 +101,12 @@ from .library import (
 )
 from .library_store import async_get_library
 from .ndef import ShardPayload, encode_shard_payload, parse_shard_payload
-from .registry import discover_rune_devices, get_filtered_media_players
-from .routing import light_supports_rgb
+from .registry import (
+    discover_rune_devices,
+    find_wled_selects,
+    get_filtered_media_players,
+)
+from .routing import light_supports_rgb, normalize_quiet_and_preset_settings
 
 _LOGGER = logging.getLogger(__name__)
 MAX_ARTWORK_FETCH_BYTES = 2_500_000
@@ -222,9 +227,11 @@ def _find_last_shard_entity(
     return None
 
 
-def _list_scenes_with_icons(hass: HomeAssistant) -> list[dict[str, str]]:
+def _list_entities_with_icons(
+    hass: HomeAssistant, domain: str
+) -> list[dict[str, str]]:
     items: list[dict[str, str]] = []
-    for st in hass.states.async_all("scene"):
+    for st in hass.states.async_all(domain):
         name = str(st.attributes.get("friendly_name") or st.entity_id)
         icon = str(st.attributes.get("icon") or "")
         items.append({"entity_id": st.entity_id, "name": name, "icon": icon})
@@ -278,6 +285,11 @@ def _list_lights_with_meta(hass: HomeAssistant) -> list[dict[str, Any]]:
         supports_rgb = light_supports_rgb(attrs.get("supported_color_modes"))
         raw_fx = attrs.get("effect_list")
         effects = [str(fx) for fx in raw_fx if fx] if isinstance(raw_fx, (list, tuple)) else []
+        preset_select, _palette = find_wled_selects(hass, st.entity_id)
+        preset_state = hass.states.get(preset_select) if preset_select else None
+        raw_presets = (
+            preset_state.attributes.get("options") if preset_state is not None else None
+        )
         items.append(
             {
                 "entity_id": st.entity_id,
@@ -285,6 +297,7 @@ def _list_lights_with_meta(hass: HomeAssistant) -> list[dict[str, Any]]:
                 "kind": "RGB" if supports_rgb else "Light",
                 "supports_rgb": supports_rgb,
                 "effect_list": effects,
+                "presets": [str(p) for p in raw_presets or []],
             }
         )
     items.sort(key=lambda item: (item["name"].lower(), item["entity_id"].lower()))
@@ -298,70 +311,6 @@ def _list_entities_for_domain(hass: HomeAssistant, domain: str) -> list[dict[str
         items.append({"entity_id": st.entity_id, "name": name})
     items.sort(key=lambda item: (item["name"].lower(), item["entity_id"].lower()))
     return items
-
-
-async def _get_latest_firmware_info(
-    hass: HomeAssistant, *, include_prereleases: bool
-) -> dict[str, Any]:
-    """Fetch and cache (6 h) latest GitHub release & firmware commit timestamp."""
-    store = hass.data.setdefault(DOMAIN, {})
-    cache_key = f"fw_cache_{'pre' if include_prereleases else 'stable'}"
-    cached = store.get(cache_key)
-    now_mono = time.monotonic()
-    if isinstance(cached, dict) and (now_mono - float(cached.get("ts", 0))) < 21600:
-        return cached
-
-    session = async_get_clientsession(hass)
-    headers = {"Accept": "application/vnd.github+json", "User-Agent": "RuneCast-HA"}
-    latest_tag = ""
-    release_url = FLASHER_URL
-    latest_fw_iso = ""
-    try:
-        async with session.get(
-            f"https://api.github.com/repos/{GITHUB_REPO_SLUG}/releases?per_page=15",
-            headers=headers,
-            timeout=aiohttp.ClientTimeout(total=6),
-        ) as resp:
-            if resp.status == 200:
-                releases = await resp.json()
-                if isinstance(releases, list):
-                    for rel in releases:
-                        if not isinstance(rel, dict) or rel.get("draft"):
-                            continue
-                        if not include_prereleases and rel.get("prerelease"):
-                            continue
-                        latest_tag = str(rel.get("tag_name") or "").strip()
-                        release_url = str(rel.get("html_url") or FLASHER_URL)
-                        latest_fw_iso = str(rel.get("published_at") or "").strip()
-                        break
-        if include_prereleases:
-            async with session.get(
-                f"https://api.github.com/repos/{GITHUB_REPO_SLUG}/commits?path=esphome&per_page=1",
-                headers=headers,
-                timeout=aiohttp.ClientTimeout(total=6),
-            ) as cresp:
-                if cresp.status == 200:
-                    commits = await cresp.json()
-                    if isinstance(commits, list) and commits:
-                        cdate = (
-                            commits[0]
-                            .get("commit", {})
-                            .get("committer", {})
-                            .get("date")
-                        )
-                        if isinstance(cdate, str) and cdate.strip():
-                            latest_fw_iso = cdate.strip()
-    except Exception as err:  # noqa: BLE001
-        _LOGGER.debug("RuneCast firmware update check skipped: %s", err)
-
-    info = {
-        "ts": now_mono,
-        "latest_tag": latest_tag,
-        "release_url": release_url or FLASHER_URL,
-        "latest_fw_iso": latest_fw_iso,
-    }
-    store[cache_key] = info
-    return info
 
 
 @websocket_api.websocket_command({vol.Required("type"): "runecast/overview"})
@@ -381,11 +330,6 @@ async def ws_runecast_overview(
     all_readers = get_all_configured_readers(hass, hub_entry)
     reader_entries = _reader_entries_by_device(hass)
     dev_reg = dr.async_get(hass)
-    fw_prereleases = bool(
-        hub_merged.get(CONF_FIRMWARE_CHECK_PRERELEASES, DEFAULT_FIRMWARE_CHECK_PRERELEASES)
-    )
-    fw_info = await _get_latest_firmware_info(hass, include_prereleases=fw_prereleases)
-
     detected = discover_rune_devices(
         hass,
         configured_readers=all_readers,
@@ -409,12 +353,14 @@ async def ws_runecast_overview(
             if dev.is_configured
             else str(dev.detected_led or "").strip()
         )
-        reg_dev = dev_reg.async_get(dev.device_id)
+        fw_entity = _find_device_entity(
+            hass, dev.device_id, "sensor", "_runecast_firmware"
+        )
+        fw_state = hass.states.get(fw_entity) if fw_entity else None
         fw_check = check_firmware_update(
-            reg_dev.hw_version if reg_dev is not None else None,
-            reg_dev.sw_version if reg_dev is not None else None,
-            fw_info.get("latest_tag"),
-            fw_info.get("latest_fw_iso"),
+            fw_state.state if fw_state is not None else None,
+            LATEST_FIRMWARE_VERSION,
+            reports_version=fw_entity is not None,
         )
         return {
             "device_id": dev.device_id,
@@ -423,7 +369,6 @@ async def ws_runecast_overview(
             "firmware_version": fw_check["installed"],
             "firmware_latest": fw_check["latest"],
             "firmware_update_available": bool(fw_check["update_available"]),
-            "firmware_release_url": fw_info.get("release_url") or FLASHER_URL,
             "name": dev.name,
             "role": dev.role,
             "role_label": dev.role_label,
@@ -459,6 +404,7 @@ async def ws_runecast_overview(
             "controls_enabled": bool(cfg.get(CONF_READER_CONTROLS_ENABLED, True)),
             "scenes_enabled": bool(cfg.get(CONF_READER_SCENES_ENABLED, True)),
             "testing_mode": bool(cfg.get(CONF_READER_TESTING_MODE, False)),
+            **normalize_quiet_and_preset_settings(cfg),
             "led_light": effective_led,
             "led_mode": str(cfg.get(CONF_READER_LED_MODE) or DEFAULT_LED_MODE).strip(),
             "led_flash_seconds": int(
@@ -563,6 +509,7 @@ async def ws_runecast_overview(
                 "controls_enabled": bool(cfg.get(CONF_READER_CONTROLS_ENABLED, True)),
                 "scenes_enabled": bool(cfg.get(CONF_READER_SCENES_ENABLED, True)),
                 "testing_mode": bool(cfg.get(CONF_READER_TESTING_MODE, False)),
+                **normalize_quiet_and_preset_settings(cfg),
                 "led_light": cfg.get(CONF_READER_LED) or "",
                 "led_mode": str(cfg.get(CONF_READER_LED_MODE) or DEFAULT_LED_MODE).strip(),
                 "led_flash_seconds": int(
@@ -666,7 +613,6 @@ async def ws_runecast_overview(
                 "apple_tv_remote": hub_merged.get(CONF_APPLE_TV_REMOTE, ""),
                 "plex_scan_button": hub_merged.get(CONF_PLEX_SCAN_BUTTON, ""),
                 "allowed_players": list(hub_merged.get(CONF_ALLOWED_PLAYERS) or []),
-                "firmware_check_prereleases": fw_prereleases,
             },
             "groups": {
                 "runeboxes": [_serialize_device(d) for d in grouped["runeboxes"]],
@@ -682,7 +628,8 @@ async def ws_runecast_overview(
             "lights": _list_lights_with_meta(hass),
             "remotes": _list_entities_for_domain(hass, "remote"),
             "buttons": _list_entities_for_domain(hass, "button"),
-            "scenes": _list_scenes_with_icons(hass),
+            "scenes": _list_entities_with_icons(hass, "scene"),
+            "scripts": _list_entities_with_icons(hass, "script"),
             "pre_video_actions": _list_pre_video_actions(hass),
             "tv_power_entities": _list_tv_power_entities(hass),
             "action_labels": [
@@ -728,6 +675,16 @@ async def ws_runecast_overview(
         vol.Required("runebound_mode"): bool,
         vol.Required("default_volume"): vol.All(
             vol.Coerce(int), vol.Range(min=0, max=100)
+        ),
+        vol.Optional("led_presets"): dict,
+        vol.Optional("quiet_hours_enabled"): bool,
+        vol.Optional("quiet_hours_start"): str,
+        vol.Optional("quiet_hours_end"): str,
+        vol.Optional("quiet_max_volume"): vol.All(
+            vol.Coerce(int), vol.Range(min=1, max=100)
+        ),
+        vol.Optional("quiet_auto_sleep"): vol.All(
+            vol.Coerce(int), vol.Range(min=0, max=120)
         ),
     }
 )
@@ -803,6 +760,10 @@ async def ws_runecast_save_reader(
     reader_cfg[CONF_READER_CONTROLS_ENABLED] = bool(msg.get("controls_enabled", True))
     reader_cfg[CONF_READER_SCENES_ENABLED] = bool(msg.get("scenes_enabled", True))
     reader_cfg[CONF_READER_TESTING_MODE] = bool(msg.get("testing_mode", False))
+    from . import get_all_configured_readers
+
+    existing = get_all_configured_readers(hass, _find_hub_entry(hass)).get(device_id) or {}
+    reader_cfg.update(normalize_quiet_and_preset_settings({**existing, **msg}))
 
     reader_entries = _reader_entries_by_device(hass)
     if device_id in reader_entries:
@@ -848,7 +809,6 @@ async def ws_runecast_save_reader(
         vol.Required("plex_tv_library"): str,
         vol.Optional("apple_tv_remote"): vol.Any(str, None),
         vol.Optional("plex_scan_button"): vol.Any(str, None),
-        vol.Optional("firmware_check_prereleases"): bool,
     }
 )
 @websocket_api.async_response
@@ -886,10 +846,6 @@ async def ws_runecast_save_hub(
     updated_options[CONF_PLEX_SCAN_BUTTON] = (
         scan_val.strip() if isinstance(scan_val, str) else ""
     )
-    if "firmware_check_prereleases" in msg:
-        updated_options[CONF_FIRMWARE_CHECK_PRERELEASES] = bool(
-            msg["firmware_check_prereleases"]
-        )
 
     hass.config_entries.async_update_entry(hub_entry, options=updated_options)
     connection.send_result(msg["id"], {"ok": True})
@@ -946,6 +902,7 @@ async def ws_runecast_reset_reader(
         CONF_READER_CONTROLS_ENABLED: True,
         CONF_READER_SCENES_ENABLED: True,
         CONF_READER_TESTING_MODE: False,
+        **normalize_quiet_and_preset_settings(None),
         CONF_READER_LED: "",
         CONF_READER_LED_MODE: DEFAULT_LED_MODE,
         CONF_READER_LED_FLASH_SECONDS: DEFAULT_LED_FLASH_SECONDS,
@@ -1092,13 +1049,18 @@ async def _fetch_url_as_data_url(
     url: str,
     *,
     headers: dict[str, str] | None = None,
+    verify_ssl: bool = False,
 ) -> str | None:
-    """Fetch an image URL server-side and return a safe base64 data URL."""
+    """Fetch an image URL server-side and return a safe base64 data URL.
+
+    Plex and Home Assistant often use self-signed certificates on the local
+    network, so callers opt in to ``verify_ssl`` for addresses a person typed.
+    """
     resolved = _resolve_artwork_url(hass, url)
     if not resolved:
         return None
     path = urlparse(resolved).path
-    session = async_get_clientsession(hass, verify_ssl=False)
+    session = async_get_clientsession(hass, verify_ssl=verify_ssl)
     timeout = aiohttp.ClientTimeout(total=8)
     try:
         async with session.get(resolved, headers=headers, timeout=timeout) as resp:
@@ -2335,6 +2297,7 @@ async def ws_runecast_search_media(
     connection.send_result(msg["id"], {"results": results[:10], "note": note})
 
 
+@websocket_api.require_admin
 @websocket_api.websocket_command(
     {
         vol.Required("type"): "runecast/fetch_artwork_data_url",
@@ -2348,7 +2311,10 @@ async def ws_runecast_fetch_artwork_data_url(
     msg: dict[str, Any],
 ) -> None:
     """Proxy an artwork URL server-side into a CORS-safe base64 data URL."""
-    data_url = await _fetch_url_as_data_url(hass, msg["url"])
+    url = msg["url"].strip()
+    data_url = await _fetch_url_as_data_url(
+        hass, url, verify_ssl=not url.startswith("/")
+    )
     if not data_url:
         connection.send_error(
             msg["id"],
@@ -2357,6 +2323,27 @@ async def ws_runecast_fetch_artwork_data_url(
         )
         return
     connection.send_result(msg["id"], {"data_url": data_url})
+
+
+@websocket_api.websocket_command({vol.Required("type"): "runecast/subscribe_library"})
+@callback
+def ws_runecast_subscribe_library(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Tell open panels when the Library changes on the server (e.g. a card burned)."""
+
+    @callback
+    def _changed() -> None:
+        connection.send_message(
+            websocket_api.event_message(msg["id"], {"event": "library_changed"})
+        )
+
+    connection.subscriptions[msg["id"]] = async_dispatcher_connect(
+        hass, SIGNAL_LIBRARY_CHANGED, _changed
+    )
+    connection.send_result(msg["id"])
 
 
 async def async_register_panel_and_ws(hass: HomeAssistant) -> None:
@@ -2383,6 +2370,7 @@ async def async_register_panel_and_ws(hass: HomeAssistant) -> None:
         websocket_api.async_register_command(hass, ws_runecast_search_artwork)
         websocket_api.async_register_command(hass, ws_runecast_search_media)
         websocket_api.async_register_command(hass, ws_runecast_fetch_artwork_data_url)
+        websocket_api.async_register_command(hass, ws_runecast_subscribe_library)
         store["ws_registered"] = True
 
     if not store.get("static_registered"):

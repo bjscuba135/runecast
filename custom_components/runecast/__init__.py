@@ -23,6 +23,7 @@ from homeassistant.helpers import (
 )
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_call_later
+from homeassistant.util import dt as dt_util
 
 from .const import (
     ACTION_LABELS,
@@ -77,7 +78,6 @@ from .const import (
     CONF_READER_VIDEO_PLAYER,
     CONF_READER_VOLUME,
     CONF_READERS,
-    CONF_RUNEBOUND_MODE,
     DEFAULT_DEBOUNCE_SECONDS,
     DEFAULT_LED_FLASH_SECONDS,
     DEFAULT_LED_IDLE_ACTION,
@@ -98,11 +98,13 @@ from .const import (
     LED_MODE_PERSISTENT,
     SERVICE_PLAY_SHARD,
     SERVICE_WRITE_SHARD,
+    SIGNAL_LIBRARY_CHANGED,
     SIGNAL_READERS_CHANGED,
     SIGNAL_SHARD_SCANNED,
 )
 from .library import (
     classify_nfc_tag,
+    library_category_for_type,
     normalize_uid,
     shard_item_to_payload,
     uid_cache_action_for_writer_status,
@@ -116,15 +118,18 @@ from .ndef import (
     parse_shard_payload,
 )
 from .panel import async_register_panel_and_ws, async_unregister_panel
-from .registry import discover_rune_devices
+from .registry import discover_rune_devices, find_wled_selects
 from .routing import (
     ReaderRoute,
     build_light_restore_call,
     build_light_turn_on_data,
+    clamp_quiet_volume,
     describe_dry_run_action,
+    is_quiet_time,
     is_shard_allowed,
     is_toggle_entity,
     merge_reader_maps,
+    normalize_quiet_and_preset_settings,
     parse_action_spec,
     resolve_action_call,
     resolve_effective_volume,
@@ -327,6 +332,7 @@ def async_update_reader_settings(
     new_opts[CONF_READER_CONTROLS_ENABLED] = bool(merged.get(CONF_READER_CONTROLS_ENABLED, True))
     new_opts[CONF_READER_SCENES_ENABLED] = bool(merged.get(CONF_READER_SCENES_ENABLED, True))
     new_opts[CONF_READER_TESTING_MODE] = bool(merged.get(CONF_READER_TESTING_MODE, False))
+    new_opts.update(normalize_quiet_and_preset_settings(merged))
     hass.config_entries.async_update_entry(entry, options=new_opts)
     device_id = merged.get(CONF_READER_DEVICE)
     if device_id:
@@ -341,8 +347,8 @@ class RuneCastRuntime:
         self.entry = entry
         self._last_scan_key: str = ""
         self._last_scan_ts: float = 0.0
-        self._sleep_cancel = None
-        self._sleep_player: str | None = None
+        self._sleep_cancels: dict[str, Any] = {}
+        self._pending_burns: dict[str, dict[str, str]] = {}
         self._video_sessions: dict[str, dict[str, Any]] = {}
         self._led_restore_cancels: dict[str, Any] = {}
         self._led_snapshots: dict[str, dict[str, Any]] = {}
@@ -426,14 +432,18 @@ class RuneCastRuntime:
         for unsub in self._unsubs:
             unsub()
         self._unsubs.clear()
-        self._cancel_sleep_timer()
+        for player in list(self._sleep_cancels):
+            self._cancel_sleep_timer(player)
+        self._pending_burns.clear()
         for dev_id in list(self._video_sessions):
             self._cancel_video_end_timer(dev_id)
         self._video_sessions.clear()
+        # Put any light that is mid-flash back before we stop
         for cancel in list(self._led_restore_cancels.values()):
             cancel()
         self._led_restore_cancels.clear()
-        self._led_snapshots.clear()
+        for light in list(self._led_snapshots):
+            await self._restore_light(light)
         for cancel in list(self._uid_sync_cancels.values()):
             cancel()
         self._uid_sync_cancels.clear()
@@ -517,36 +527,67 @@ class RuneCastRuntime:
         if end_action:
             await self._invoke_entity_action(end_action, default_verb="off")
 
-    def _cancel_sleep_timer(self) -> None:
-        if self._sleep_cancel is not None:
-            self._sleep_cancel()
-            self._sleep_cancel = None
-        self._sleep_player = None
+    def _cancel_sleep_timer(self, player: str) -> None:
+        if (cancel := self._sleep_cancels.pop(player, None)) is not None:
+            cancel()
 
     def _schedule_sleep_timer(self, player: str, minutes: int) -> None:
-        self._cancel_sleep_timer()
+        """Pause one player after a delay. Each player has its own timer."""
+        self._cancel_sleep_timer(player)
         if minutes <= 0:
             return
-        self._sleep_player = player
 
         @callback
         def _finish(_now: Any) -> None:
-            target = self._sleep_player
-            self._sleep_cancel = None
-            self._sleep_player = None
-            if target:
-                self.hass.async_create_task(
-                    self.hass.services.async_call(
-                        "media_player",
-                        "media_pause",
-                        {"entity_id": target},
-                        blocking=False,
-                    )
+            self._sleep_cancels.pop(player, None)
+            self.hass.async_create_task(
+                self.hass.services.async_call(
+                    "media_player",
+                    "media_pause",
+                    {"entity_id": player},
+                    blocking=False,
                 )
+            )
 
-        self._sleep_cancel = async_call_later(
+        self._sleep_cancels[player] = async_call_later(
             self.hass, timedelta(minutes=minutes), _finish
         )
+
+    def _is_quiet_now(self, route: ReaderRoute | None) -> bool:
+        now = dt_util.now()
+        return is_quiet_time(route, now.hour * 60 + now.minute)
+
+    def _playback_limits(
+        self,
+        shard: ShardPayload,
+        route: ReaderRoute | None,
+        target: str | None,
+        volume_override: int | None = None,
+        sleep_override: int | None = None,
+    ) -> tuple[int, int]:
+        """Return the volume and sleep minutes to apply, honouring Quiet Hours."""
+        group = shard_group_for_type(shard.type)
+        # A control card such as Volume Up must not reset the room to its default
+        room_volume = route.default_volume if route and group != "controls" else 0
+        volume = resolve_effective_volume(shard.volume, room_volume, volume_override)
+        sleep = sleep_override if sleep_override is not None else shard.sleep_minutes
+        if route is None or not self._is_quiet_now(route):
+            return volume, sleep or 0
+
+        starts_playback = group in {"audio", "video"} or shard.media.lower() in {
+            "play_pause",
+            "next",
+            "previous",
+            "transfer",
+        }
+        if group != "scenes" and (volume > 0 or starts_playback):
+            st = self.hass.states.get(target) if target else None
+            level = st.attributes.get("volume_level") if st is not None else None
+            volume = clamp_quiet_volume(volume, route.quiet_max_volume, level)
+        # Audio only: nobody wants a film to pause itself part-way through
+        if not sleep and group == "audio":
+            sleep = route.quiet_auto_sleep
+        return volume, sleep or 0
 
     def _find_sibling_entity(
         self, device_id: str | None, suffix: str
@@ -611,6 +652,37 @@ class RuneCastRuntime:
             sibling_volume=sibling_volume,
         )
 
+    async def _restore_light(self, light_entity: str) -> None:
+        """Put a light back exactly how it was before RuneCast flashed it."""
+        snap = self._led_snapshots.pop(light_entity, None)
+        if snap is None:
+            return
+        # Selecting a WLED preset restores its colours and effect in one go
+        selects: list[tuple[str, str]] = []
+        if snap.get("used_preset"):
+            if snap.get("preset"):
+                selects = [snap["preset"]]
+            elif snap.get("palette"):
+                selects = [snap["palette"]]
+        for select_entity, option in selects:
+            await self.hass.services.async_call(
+                "select",
+                "select_option",
+                {"entity_id": select_entity, "option": option},
+                blocking=True,
+            )
+        if snap.get("used_preset") and snap.get("preset") and snap["state"] == "on":
+            return
+        service, data = build_light_restore_call(light_entity, snap)
+        await self.hass.services.async_call("light", service, data, blocking=False)
+
+    def _select_option_state(self, select_entity: str | None) -> tuple[str, str] | None:
+        """Return ``(entity_id, option)`` if a select currently has a valid option."""
+        st = self.hass.states.get(select_entity) if select_entity else None
+        if st is None or st.state not in (st.attributes.get("options") or []):
+            return None
+        return select_entity, st.state
+
     async def _set_led_for_shard(
         self,
         shard_type: str,
@@ -636,6 +708,27 @@ class RuneCastRuntime:
             effect=effect,
             effect_list=attrs.get("effect_list"),
         )
+        flash_call = ("light", "turn_on", turn_on_data)
+
+        preset_name = (
+            route.led_presets.get(library_category_for_type(shard_type))
+            if route is not None
+            else None
+        )
+        preset_select: str | None = None
+        palette_select: str | None = None
+        if preset_name:
+            preset_select, palette_select = find_wled_selects(self.hass, light_entity)
+            preset_st = self.hass.states.get(preset_select) if preset_select else None
+            if preset_st is not None and preset_name in (
+                preset_st.attributes.get("options") or []
+            ):
+                flash_call = (
+                    "select",
+                    "select_option",
+                    {"entity_id": preset_select, "option": preset_name},
+                )
+        used_preset = flash_call[0] == "select"
 
         if mode == LED_MODE_FLASH_RESTORE:
             if light_entity not in self._led_snapshots:
@@ -643,19 +736,25 @@ class RuneCastRuntime:
                     "state": st.state if st is not None else "off",
                     "brightness": attrs.get("brightness"),
                     "rgb_color": attrs.get("rgb_color"),
+                    "rgbw_color": attrs.get("rgbw_color"),
+                    "rgbww_color": attrs.get("rgbww_color"),
                     "hs_color": attrs.get("hs_color"),
                     "xy_color": attrs.get("xy_color"),
                     "color_temp_kelvin": attrs.get("color_temp_kelvin"),
                     "color_mode": attrs.get("color_mode"),
                     "effect": attrs.get("effect"),
                 }
+            if used_preset and not self._led_snapshots[light_entity].get("used_preset"):
+                self._led_snapshots[light_entity].update(
+                    used_preset=True,
+                    preset=self._select_option_state(preset_select),
+                    palette=self._select_option_state(palette_select),
+                )
             old_cancel = self._led_restore_cancels.pop(light_entity, None)
             if old_cancel is not None:
                 old_cancel()
 
-            await self.hass.services.async_call(
-                "light", "turn_on", turn_on_data, blocking=False
-            )
+            await self.hass.services.async_call(*flash_call, blocking=False)
 
             flash_s = (
                 route.led_flash_seconds
@@ -666,24 +765,14 @@ class RuneCastRuntime:
             @callback
             def _restore(_now: Any) -> None:
                 self._led_restore_cancels.pop(light_entity, None)
-                snap = self._led_snapshots.pop(light_entity, None)
-                if snap is None:
-                    return
-                svc, svc_data = build_light_restore_call(light_entity, snap)
-                self.hass.async_create_task(
-                    self.hass.services.async_call(
-                        "light", svc, svc_data, blocking=False
-                    )
-                )
+                self.hass.async_create_task(self._restore_light(light_entity))
 
             self._led_restore_cancels[light_entity] = async_call_later(
                 self.hass, timedelta(seconds=flash_s), _restore
             )
             return
 
-        await self.hass.services.async_call(
-            "light", "turn_on", turn_on_data, blocking=False
-        )
+        await self.hass.services.async_call(*flash_call, blocking=False)
 
     async def _resolve_player(
         self, override: str | None, fallback: str | None = None
@@ -749,6 +838,48 @@ class RuneCastRuntime:
         self._uid_sync_cancels[device_id] = async_call_later(
             self.hass, WRITER_CACHE_SYNC_SECONDS, _sync
         )
+
+    def note_burn_started(self, prefix: str, burn: dict[str, str]) -> None:
+        """Remember what a RuneForge was asked to write until it reports back."""
+        ent = er.async_get(self.hass).async_get(f"button.{prefix}_write_next_card")
+        if ent is not None and ent.device_id:
+            self._pending_burns[ent.device_id] = burn
+
+    async def _finish_burn(self, entity_id: str, status: str) -> None:
+        """Mark a shard burned once the RuneForge confirms the card was written."""
+        text = str(status or "").strip().upper()
+        if not text.startswith(("DONE", "FAILED", "ERROR", "CANCEL")):
+            return
+        ent = er.async_get(self.hass).async_get(entity_id)
+        device_id = ent.device_id if ent is not None else None
+        burn = self._pending_burns.pop(device_id, None) if device_id else None
+        if burn is None or not (text.startswith("DONE") and "WRITTEN" in text):
+            return
+
+        library = await async_get_library(self.hass)
+        matched = library.find_by_payload(burn["action_type"], burn["media"])
+        if matched is not None:
+            await library.async_mark_workflow([str(matched["id"])], burned=True)
+        dev = dr.async_get(self.hass).async_get(device_id)
+        dev_name = (dev.name_by_user or dev.name or "") if dev is not None else ""
+        area = (
+            ar.async_get(self.hass).async_get_area(dev.area_id)
+            if dev is not None and dev.area_id
+            else None
+        )
+        await library.async_record_activity(
+            {
+                "device_id": device_id,
+                "device_name": dev_name,
+                "room": area.name if area is not None else dev_name or "RuneForge",
+                "action_type": burn["action_type"],
+                "media": burn["media"],
+                "title": (matched.get("title") if matched else None) or burn["media"],
+                "status": "burned",
+                "library_id": str(matched["id"]) if matched else "",
+            }
+        )
+        async_dispatcher_send(self.hass, SIGNAL_LIBRARY_CHANGED)
 
     async def _handle_tag_scanned(self, event: Event) -> None:
         device_id = event.data.get("device_id")
@@ -856,7 +987,10 @@ class RuneCastRuntime:
             if is_video
             else route.target_player,
         )
-        effective_vol = resolve_effective_volume(shard.volume, route.default_volume)
+        effective_vol, effective_sleep = self._playback_limits(
+            shard, route, effective_target
+        )
+        quiet = self._is_quiet_now(route) and group != "scenes"
         films_lib = route.plex_films_library or self.config.get(
             CONF_PLEX_FILMS_LIBRARY, DEFAULT_PLEX_FILMS_LIBRARY
         )
@@ -869,7 +1003,8 @@ class RuneCastRuntime:
             route,
             resolved_player=effective_target,
             volume=effective_vol,
-            sleep_minutes=shard.sleep_minutes or 0,
+            sleep_minutes=effective_sleep,
+            quiet=quiet,
             films_library=films_lib,
             tv_library=tv_lib,
         )
@@ -945,7 +1080,8 @@ class RuneCastRuntime:
             "would_do": would_do,
             "target_player": effective_target,
             "volume": effective_vol,
-            "sleep_minutes": shard.sleep_minutes,
+            "sleep_minutes": effective_sleep,
+            "quiet_hours": quiet,
             "library_id": matched_library_id,
             "tag_uid": normalize_uid(raw_uid),
             "tag_type": tag_info["label"],
@@ -997,6 +1133,7 @@ class RuneCastRuntime:
                 and old_state.state != new_state.state
             ):
                 self._schedule_uid_cache_sync(entity_id, new_state.state)
+                await self._finish_burn(entity_id, new_state.state)
             return
 
         if not entity_id.endswith("_card_present"):
@@ -1107,9 +1244,6 @@ class RuneCastRuntime:
         device_id: str | None = None,
     ) -> None:
         """Execute a parsed RuneShard payload."""
-        effective_led = (
-            route.led_light if route is not None else self.config.get(CONF_LED_LIGHT)
-        )
         is_video = shard_group_for_type(shard.type) == "video"
         is_audio = shard_group_for_type(shard.type) == "audio"
         mode_action: str | None = None
@@ -1131,13 +1265,12 @@ class RuneCastRuntime:
             default_player = route.target_player
         else:
             default_player = self.config.get(CONF_DEFAULT_PLAYER)
-        reader_volume = route.default_volume if route is not None else 0
 
         await self._set_led_for_shard(shard.type, route=route)
 
-        if shard.type == "scene":
+        if shard.type in {"scene", "script"}:
             await self.hass.services.async_call(
-                "scene", "turn_on", {"entity_id": shard.media}, blocking=False
+                shard.type, "turn_on", {"entity_id": shard.media}, blocking=False
             )
             return
 
@@ -1148,8 +1281,8 @@ class RuneCastRuntime:
             _LOGGER.warning("RuneCast has no target media_player configured")
             return
 
-        vol_pct = resolve_effective_volume(
-            shard.volume, reader_volume, volume_override
+        vol_pct, sleep_min = self._playback_limits(
+            shard, route, target, volume_override, sleep_override
         )
         if vol_pct > 0:
             await self.hass.services.async_call(
@@ -1159,8 +1292,7 @@ class RuneCastRuntime:
                 blocking=False,
             )
 
-        sleep_min = sleep_override if sleep_override is not None else shard.sleep_minutes
-        if sleep_min and sleep_min > 0:
+        if sleep_min > 0:
             self._schedule_sleep_timer(target, sleep_min)
 
         if shard.type == "cmd":
@@ -1188,6 +1320,17 @@ class RuneCastRuntime:
                     {"entity_id": target},
                     blocking=False,
                 )
+            elif cmd == "vol_up" and self._is_quiet_now(route):
+                st = self.hass.states.get(target)
+                level = st.attributes.get("volume_level") if st is not None else None
+                step = round(level * 100) + 5 if isinstance(level, (int, float)) else 0
+                capped = clamp_quiet_volume(step, route.quiet_max_volume, level)
+                await self.hass.services.async_call(
+                    "media_player",
+                    "volume_set",
+                    {"entity_id": target, "volume_level": round(capped / 100.0, 2)},
+                    blocking=False,
+                )
             elif cmd == "vol_up":
                 await self.hass.services.async_call(
                     "media_player", "volume_up", {"entity_id": target}, blocking=False
@@ -1200,6 +1343,18 @@ class RuneCastRuntime:
                 self._schedule_sleep_timer(target, 15)
             elif cmd == "sleep_30":
                 self._schedule_sleep_timer(target, 30)
+            elif cmd == "transfer":
+                if self.hass.services.has_service("music_assistant", "transfer_queue"):
+                    # With no source given, Music Assistant moves the queue of the
+                    # first player that is playing.
+                    await self.hass.services.async_call(
+                        "music_assistant",
+                        "transfer_queue",
+                        {"entity_id": target, "auto_play": True},
+                        blocking=False,
+                    )
+                else:
+                    _LOGGER.warning("Bring Music Here needs the Music Assistant integration")
             return
 
         if shard.type in {
@@ -1469,30 +1624,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             },
             blocking=True,
         )
+        runtime.note_burn_started(prefix, {"action_type": action_type, "media": media})
         await hass.services.async_call(
             "button",
             "press",
             {"entity_id": f"button.{prefix}_write_next_card"},
             blocking=True,
         )
-        try:
-            lib_obj = await async_get_library(hass)
-            matched = lib_obj.find_by_payload(action_type, media)
-            if matched is not None:
-                await lib_obj.async_mark_workflow([str(matched["id"])], burned=True)
-            await lib_obj.async_record_activity(
-                {
-                    "device_name": prefix,
-                    "room": prefix.replace("_", " ").title(),
-                    "action_type": action_type,
-                    "media": media,
-                    "title": (matched.get("title") if matched else None) or media,
-                    "status": "burned",
-                    "library_id": str(matched["id"]) if matched else "",
-                }
-            )
-        except Exception as err:  # noqa: BLE001
-            _LOGGER.debug("Failed to record burn activity: %s", err)
 
     if not hass.services.has_service(DOMAIN, SERVICE_PLAY_SHARD):
         hass.services.async_register(DOMAIN, SERVICE_PLAY_SHARD, _handle_play_shard)

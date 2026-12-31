@@ -6,7 +6,9 @@ in any standard Python environment.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+import re
 from typing import Any
 
 from .const import (
@@ -19,6 +21,12 @@ from .const import (
     CONF_READER_LED_FLASH_SECONDS,
     CONF_READER_LED_IDLE_ACTION,
     CONF_READER_LED_MODE,
+    CONF_READER_LED_PRESETS,
+    CONF_READER_QUIET_AUTO_SLEEP,
+    CONF_READER_QUIET_ENABLED,
+    CONF_READER_QUIET_END,
+    CONF_READER_QUIET_MAX_VOLUME,
+    CONF_READER_QUIET_START,
     CONF_READER_ON_TV_END,
     CONF_READER_ON_TV_PAUSE,
     CONF_READER_ON_VIDEO_END,
@@ -42,6 +50,10 @@ from .const import (
     DEFAULT_LED_FLASH_SECONDS,
     DEFAULT_LED_IDLE_ACTION,
     DEFAULT_LED_MODE,
+    DEFAULT_QUIET_AUTO_SLEEP,
+    DEFAULT_QUIET_END,
+    DEFAULT_QUIET_MAX_VOLUME,
+    DEFAULT_QUIET_START,
     DEFAULT_READER_VOLUME,
     DEFAULT_RUNEBOUND_MODE,
     DEFAULT_VIDEO_END_TIMEOUT,
@@ -69,7 +81,7 @@ def shard_group_for_type(shard_type: str) -> str:
         return "video"
     if stype == "cmd":
         return "controls"
-    if stype == "scene":
+    if stype in {"scene", "script"}:
         return "scenes"
     return "audio"
 
@@ -160,7 +172,13 @@ def build_light_restore_call(
         data["brightness"] = int(brightness)
 
     color_mode = str(snapshot.get("color_mode") or "").strip().lower()
-    if color_mode in {"rgb", "rgbw", "rgbww"} and snapshot.get("rgb_color"):
+    if color_mode == "white" and "brightness" in data:
+        data["white"] = data.pop("brightness")
+    elif color_mode == "rgbw" and snapshot.get("rgbw_color"):
+        data["rgbw_color"] = list(snapshot["rgbw_color"])
+    elif color_mode == "rgbww" and snapshot.get("rgbww_color"):
+        data["rgbww_color"] = list(snapshot["rgbww_color"])
+    elif color_mode in {"rgb", "rgbw", "rgbww"} and snapshot.get("rgb_color"):
         data["rgb_color"] = list(snapshot["rgb_color"])
     elif color_mode == "hs" and snapshot.get("hs_color"):
         data["hs_color"] = list(snapshot["hs_color"])
@@ -291,6 +309,12 @@ class ReaderRoute:
     plex_films_library: str | None = None
     plex_tv_library: str | None = None
     testing_mode: bool = False
+    led_presets: dict[str, str] = field(default_factory=dict)
+    quiet_enabled: bool = False
+    quiet_start: str = DEFAULT_QUIET_START
+    quiet_end: str = DEFAULT_QUIET_END
+    quiet_max_volume: int = DEFAULT_QUIET_MAX_VOLUME
+    quiet_auto_sleep: int = DEFAULT_QUIET_AUTO_SLEEP
 
 
 def _clean_str(value: Any) -> str | None:
@@ -314,6 +338,91 @@ def _coerce_volume(value: Any) -> int:
     if num > 100:
         return 100
     return num
+
+
+_HHMM_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?$")
+_LED_PRESET_CATEGORIES: tuple[str, ...] = (
+    "music",
+    "audiobook",
+    "podcast",
+    "film",
+    "tv",
+    "controls",
+    "scene",
+)
+
+
+def parse_hhmm(value: Any) -> int | None:
+    """Return minutes after midnight for ``HH:MM`` (seconds ignored), else None."""
+    match = _HHMM_RE.match(str(value or "").strip())
+    return int(match.group(1)) * 60 + int(match.group(2)) if match else None
+
+
+def _clean_hhmm(value: Any, default: str) -> str:
+    minutes = parse_hhmm(value)
+    return default if minutes is None else f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+
+def _bounded_int(value: Any, low: int, high: int, default: int) -> int:
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        return max(low, min(high, int(float(value))))
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def normalize_quiet_and_preset_settings(raw: Any) -> dict[str, Any]:
+    """Return clean Quiet Hours and WLED preset settings for a reader."""
+    cfg = raw if isinstance(raw, Mapping) else {}
+    raw_presets = cfg.get(CONF_READER_LED_PRESETS)
+    presets = raw_presets if isinstance(raw_presets, Mapping) else {}
+    return {
+        CONF_READER_LED_PRESETS: {
+            cat: name
+            for cat in _LED_PRESET_CATEGORIES
+            if (name := _clean_str(presets.get(cat)))
+        },
+        CONF_READER_QUIET_ENABLED: bool(cfg.get(CONF_READER_QUIET_ENABLED, False)),
+        CONF_READER_QUIET_START: _clean_hhmm(
+            cfg.get(CONF_READER_QUIET_START), DEFAULT_QUIET_START
+        ),
+        CONF_READER_QUIET_END: _clean_hhmm(
+            cfg.get(CONF_READER_QUIET_END), DEFAULT_QUIET_END
+        ),
+        CONF_READER_QUIET_MAX_VOLUME: _bounded_int(
+            cfg.get(CONF_READER_QUIET_MAX_VOLUME), 1, 100, DEFAULT_QUIET_MAX_VOLUME
+        ),
+        CONF_READER_QUIET_AUTO_SLEEP: _bounded_int(
+            cfg.get(CONF_READER_QUIET_AUTO_SLEEP), 0, 120, DEFAULT_QUIET_AUTO_SLEEP
+        ),
+    }
+
+
+def is_quiet_time(route: ReaderRoute | None, minutes_now: int) -> bool:
+    """Return True if Quiet Hours apply now. The window may cross midnight."""
+    if route is None or not route.quiet_enabled:
+        return False
+    start = parse_hhmm(route.quiet_start)
+    end = parse_hhmm(route.quiet_end)
+    if start is None or end is None or start == end:
+        return False
+    if start < end:
+        return start <= minutes_now < end
+    return minutes_now >= start or minutes_now < end
+
+
+def clamp_quiet_volume(volume: int, cap: int, current_level: Any = None) -> int:
+    """Limit a volume to the quiet cap. 0 means the volume can be left alone.
+
+    When a card sets no volume, the player is turned down only if it is louder
+    than the cap, or if its current level is unknown.
+    """
+    if volume > 0:
+        return min(volume, cap)
+    if isinstance(current_level, (int, float)) and not isinstance(current_level, bool):
+        return cap if round(current_level * 100) > cap else 0
+    return cap
 
 
 def resolve_reader_route(
@@ -389,6 +498,8 @@ def resolve_reader_route(
     plex_films_library = _clean_str(reader_cfg.get(CONF_READER_PLEX_FILMS_LIBRARY))
     plex_tv_library = _clean_str(reader_cfg.get(CONF_READER_PLEX_TV_LIBRARY))
 
+    extra = normalize_quiet_and_preset_settings(reader_cfg)
+
     def _flag(key: str, default: bool) -> bool:
         val = reader_cfg.get(key)
         return default if val is None else bool(val)
@@ -419,6 +530,12 @@ def resolve_reader_route(
         plex_films_library=plex_films_library,
         plex_tv_library=plex_tv_library,
         testing_mode=_flag(CONF_READER_TESTING_MODE, False),
+        led_presets=extra[CONF_READER_LED_PRESETS],
+        quiet_enabled=extra[CONF_READER_QUIET_ENABLED],
+        quiet_start=extra[CONF_READER_QUIET_START],
+        quiet_end=extra[CONF_READER_QUIET_END],
+        quiet_max_volume=extra[CONF_READER_QUIET_MAX_VOLUME],
+        quiet_auto_sleep=extra[CONF_READER_QUIET_AUTO_SLEEP],
     )
 
 
@@ -444,6 +561,7 @@ def describe_dry_run_action(
     sleep_minutes: int = 0,
     films_library: str = "Films",
     tv_library: str = "TV programmes",
+    quiet: bool = False,
 ) -> str:
     """Build a human-readable dry-run description for Testing Mode."""
     group = shard_group_for_type(shard_type)
@@ -460,6 +578,8 @@ def describe_dry_run_action(
 
     if shard_type == "scene":
         return f"Would activate scene {media}{led_note}"
+    if shard_type == "script":
+        return f"Would run script {media}{led_note}"
 
     player_text = resolved_player or "unassigned player"
     extras = ""
@@ -467,6 +587,8 @@ def describe_dry_run_action(
         extras += f" · Vol {volume}%"
     if sleep_minutes > 0:
         extras += f" · Sleep {sleep_minutes}m"
+    if quiet:
+        extras += f" · Quiet Hours (max {route.quiet_max_volume}%)"
 
     if shard_type == "cmd":
         return f"Would run control '{media}' on {player_text}{extras}{led_note}"

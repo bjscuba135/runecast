@@ -493,7 +493,7 @@ def library_category_for_type(action_type: str) -> str:
         return "audiobook"
     if clean == "cmd":
         return "controls"
-    if clean == "scene":
+    if clean in {"scene", "script"}:
         return "scene"
     return "music"
 
@@ -757,86 +757,23 @@ def parse_semver_tuple(raw: str | None) -> tuple[int, int, int, int, int] | None
     return (major, minor, patch, 0, int(pre_raw))
 
 
-def parse_esphome_compile_time(sw_version: str | None) -> datetime | None:
-    """Extract UTC compile datetime from ESPHome ``sw_version`` strings."""
-    text = str(sw_version or "").strip()
-    if not text:
-        return None
-    m = re.search(r"\(([A-Za-z]{3}\s+\d{1,2}\s+\d{4},\s*\d{2}:\d{2}:\d{2})\)", text)
-    if not m:
-        return None
-    try:
-        return datetime.strptime(m.group(1), "%b %d %Y, %H:%M:%S").replace(
-            tzinfo=timezone.utc
-        )
-    except ValueError:
-        return None
-
-
-def _parse_iso_utc(raw: str | None) -> datetime | None:
-    text = str(raw or "").strip()
-    if not text:
-        return None
-    try:
-        norm = text[:-1] + "+00:00" if text.endswith("Z") else text
-        dt = datetime.fromisoformat(norm)
-        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
-    except ValueError:
-        return None
-
-
 def check_firmware_update(
-    hw_version: str | None,
-    sw_version: str | None,
-    latest_tag: str | None,
-    latest_firmware_iso: str | None,
+    installed: str | None, latest: str, *, reports_version: bool = True
 ) -> dict[str, Any]:
-    """Compare an ESPHome device's installed version/build time against latest."""
-    installed_label = str(hw_version or "").strip()
-    latest_label = str(latest_tag or "").strip()
-    if not latest_label:
-        return {
-            "update_available": False,
-            "installed": installed_label,
-            "latest": "",
-            "reason": "",
-        }
+    """Compare a reader's reported RuneCast firmware version with the latest.
 
-    inst_ver = parse_semver_tuple(installed_label)
-    lat_ver = parse_semver_tuple(latest_label)
-    # Compare base major.minor.patch when comparing firmware project version vs release tag
-    if inst_ver and lat_ver and inst_ver[:3] < lat_ver[:3]:
-        return {
-            "update_available": True,
-            "installed": installed_label,
-            "latest": latest_label,
-            "reason": "newer_version",
-        }
-    if inst_ver and lat_ver and inst_ver[:3] > lat_ver[:3]:
-        return {
-            "update_available": False,
-            "installed": installed_label,
-            "latest": latest_label,
-            "reason": "",
-        }
-
-    # Same base version: compare compile timestamp against latest firmware commit timestamp
-    fw_dt = _parse_iso_utc(latest_firmware_iso)
-    build_dt = parse_esphome_compile_time(sw_version)
-    if fw_dt and build_dt:
-        # 15-minute grace window so CI build/release timestamps don't self-flag
-        if (fw_dt - build_dt).total_seconds() > 900:
-            return {
-                "update_available": True,
-                "installed": installed_label or build_dt.strftime("%Y-%m-%d"),
-                "latest": latest_label,
-                "reason": "newer_build",
-            }
+    ``reports_version`` is False for firmware built before readers published a
+    version, which is always older than ``latest``. A version we cannot read
+    (for example while the reader is offline) is never flagged.
+    """
+    label = str(installed or "").strip()
+    have = parse_semver_tuple(label)
+    want = parse_semver_tuple(latest)
+    outdated = not reports_version or bool(have and want and have < want)
     return {
-        "update_available": False,
-        "installed": installed_label,
-        "latest": latest_label,
-        "reason": "",
+        "update_available": outdated,
+        "installed": label if have else ("" if reports_version else "older build"),
+        "latest": latest,
     }
 
 

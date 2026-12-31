@@ -654,6 +654,73 @@ class TestRuneCastRouting(unittest.TestCase):
         self.assertIn("on end: turn off input_boolean.tv_mode", tv_desc)
         self.assertNotIn("bias_light", tv_desc)
 
+    def test_quiet_hours_window(self) -> None:
+        def quiet(now: str, start: str, end: str, enabled: bool = True) -> bool:
+            route = routing_mod.resolve_reader_route(
+                {
+                    "readers": {
+                        "dev": {
+                            "quiet_hours_enabled": enabled,
+                            "quiet_hours_start": start,
+                            "quiet_hours_end": end,
+                        }
+                    }
+                },
+                "dev",
+            )
+            return routing_mod.is_quiet_time(route, routing_mod.parse_hhmm(now))
+
+        for now, expected in {
+            "19:29": False, "19:30": True, "23:59": True,
+            "00:00": True, "06:59": True, "07:00": False,
+        }.items():
+            self.assertEqual(quiet(now, "19:30", "07:00"), expected, now)
+        self.assertTrue(quiet("13:30", "13:00", "14:00"))
+        self.assertFalse(quiet("14:00", "13:00", "14:00"))
+        self.assertFalse(quiet("13:30", "13:00", "13:00"))
+        self.assertFalse(quiet("22:00", "19:30", "07:00", enabled=False))
+        self.assertFalse(routing_mod.is_quiet_time(None, 0))
+
+    def test_quiet_volume_cap(self) -> None:
+        clamp = routing_mod.clamp_quiet_volume
+        self.assertEqual(clamp(80, 30), 30)
+        self.assertEqual(clamp(20, 30), 20)
+        self.assertEqual(clamp(0, 30, 0.75), 30)  # louder than the cap: turn down
+        self.assertEqual(clamp(0, 30, 0.3), 0)  # already quiet: leave alone
+        self.assertEqual(clamp(0, 30, None), 30)
+
+    def test_quiet_and_preset_settings_are_cleaned(self) -> None:
+        clean = routing_mod.normalize_quiet_and_preset_settings
+        defaults = clean(None)
+        self.assertFalse(defaults["quiet_hours_enabled"])
+        self.assertEqual(defaults["quiet_hours_start"], "19:30")
+        self.assertEqual(defaults["led_presets"], {})
+        got = clean(
+            {
+                "quiet_hours_start": "8:05:00",
+                "quiet_hours_end": "25:00",
+                "quiet_max_volume": 0,
+                "quiet_auto_sleep": "999",
+                "led_presets": {"film": " Cinema ", "music": "", "nope": "x"},
+            }
+        )
+        self.assertEqual(got["quiet_hours_start"], "08:05")
+        self.assertEqual(got["quiet_hours_end"], "07:00")
+        self.assertEqual(got["quiet_max_volume"], 1)
+        self.assertEqual(got["quiet_auto_sleep"], 120)
+        self.assertEqual(got["led_presets"], {"film": "Cinema"})
+
+    def test_script_uses_scene_switch_and_white_light_restores(self) -> None:
+        self.assertEqual(routing_mod.shard_group_for_type("script"), "scenes")
+        for mode, value in {"rgbw": [1, 2, 3, 4], "rgbww": [1, 2, 3, 4, 5]}.items():
+            _svc, data = routing_mod.build_light_restore_call(
+                "light.ring",
+                {"state": "on", "brightness": 90, "color_mode": mode,
+                 f"{mode}_color": value, "rgb_color": (9, 9, 9)},
+            )
+            self.assertEqual(data[f"{mode}_color"], value)
+            self.assertNotIn("rgb_color", data)
+
 
 if __name__ == "__main__":
     unittest.main()

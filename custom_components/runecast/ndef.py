@@ -14,6 +14,7 @@ from typing import Any
 from .const import CATEGORY_RGB, DEFAULT_RGB, MAX_NDEF_BYTES, VALID_TYPES
 
 _PLEX_SE_RE = re.compile(r"^(?:s(?:eason)?\s*(\d{1,3})\s*e(?:p(?:isode)?)?\s*(\d{1,3}))$", re.IGNORECASE)
+_SCRIPT_ID_RE = re.compile(r"^script\.[a-z0-9_]+$")
 _PLEX_S_RE = re.compile(r"^(?:s(?:eason)?\s*(\d{1,3}))$", re.IGNORECASE)
 
 
@@ -70,12 +71,19 @@ def _coerce_int(value: Any, low: int, high: int) -> int:
     return num
 
 
+def _media_ok(shard_type: str, media: str) -> bool:
+    """Script shards may only ever name a ``script.*`` entity."""
+    if shard_type == "script":
+        return bool(_SCRIPT_ID_RE.match(media))
+    return bool(media)
+
+
 def _from_mapping(data: dict[Any, Any], raw: Any) -> ShardPayload | None:
     raw_type = data.get("t", data.get("type", ""))
     raw_media = data.get("m", data.get("media", ""))
     shard_type = str(raw_type).strip().lower()
     media = str(raw_media).strip()
-    if shard_type not in VALID_TYPES or not media:
+    if shard_type not in VALID_TYPES or not _media_ok(shard_type, media):
         return None
 
     speaker_val = data.get("sp", data.get("speaker"))
@@ -133,7 +141,7 @@ def parse_shard_payload(raw_value: Any) -> ShardPayload | None:
     head, tail = text.split(":", 1)
     shard_type = head.strip().lower()
     media = tail.strip()
-    if shard_type not in VALID_TYPES or not media:
+    if shard_type not in VALID_TYPES or not _media_ok(shard_type, media):
         return None
 
     return ShardPayload(type=shard_type, media=media, raw=raw_value)
@@ -153,6 +161,8 @@ def encode_shard_payload(
         raise ValueError(f"Unsupported shard type: {clean_type!r}")
     if not clean_media:
         raise ValueError("Shard media / command value must not be empty")
+    if not _media_ok(clean_type, clean_media):
+        raise ValueError("Script shards need a script entity, such as script.goodnight")
 
     vol = _coerce_int(volume, 0, 100)
     sl = _coerce_int(sleep_minutes, 0, 120)

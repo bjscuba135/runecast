@@ -34,6 +34,8 @@ from .const import (
     CONF_READER_LED_IDLE_ACTION,
     CONF_READER_LED_MODE,
     CONF_READER_NAME,
+    CONF_READER_ON_TV_END,
+    CONF_READER_ON_TV_PAUSE,
     CONF_READER_ON_VIDEO_END,
     CONF_READER_ON_VIDEO_PAUSE,
     CONF_READER_PLAYER,
@@ -70,6 +72,7 @@ from .const import (
 )
 from .discovery import format_reader_title
 from .registry import get_filtered_media_players
+from .routing import normalize_quiet_and_preset_settings
 
 
 def _build_schema(defaults: dict[str, Any], include_name: bool = True) -> vol.Schema:
@@ -262,6 +265,9 @@ def _normalize_reader_options(
         CONF_READER_PLEX_FILMS_LIBRARY: str(base.get(CONF_READER_PLEX_FILMS_LIBRARY) or "").strip(),
         CONF_READER_PLEX_TV_LIBRARY: str(base.get(CONF_READER_PLEX_TV_LIBRARY) or "").strip(),
         CONF_READER_TESTING_MODE: bool(base.get(CONF_READER_TESTING_MODE, False)),
+        CONF_READER_ON_TV_PAUSE: str(base.get(CONF_READER_ON_TV_PAUSE) or "").strip(),
+        CONF_READER_ON_TV_END: str(base.get(CONF_READER_ON_TV_END) or "").strip(),
+        **normalize_quiet_and_preset_settings(base),
     }
 
 

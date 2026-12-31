@@ -49,6 +49,27 @@ def _iter_devices(dev_reg: dr.DeviceRegistry) -> Iterator[dr.DeviceEntry]:
             yield dev
 
 
+def find_wled_selects(
+    hass: HomeAssistant, light_entity: str | None
+) -> tuple[str | None, str | None]:
+    """Return ``(preset_select, palette_select)`` for a WLED light, if it has them."""
+    ent_reg = er.async_get(hass)
+    light = ent_reg.async_get(light_entity) if light_entity else None
+    if light is None or light.platform != "wled" or not light.device_id:
+        return None, None
+    preset: str | None = None
+    palette: str | None = None
+    for ent in er.async_entries_for_device(ent_reg, light.device_id):
+        if ent.domain != "select" or ent.platform != "wled":
+            continue
+        uid = str(ent.unique_id or "")
+        if uid.endswith("_preset"):
+            preset = ent.entity_id
+        elif uid.endswith("_palette_0"):
+            palette = ent.entity_id
+    return preset, palette
+
+
 def get_filtered_media_players(
     hass: HomeAssistant,
     allowed_players: list[str] | None = None,

@@ -995,6 +995,7 @@ select:
       - "Plex: Play Season"
       - "Plex: Play Episode"
       - "Smart Scene"
+      - "Smart Script"
       - "Control: Pause"
       - "Control: Stop"
       - "Control: Play / Pause"
@@ -1116,6 +1117,7 @@ button:
           else if (action == "Plex: Play Season") type = "plex_season";
           else if (action == "Plex: Play Episode") type = "plex_episode";
           else if (action == "Smart Scene") type = "scene";
+          else if (action == "Smart Script") type = "script";
           else if (action == "Control: Pause") { type = "cmd"; fixed_cmd = "pause"; }
           else if (action == "Control: Stop") { type = "cmd"; fixed_cmd = "stop"; }
           else if (action == "Control: Play / Pause") { type = "cmd"; fixed_cmd = "play_pause"; }
