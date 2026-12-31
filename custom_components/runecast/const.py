@@ -9,7 +9,7 @@ FLASHER_URL = "https://bjscuba135.github.io/runecast/"
 PANEL_URL_PATH = "runecast"
 PANEL_STATIC_URL = "/runecast-static/runecast-panel.js"
 PANEL_ICONS_URL = "/runecast-static/icons"
-PANEL_VERSION = "0.1.0-beta.40"
+PANEL_VERSION = "0.1.0-beta.41"
 # Reader/writer firmware this release expects. Keep in step with
 # `runecast_firmware_version` in esphome/packages/runecast-reader.yaml.
 LATEST_FIRMWARE_VERSION = "0.2.0"
@@ -107,6 +107,8 @@ APPLE_TV_WAIT_SECONDS = 180
 PLEX_ANDROID_APP = "com.plexapp.android"
 # Opening the app by its ID makes many TVs drop the connection; this link works
 PLEX_ANDROID_LINK = "plex://"
+# How long an Android TV's Plex app gets to offer remote control once it is open
+PLEX_CONNECT_SECONDS = 20
 SPEAKER_TEST_SECONDS = 12
 APPLE_TV_POLL_SECONDS = 2
 

@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import timedelta
+from functools import partial
 import json
 import logging
 import time
@@ -33,6 +34,7 @@ from .const import (
     APPLE_TV_WAIT_SECONDS,
     PLEX_ANDROID_APP,
     PLEX_ANDROID_LINK,
+    PLEX_CONNECT_SECONDS,
     ATTR_ACTION_TYPE,
     ATTR_DEVICE_PREFIX,
     ATTR_MEDIA,
@@ -137,6 +139,7 @@ from .media_setup import (
     normalize_speakers,
     starting_media,
 )
+from .plex_link import find_plex_page, same_film
 from .registry import (
     describe_media_players,
     discover_rune_devices,
@@ -1347,7 +1350,11 @@ class RuneCastRuntime:
                     elif new_val == "paused" and session.get("has_played"):
                         await self._pause_video_session(dev_id)
                     elif (
-                        new_val in {"idle", "off", "standby"}
+                        (
+                            new_val in {"idle", "off", "standby"}
+                            # Plex drops these apps as soon as the film stops
+                            or (new_val == "unavailable" and "page_screen" in session)
+                        )
                         and session.get("has_played")
                     ):
                         await self._end_video_session(dev_id)
@@ -1400,7 +1407,8 @@ class RuneCastRuntime:
                 )
         if not route.runebound_mode or route.testing_mode:
             return
-        if device_id and device_id in self._video_sessions:
+        video = self._video_sessions.get(device_id or "")
+        if device_id and video is not None:
             await self._pause_video_session(device_id)
         pause_candidate = route.target_player
         if route.video_player:
@@ -1423,6 +1431,9 @@ class RuneCastRuntime:
             else:
                 session["lifted"] = time.monotonic()
                 session["content"] = self._now_playing(player)
+        elif video is not None and "page_screen" in video:
+            # Nothing to pause until the viewer has started the film
+            player = video["page_screen"] if video["has_played"] else None
         if player:
             await self.hass.services.async_call(
                 "media_player",
@@ -1435,15 +1446,10 @@ class RuneCastRuntime:
         ent = er.async_get(self.hass).async_get(entity_id)
         return ent.platform if ent is not None else ""
 
-    def _find_plex_player(self, screen: dict[str, str]) -> str | None:
-        """Return the connected Plex app that belongs to a screen."""
-
-        def _connected(entity_id: str) -> bool:
-            st = self.hass.states.get(entity_id)
-            return st is not None and st.state not in {"unavailable", "unknown"}
-
+    def _plex_candidates(self, screen: dict[str, str]) -> list[str]:
+        """Return the Plex apps that could belong to a screen, connected or not."""
         if chosen := screen["plex_player"]:
-            return chosen if _connected(chosen) else None
+            return [chosen]
         wanted = "appletv" if screen["kind"] == KIND_APPLE_TV else "androidtv"
         # Another screen's Plex app must never be used by mistake
         taken = {
@@ -1451,25 +1457,62 @@ class RuneCastRuntime:
             for row in get_media_setup(self.hass, self.entry)["screens"]
             if row["entity_id"] != screen["entity_id"]
         }
-        found = [
+        return [
             st.entity_id
             for st in self.hass.states.async_all("media_player")
             if st.entity_id not in taken
-            and _connected(st.entity_id)
             and wanted in st.entity_id.lower().replace("_", "")
             and (
                 st.entity_id.startswith("media_player.plex_")
                 or self._platform_of(st.entity_id) == "plex"
             )
         ]
-        if screen["kind"] == KIND_ANDROID_TV and len(found) != 1:
+
+    def _find_plex_player(self, screen: dict[str, str]) -> str | None:
+        """Return the connected Plex app that belongs to a screen."""
+        android = screen["kind"] == KIND_ANDROID_TV
+
+        def _connected(entity_id: str) -> bool:
+            st = self.hass.states.get(entity_id)
+            if st is None or st.state in {"unavailable", "unknown"}:
+                return False
+            # An app only seen because something is playing can't be controlled
+            return not (android and st.attributes.get("player_source") == "session")
+
+        found = [eid for eid in self._plex_candidates(screen) if _connected(eid)]
+        if android and len(found) != 1:
             return None
         return found[0] if found else None
 
+    def _watched_plex_app(self, screen: dict[str, str]) -> str | None:
+        """Return the Plex app to watch on a screen that can't be controlled."""
+        apps = self._plex_candidates(screen)
+        return apps[0] if len(apps) == 1 else None
+
+    def _plex_app_state(self, screen: dict[str, str]) -> tuple[str, str]:
+        """Return the state and title of a screen's Plex app."""
+        app = self._watched_plex_app(screen)
+        st = self.hass.states.get(app) if app else None
+        if st is None:
+            return "", ""
+        return st.state, str(st.attributes.get("media_title") or "")
+
+    def _plex_on_show(self, screen: dict[str, str]) -> bool:
+        """Whether an Android TV has Plex in front."""
+        st = self.hass.states.get(screen["entity_id"])
+        return st is not None and st.attributes.get("app_id") == PLEX_ANDROID_APP
+
     async def _wait_for_plex(
-        self, screen: dict[str, str], should_stop: Callable[[], bool]
+        self,
+        screen: dict[str, str],
+        should_stop: Callable[[], bool],
+        android_link: str = PLEX_ANDROID_LINK,
     ) -> str | None:
-        """Wake a screen, open Plex on it and wait for Plex to connect."""
+        """Wake a screen, open Plex on it and wait for Plex to connect.
+
+        On an Android TV ``android_link`` says what to open. The wait is short
+        there, as many versions of its Plex app never connect.
+        """
         player = screen["entity_id"]
         android = screen["kind"] == KIND_ANDROID_TV
 
@@ -1511,9 +1554,11 @@ class RuneCastRuntime:
                 continue
             # A waking screen can miss the first request, so ask once more. Never
             # keep asking: that interrupts someone choosing who is watching.
-            if not in_plex and (
-                not opened_at
-                or (was_off and len(opened_at) == 1 and attempt - opened_at[0] == 4)
+            if (not opened_at and (android or not in_plex)) or (
+                not in_plex
+                and was_off
+                and len(opened_at) == 1
+                and attempt - opened_at[0] == 4
             ):
                 opened_at.append(attempt)
                 if not android:
@@ -1526,7 +1571,7 @@ class RuneCastRuntime:
                     await _call(
                         "remote",
                         "turn_on",
-                        {"entity_id": remote, "activity": PLEX_ANDROID_LINK},
+                        {"entity_id": remote, "activity": android_link},
                     )
                 else:
                     await _call(
@@ -1535,7 +1580,7 @@ class RuneCastRuntime:
                         {
                             "entity_id": player,
                             "media_content_type": "url",
-                            "media_content_id": PLEX_ANDROID_LINK,
+                            "media_content_id": android_link,
                         },
                     )
             if scan_button:
@@ -1543,6 +1588,13 @@ class RuneCastRuntime:
             if not _is_off() and (found := self._find_plex_player(screen)):
                 await asyncio.sleep(1.0)
                 return found
+            if android and opened_at:
+                waited = (attempt - opened_at[0]) * APPLE_TV_POLL_SECONDS
+                if waited >= PLEX_CONNECT_SECONDS:
+                    return None
+                if waited and self._plex_app_state(screen)[0] == "playing":
+                    # Someone has already pressed Watch
+                    return None
         return None
 
     @staticmethod
@@ -1555,10 +1607,7 @@ class RuneCastRuntime:
                 "version 2027.0 brings it back, under Settings > Advanced > "
                 "Allow Remote Control."
             )
-        return (
-            f"Plex on {screen['name']} didn't connect within "
-            f"{APPLE_TV_WAIT_SECONDS} seconds"
-        )
+        return f"Plex didn't open on {screen['name']}"
 
     async def async_test_screen(self, screen: dict[str, str]) -> tuple[bool, str]:
         """Turn a screen on and open Plex. Return ``(ok, message)``."""
@@ -1573,9 +1622,29 @@ class RuneCastRuntime:
                 return False, "This player isn't available. Is it switched on?"
             return True, "This player is available and ready for a film"
         found = await self._wait_for_plex(screen, lambda: False)
+        if found is None and self._plex_on_show(screen):
+            return True, (
+                "Plex opened, but this TV's app can't be told to play. Film cards "
+                "will open the film's page, then you press OK on the TV remote."
+            )
         if found is None:
             return False, self._plex_not_ready(screen)
         return True, "Plex is open and ready for a film"
+
+    def _watch_page_session(
+        self,
+        session: dict[str, Any] | None,
+        screen: dict[str, str],
+        *,
+        has_played: bool,
+    ) -> None:
+        """Follow a film the viewer starts themselves from its page."""
+        if session is None:
+            return
+        session["page_screen"] = screen["entity_id"]
+        session["has_played"] = has_played
+        if app := self._watched_plex_app(screen):
+            session["players"].add(app)
 
     async def _start_plex(
         self,
@@ -1585,6 +1654,7 @@ class RuneCastRuntime:
         title: str,
         device_id: str | None,
         session: dict[str, Any] | None,
+        library: str = "",
     ) -> tuple[str, str]:
         """Start a Plex film or episode and return ``(status, detail)``."""
 
@@ -1596,16 +1666,48 @@ class RuneCastRuntime:
             )
 
         error = ""
+        detail = ""
         try:
             player: str | None = target
             screen = self._screen_for(target)
-            if screen["kind"] != KIND_DIRECT:
+            android = screen["kind"] == KIND_ANDROID_TV
+            is_film = content_type == "movie"
+            if android:
+                app_state, playing = self._plex_app_state(screen)
+                if (
+                    is_film
+                    and app_state in {"paused", "playing"}
+                    and self._find_plex_player(screen) is None
+                    and same_film(playing, title)
+                ):
+                    # The same film is already on this TV, so carry on. Plex can be
+                    # slow to report a pause, so ask it to play either way.
+                    self._watch_page_session(session, screen, has_played=True)
+                    await self.hass.services.async_call(
+                        "media_player", "media_play", {"entity_id": target}, blocking=True
+                    )
+                    return "played", ""
+            if android and self._find_plex_player(screen) is None:
+                link = await self.hass.async_add_executor_job(
+                    partial(
+                        find_plex_page, self.hass, library, title, is_show=not is_film
+                    )
+                )
+                player = await self._wait_for_plex(screen, _stopped, link)
+            elif screen["kind"] != KIND_DIRECT:
                 player = await self._wait_for_plex(screen, _stopped)
             if _stopped():
                 if device_id and self._video_sessions.get(device_id) is session:
                     await self._end_video_session(device_id)
                 return "cancelled", "Card lifted or replaced before Plex was ready"
-            if player is None:
+            if player is None and android and self._plex_on_show(screen):
+                self._watch_page_session(
+                    session,
+                    screen,
+                    has_played=self._plex_app_state(screen)[0] == "playing",
+                )
+                detail = "Opened its page in Plex. Press OK on the TV remote to play"
+            elif player is None:
                 error = self._plex_not_ready(screen)
             else:
                 if session is not None:
@@ -1630,7 +1732,7 @@ class RuneCastRuntime:
                 session["starting"] = False
 
         if not error:
-            return "played", ""
+            return "played", detail
 
         _LOGGER.warning("RuneCast could not play %s on %s: %s", title, target, error)
         persistent_notification.async_create(
@@ -1873,6 +1975,7 @@ class RuneCastRuntime:
                     title,
                     device_id,
                     session,
+                    library,
                 ),
                 "runecast_start_plex",
             )
