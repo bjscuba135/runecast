@@ -19,6 +19,7 @@ VALID_CARD_FITS: frozenset[str] = frozenset({"auto", "contain", "cover"})
 STYLE_CATEGORIES: tuple[str, ...] = (
     "music",
     "audiobook",
+    "podcast",
     "film",
     "tv",
     "controls",
@@ -195,6 +196,13 @@ def normalize_default_styles(
 def simplify_artwork_query(query: str) -> list[str]:
     """Return deduplicated artwork search query variants for graceful fallbacks."""
     raw = str(query or "").strip()
+    if not raw:
+        return []
+    # Strip RuneCast Plex season/episode suffixes (`Show :: S03E06`) and library prefixes (`TV | Show`)
+    if "|" in raw:
+        raw = raw.split("|", 1)[1].strip()
+    if "::" in raw:
+        raw = raw.rsplit("::", 1)[0].strip()
     if not raw:
         return []
     variants: list[str] = []
@@ -458,9 +466,11 @@ def library_category_for_type(action_type: str) -> str:
     clean = str(action_type or "").strip().lower()
     if clean == "plex_film":
         return "film"
-    if clean in {"plex_show", "plex_shuffle"}:
+    if clean in {"plex_show", "plex_shuffle", "plex_season", "plex_episode"}:
         return "tv"
-    if clean in {"audiobook", "podcast"}:
+    if clean in {"podcast", "podcast_latest"}:
+        return "podcast"
+    if clean == "audiobook":
         return "audiobook"
     if clean == "cmd":
         return "controls"

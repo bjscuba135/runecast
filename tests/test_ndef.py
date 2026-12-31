@@ -26,6 +26,7 @@ ndef_spec.loader.exec_module(ndef_mod)
 
 category_rgb = ndef_mod.category_rgb
 encode_shard_payload = ndef_mod.encode_shard_payload
+parse_plex_media_spec = ndef_mod.parse_plex_media_spec
 parse_shard_payload = ndef_mod.parse_shard_payload
 
 
@@ -88,10 +89,48 @@ class TestRuneShardNdef(unittest.TestCase):
     def test_category_rgb_palette(self) -> None:
         self.assertEqual(category_rgb("album"), (245, 158, 11))
         self.assertEqual(category_rgb("audiobook"), (16, 185, 129))
+        self.assertEqual(category_rgb("podcast"), (59, 130, 246))
+        self.assertEqual(category_rgb("podcast_latest"), (59, 130, 246))
         self.assertEqual(category_rgb("plex_film"), (239, 68, 68))
         self.assertEqual(category_rgb("plex_show"), (139, 92, 246))
+        self.assertEqual(category_rgb("plex_season"), (139, 92, 246))
+        self.assertEqual(category_rgb("plex_episode"), (139, 92, 246))
         self.assertEqual(category_rgb("cmd"), (56, 189, 248))
         self.assertEqual(category_rgb("scene"), (236, 72, 153))
+
+    def test_parse_plex_media_spec(self) -> None:
+        self.assertEqual(
+            parse_plex_media_spec("Stargate SG-1", "TV"),
+            ("TV", "Stargate SG-1", None, None),
+        )
+        self.assertEqual(
+            parse_plex_media_spec("Sci-Fi | Stargate SG-1", "TV"),
+            ("Sci-Fi", "Stargate SG-1", None, None),
+        )
+        self.assertEqual(
+            parse_plex_media_spec("Stargate SG-1 :: S3", "TV"),
+            ("TV", "Stargate SG-1", 3, None),
+        )
+        self.assertEqual(
+            parse_plex_media_spec("Stargate SG-1 :: Season 4", "TV"),
+            ("TV", "Stargate SG-1", 4, None),
+        )
+        self.assertEqual(
+            parse_plex_media_spec("Stargate SG-1 :: S03E06", "TV"),
+            ("TV", "Stargate SG-1", 3, 6),
+        )
+        self.assertEqual(
+            parse_plex_media_spec("Sci-Fi | Stargate SG-1 :: S2E11", "TV"),
+            ("Sci-Fi", "Stargate SG-1", 2, 11),
+        )
+        encoded = encode_shard_payload("plex_episode", "Stargate SG-1 :: S03E06")
+        decoded = parse_shard_payload(encoded)
+        self.assertEqual(decoded.type, "plex_episode")
+        self.assertEqual(decoded.media, "Stargate SG-1 :: S03E06")
+        self.assertEqual(
+            parse_shard_payload(encode_shard_payload("podcast_latest", "Daily News")).type,
+            "podcast_latest",
+        )
 
 
 if __name__ == "__main__":

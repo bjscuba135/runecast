@@ -102,7 +102,13 @@ from .const import (
 )
 from .library import classify_nfc_tag, normalize_uid, shard_item_to_payload
 from .library_store import async_get_library
-from .ndef import ShardPayload, category_rgb, encode_shard_payload, parse_shard_payload
+from .ndef import (
+    ShardPayload,
+    category_rgb,
+    encode_shard_payload,
+    parse_plex_media_spec,
+    parse_shard_payload,
+)
 from .panel import async_register_panel_and_ws, async_unregister_panel
 from .registry import discover_rune_devices
 from .routing import (
@@ -1056,21 +1062,23 @@ class RuneCastRuntime:
                 self._schedule_sleep_timer(target, 30)
             return
 
-        if shard.type in {"plex_film", "plex_show", "plex_shuffle"}:
-            if "|" in shard.media:
-                library, title = (p.strip() for p in shard.media.split("|", 1))
-            elif shard.type == "plex_film":
-                library = (
-                    (route.plex_films_library if route is not None else None)
-                    or self.config.get(CONF_PLEX_FILMS_LIBRARY, DEFAULT_PLEX_FILMS_LIBRARY)
-                )
-                title = shard.media
-            else:
-                library = (
-                    (route.plex_tv_library if route is not None else None)
-                    or self.config.get(CONF_PLEX_TV_LIBRARY, DEFAULT_PLEX_TV_LIBRARY)
-                )
-                title = shard.media
+        if shard.type in {
+            "plex_film",
+            "plex_show",
+            "plex_shuffle",
+            "plex_season",
+            "plex_episode",
+        }:
+            default_lib = (
+                (route.plex_films_library if route is not None else None)
+                or self.config.get(CONF_PLEX_FILMS_LIBRARY, DEFAULT_PLEX_FILMS_LIBRARY)
+                if shard.type == "plex_film"
+                else (route.plex_tv_library if route is not None else None)
+                or self.config.get(CONF_PLEX_TV_LIBRARY, DEFAULT_PLEX_TV_LIBRARY)
+            )
+            library, title, season_num, episode_num = parse_plex_media_spec(
+                shard.media, default_lib
+            )
 
             plex_player = target
             if device_id and route is not None:
@@ -1102,15 +1110,29 @@ class RuneCastRuntime:
             content_spec: dict[str, Any] = {"library_name": library}
             if shard.type == "plex_film":
                 content_spec["title"] = title
+                content_spec["resume"] = 1
                 content_type = "movie"
             else:
                 content_spec["show_name"] = title
                 content_type = "episode"
                 if shard.type == "plex_shuffle":
                     content_spec["shuffle"] = 1
+                elif shard.type == "plex_season":
+                    if season_num is not None:
+                        content_spec["season_number"] = season_num
+                    content_spec["episode.unwatched"] = True
+                    content_spec["maxresults"] = 1
+                    content_spec["resume"] = 1
+                elif shard.type == "plex_episode":
+                    if season_num is not None:
+                        content_spec["season_number"] = season_num
+                    if episode_num is not None:
+                        content_spec["episode_number"] = episode_num
+                    content_spec["resume"] = 1
                 else:
                     content_spec["episode.unwatched"] = True
                     content_spec["maxresults"] = 1
+                    content_spec["resume"] = 1
 
             await self.hass.services.async_call(
                 "media_player",
@@ -1125,7 +1147,12 @@ class RuneCastRuntime:
             return
 
         # Music Assistant / generic media_player audio playback
-        ma_type = "playlist" if shard.type == "playlist_shuffle" else shard.type
+        if shard.type == "playlist_shuffle":
+            ma_type = "playlist"
+        elif shard.type == "podcast_latest":
+            ma_type = "podcast"
+        else:
+            ma_type = shard.type
         if self.hass.services.has_service("music_assistant", "play_media"):
             data: dict[str, Any] = {
                 "entity_id": target,
@@ -1133,6 +1160,9 @@ class RuneCastRuntime:
                 "media_type": ma_type,
             }
             if shard.type == "playlist_shuffle":
+                data["enqueue"] = "replace"
+            elif shard.type == "podcast_latest":
+                data["start_item"] = "latest"
                 data["enqueue"] = "replace"
             await self.hass.services.async_call(
                 "music_assistant", "play_media", data, blocking=False
@@ -1258,10 +1288,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             None,
         )
         if action_label:
+            select_eid = f"select.{prefix}_card_action"
+            sel_state = hass.states.get(select_eid)
+            options = sel_state.attributes.get("options") if sel_state is not None else None
+            if isinstance(options, (list, tuple)) and action_label not in options:
+                raise vol.Invalid(
+                    f"Update your RuneForge firmware to burn '{action_label}' shards "
+                    "(or bind a card UID in RuneShard Studio)."
+                )
             await hass.services.async_call(
                 "select",
                 "select_option",
-                {"entity_id": f"select.{prefix}_card_action", "option": action_label},
+                {"entity_id": select_eid, "option": action_label},
                 blocking=True,
             )
         await hass.services.async_call(

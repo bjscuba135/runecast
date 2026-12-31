@@ -9,7 +9,7 @@ FLASHER_URL = "https://bjscuba135.github.io/runecast/"
 PANEL_URL_PATH = "runecast"
 PANEL_STATIC_URL = "/runecast-static/runecast-panel.js"
 PANEL_ICONS_URL = "/runecast-static/icons"
-PANEL_VERSION = "0.1.0-beta.30"
+PANEL_VERSION = "0.1.0-beta.31"
 
 # Config / Options keys
 CONF_NAME = "name"
@@ -108,12 +108,15 @@ VALID_TYPES: frozenset[str] = frozenset(
         "artist",
         "track",
         "podcast",
+        "podcast_latest",
         "radio",
         "folder",
         "uri",
         "plex_film",
         "plex_show",
         "plex_shuffle",
+        "plex_season",
+        "plex_episode",
         "scene",
         "cmd",
     }
@@ -146,14 +149,18 @@ CATEGORY_RGB: dict[str, tuple[int, int, int]] = {
     "radio": (245, 158, 11),
     "folder": (245, 158, 11),
     "uri": (245, 158, 11),
-    # Audiobooks & Podcasts — Emerald (#10B981)
+    # Audiobooks — Emerald (#10B981)
     "audiobook": (16, 185, 129),
-    "podcast": (16, 185, 129),
+    # Podcasts — Cobalt Blue (#3B82F6)
+    "podcast": (59, 130, 246),
+    "podcast_latest": (59, 130, 246),
     # Films — Crimson (#EF4444)
     "plex_film": (239, 68, 68),
     # TV Series — Violet (#8B5CF6)
     "plex_show": (139, 92, 246),
     "plex_shuffle": (139, 92, 246),
+    "plex_season": (139, 92, 246),
+    "plex_episode": (139, 92, 246),
     # Controls & Timers — Cyan (#38BDF8)
     "cmd": (56, 189, 248),
     # Smart Scenes — Magenta (#EC4899)
@@ -171,11 +178,14 @@ ACTION_LABELS: dict[str, tuple[str, str | None]] = {
     "Play Artist": ("artist", None),
     "Play Track": ("track", None),
     "Play Podcast": ("podcast", None),
+    "Play Podcast (Most Recent)": ("podcast_latest", None),
     "Play Radio": ("radio", None),
     "Play Exact URI": ("uri", None),
     "Plex: Play Film": ("plex_film", None),
     "Plex: Next Episode": ("plex_show", None),
     "Plex: Random Episode": ("plex_shuffle", None),
+    "Plex: Play Season": ("plex_season", None),
+    "Plex: Play Episode": ("plex_episode", None),
     "Smart Scene": ("scene", None),
     "Control: Pause": ("cmd", "pause"),
     "Control: Stop": ("cmd", "stop"),

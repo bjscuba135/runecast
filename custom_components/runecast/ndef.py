@@ -8,9 +8,42 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import re
 from typing import Any
 
 from .const import CATEGORY_RGB, DEFAULT_RGB, MAX_NDEF_BYTES, VALID_TYPES
+
+_PLEX_SE_RE = re.compile(r"^(?:s(?:eason)?\s*(\d{1,3})\s*e(?:p(?:isode)?)?\s*(\d{1,3}))$", re.IGNORECASE)
+_PLEX_S_RE = re.compile(r"^(?:s(?:eason)?\s*(\d{1,3}))$", re.IGNORECASE)
+
+
+def parse_plex_media_spec(
+    raw_media: str, default_library: str
+) -> tuple[str, str, int | None, int | None]:
+    """Parse ``[Library |] Title [:: S# [E#]]`` into ``(library, title, season, episode)``."""
+    text = str(raw_media or "").strip()
+    if "|" in text:
+        lib_part, rest = (p.strip() for p in text.split("|", 1))
+        library = lib_part or default_library
+    else:
+        library = default_library
+        rest = text
+
+    season_num: int | None = None
+    episode_num: int | None = None
+    title = rest
+    if "::" in rest:
+        head, spec = (p.strip() for p in rest.rsplit("::", 1))
+        m_se = _PLEX_SE_RE.match(spec)
+        m_s = _PLEX_S_RE.match(spec)
+        if m_se:
+            title = head or rest
+            season_num = int(m_se.group(1))
+            episode_num = int(m_se.group(2))
+        elif m_s:
+            title = head or rest
+            season_num = int(m_s.group(1))
+    return library, title, season_num, episode_num
 
 
 @dataclass(frozen=True)

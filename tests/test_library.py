@@ -113,14 +113,19 @@ class TestRuneShardLibrary(unittest.TestCase):
 
     def test_default_styles_per_category(self) -> None:
         defaults = normalize_default_styles(None)
-        self.assertEqual(set(defaults.keys()), {"music", "audiobook", "film", "tv", "controls", "scene"})
+        self.assertEqual(
+            set(defaults.keys()),
+            {"music", "audiobook", "podcast", "film", "tv", "controls", "scene"},
+        )
         self.assertEqual(defaults["film"]["layout"], "cinema")
         self.assertFalse(defaults["film"]["show_title"])
         self.assertFalse(defaults["film"]["show_subtitle"])
         self.assertEqual(defaults["tv"]["layout"], "cinema")
         self.assertEqual(defaults["music"]["layout"], "obsidian")
+        self.assertEqual(defaults["podcast"]["layout"], "obsidian")
         self.assertTrue(defaults["music"]["show_title"])
         self.assertEqual(default_style_for_category("audiobook")["layout"], "obsidian")
+        self.assertEqual(default_style_for_category("podcast")["layout"], "obsidian")
 
         custom = normalize_default_styles(
             {
@@ -232,7 +237,11 @@ class TestRuneShardLibrary(unittest.TestCase):
 
         self.assertEqual(library_category_for_type("plex_film"), "film")
         self.assertEqual(library_category_for_type("plex_shuffle"), "tv")
-        self.assertEqual(library_category_for_type("podcast"), "audiobook")
+        self.assertEqual(library_category_for_type("plex_season"), "tv")
+        self.assertEqual(library_category_for_type("plex_episode"), "tv")
+        self.assertEqual(library_category_for_type("podcast"), "podcast")
+        self.assertEqual(library_category_for_type("podcast_latest"), "podcast")
+        self.assertEqual(library_category_for_type("audiobook"), "audiobook")
         self.assertEqual(library_category_for_type("cmd"), "controls")
         self.assertEqual(library_category_for_type("scene"), "scene")
         self.assertEqual(library_category_for_type("playlist_shuffle"), "music")
@@ -299,6 +308,10 @@ class TestRuneShardLibrary(unittest.TestCase):
         self.assertEqual(
             simplify_artwork_query("Harry Potter (2009)"),
             ["Harry Potter (2009)", "Harry Potter"],
+        )
+        self.assertEqual(
+            simplify_artwork_query("Sci-Fi | Stargate SG-1 :: S03E06"),
+            ["Stargate SG-1", "Stargate SG 1"],
         )
 
     def test_extract_plex_search_candidates(self) -> None:

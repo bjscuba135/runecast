@@ -36,10 +36,13 @@ const CATEGORY_META = {
   folder: { color: "#F59E0B", label: "Music · Folder", icon: "music" },
   uri: { color: "#F59E0B", label: "Music · URI", icon: "music" },
   audiobook: { color: "#10B981", label: "Audiobook", icon: "audiobook" },
-  podcast: { color: "#10B981", label: "Podcast", icon: "audiobook" },
+  podcast: { color: "#3B82F6", label: "Podcast · Unplayed", icon: "podcast" },
+  podcast_latest: { color: "#3B82F6", label: "Podcast · Latest", icon: "podcast" },
   plex_film: { color: "#EF4444", label: "Plex · Film", icon: "film" },
   plex_show: { color: "#8B5CF6", label: "Plex · Next Ep", icon: "tv" },
   plex_shuffle: { color: "#8B5CF6", label: "Plex · Random Ep", icon: "tv" },
+  plex_season: { color: "#8B5CF6", label: "Plex · Season", icon: "tv" },
+  plex_episode: { color: "#8B5CF6", label: "Plex · Episode", icon: "tv" },
   cmd: { color: "#38BDF8", label: "Control", icon: "controls" },
   scene: { color: "#EC4899", label: "Smart Scene", icon: "scene" },
 };
@@ -48,9 +51,20 @@ const CATEGORY_META = {
 const MONOLINE_ICONS = {
   music: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 17V6l10-2v11"/><circle cx="6.5" cy="17" r="2.5"/><circle cx="16.5" cy="15" r="2.5"/></svg>`,
   audiobook: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 12L5 10v8l7 2 7-2v-8l-7 2z"/><path d="M12 12v8"/><path d="M8.5 7.5a5 5 0 0 1 7 0"/><path d="M6.2 5a8.5 8.5 0 0 1 11.6 0"/></svg>`,
+  podcast: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3.5" width="6" height="10.5" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0"/><path d="M12 18v3M9 21h6"/></svg>`,
   film: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="6" width="17" height="13" rx="2"/><path d="M3.5 10h17M8.5 6l-1.5 4M13.5 6l-1.5 4M18.5 6l-1.5 4"/><path d="M10.5 12.8l4 2.2-4 2.2v-4.4z"/></svg>`,
   tv: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="8" width="17" height="11.5" rx="2.5"/><path d="M12 8L8 4M12 8l4-4"/><path d="M10.5 11.8l4 2.2-4 2.2v-4.4z"/></svg>`,
   controls: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 6.5l7.5 5.5-7.5 5.5V6.5z"/><path d="M15.5 7v10M19 7v10"/></svg>`,
+  cmd_play_pause: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.5l7.5 5.5-7.5 5.5V6.5z"/><path d="M15.5 7v10M19.5 7v10"/></svg>`,
+  cmd_pause: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6.5" y="5" width="3.8" height="14" rx="1"/><rect x="13.7" y="5" width="3.8" height="14" rx="1"/></svg>`,
+  cmd_stop: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>`,
+  cmd_next: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5 6.5l8 5.5-8 5.5V6.5z"/><path d="M17.5 6.5v11"/></svg>`,
+  cmd_previous: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M19 6.5l-8 5.5 8 5.5V6.5z"/><path d="M6.5 6.5v11"/></svg>`,
+  cmd_vol_up: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 9.5H8l4.5-4v13L8 14.5H4.5z"/><path d="M16 9a4 4 0 0 1 0 6"/><path d="M18.8 6.5a7.5 7.5 0 0 1 0 11"/></svg>`,
+  cmd_vol_down: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 9.5H8l4.5-4v13L8 14.5H4.5z"/><path d="M16.5 12h4.5"/></svg>`,
+  cmd_sleep_15: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14.5A7.5 7.5 0 0 1 9.5 5a7.5 7.5 0 1 0 9.5 9.5z"/><path d="M15.5 5.5h4l-2.5 3.5"/></svg>`,
+  cmd_sleep_30: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 4h11M6.5 20h11M7.5 4v3.5L12 12l4.5 4.5V20M16.5 4v3.5L12 12l-4.5 4.5V20"/></svg>`,
+  cmd_transfer: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9h14l-3.5-3.5"/><path d="M20 15H6l3.5 3.5"/></svg>`,
   moon: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14.5A7.5 7.5 0 0 1 9.5 5a7.5 7.5 0 1 0 9.5 9.5z"/></svg>`,
   hourglass: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 4h11M6.5 20h11M7.5 4v3.5L12 12l4.5 4.5V20M16.5 4v3.5L12 12l-4.5 4.5V20"/></svg>`,
   scene: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 6.6L20.5 12l-6.6 2.4L12 21l-1.9-6.6L3.5 12l6.6-2.4L12 3z"/><path d="M18.5 4v3M17 5.5h3"/></svg>`,
@@ -65,12 +79,19 @@ const TRANSPORT_ICONS = {
   back: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>`,
 };
 
-const VIDEO_SHARD_TYPES = new Set(["plex_film", "plex_show", "plex_shuffle"]);
+const VIDEO_SHARD_TYPES = new Set([
+  "plex_film",
+  "plex_show",
+  "plex_shuffle",
+  "plex_season",
+  "plex_episode",
+]);
 
 const LIBRARY_CATEGORIES = [
   { id: "all", label: "All" },
   { id: "music", label: "Music" },
   { id: "audiobook", label: "Audiobooks" },
+  { id: "podcast", label: "Podcasts" },
   { id: "film", label: "Films" },
   { id: "tv", label: "TV" },
   { id: "controls", label: "Controls" },
@@ -85,8 +106,9 @@ const A4_HEIGHT = 3508;
 function libraryCategoryForType(actionType) {
   const clean = String(actionType || "").trim().toLowerCase();
   if (clean === "plex_film") return "film";
-  if (clean === "plex_show" || clean === "plex_shuffle") return "tv";
-  if (clean === "audiobook" || clean === "podcast") return "audiobook";
+  if (["plex_show", "plex_shuffle", "plex_season", "plex_episode"].includes(clean)) return "tv";
+  if (clean === "podcast" || clean === "podcast_latest") return "podcast";
+  if (clean === "audiobook") return "audiobook";
   if (clean === "cmd") return "controls";
   if (clean === "scene") return "scene";
   return "music";
@@ -95,6 +117,7 @@ function libraryCategoryForType(actionType) {
 const STYLE_CATEGORY_META = [
   { id: "music", label: "Music", icon: "music", color: "#F59E0B" },
   { id: "audiobook", label: "Audiobooks", icon: "audiobook", color: "#10B981" },
+  { id: "podcast", label: "Podcasts", icon: "podcast", color: "#3B82F6" },
   { id: "film", label: "Films", icon: "film", color: "#EF4444" },
   { id: "tv", label: "TV Shows", icon: "tv", color: "#8B5CF6" },
   { id: "controls", label: "Controls", icon: "controls", color: "#06B6D4" },
@@ -104,6 +127,7 @@ const STYLE_CATEGORY_META = [
 const DEFAULT_CATEGORY_STYLES = {
   music: { layout: "obsidian", fit: "auto", accent: "", zoom: 1.0, offset_x: 0, offset_y: 0, show_title: true, show_subtitle: true },
   audiobook: { layout: "obsidian", fit: "auto", accent: "", zoom: 1.0, offset_x: 0, offset_y: 0, show_title: true, show_subtitle: true },
+  podcast: { layout: "obsidian", fit: "auto", accent: "", zoom: 1.0, offset_x: 0, offset_y: 0, show_title: true, show_subtitle: true },
   film: { layout: "cinema", fit: "auto", accent: "", zoom: 1.0, offset_x: 0, offset_y: 0, show_title: false, show_subtitle: false },
   tv: { layout: "cinema", fit: "auto", accent: "", zoom: 1.0, offset_x: 0, offset_y: 0, show_title: false, show_subtitle: false },
   controls: { layout: "obsidian", fit: "auto", accent: "", zoom: 1.0, offset_x: 0, offset_y: 0, show_title: true, show_subtitle: true },
@@ -122,14 +146,19 @@ const SHARD_SUBTYPES_BY_CATEGORY = {
   ],
   audiobook: [
     { type: "audiobook", label: "Audiobook", placeholder: "e.g. Yumi and the Nightmare Painter" },
-    { type: "podcast", label: "Podcast", placeholder: "e.g. Stuff You Should Know" },
+  ],
+  podcast: [
+    { type: "podcast", label: "Next Unplayed", placeholder: "e.g. Stuff You Should Know" },
+    { type: "podcast_latest", label: "Most Recent", placeholder: "e.g. The News Briefing" },
   ],
   film: [
     { type: "plex_film", label: "Plex Film", placeholder: "e.g. Harry Potter and the Half-Blood Prince" },
   ],
   tv: [
-    { type: "plex_show", label: "Next Episode", placeholder: "e.g. Bluey" },
+    { type: "plex_show", label: "Continue / Next Ep", placeholder: "e.g. Stargate SG-1" },
     { type: "plex_shuffle", label: "Random Episode", placeholder: "e.g. The Simpsons" },
+    { type: "plex_season", label: "Specific Season", placeholder: "e.g. Stargate SG-1" },
+    { type: "plex_episode", label: "Specific Episode", placeholder: "e.g. Stargate SG-1" },
   ],
   controls: [
     { type: "cmd", label: "Control Command", placeholder: "" },
@@ -139,17 +168,93 @@ const SHARD_SUBTYPES_BY_CATEGORY = {
   ],
 };
 
+function parsePlexSpecClient(rawMedia) {
+  const text = String(rawMedia || "").trim();
+  let library = "";
+  let rest = text;
+  if (text.includes("|")) {
+    const idx = text.indexOf("|");
+    library = text.slice(0, idx).trim();
+    rest = text.slice(idx + 1).trim();
+  }
+  let show = rest;
+  let season = "";
+  let episode = "";
+  if (rest.includes("::")) {
+    const idx = rest.lastIndexOf("::");
+    show = rest.slice(0, idx).trim();
+    const spec = rest.slice(idx + 2).trim();
+    const mSe = spec.match(/^s(?:eason)?\s*(\d{1,3})\s*e(?:p(?:isode)?)?\s*(\d{1,3})$/i);
+    const mS = spec.match(/^s(?:eason)?\s*(\d{1,3})$/i);
+    if (mSe) {
+      season = String(Number(mSe[1]));
+      episode = String(Number(mSe[2]));
+    } else if (mS) {
+      season = String(Number(mS[1]));
+    }
+  }
+  return { library, show, season, episode };
+}
+
+function buildPlexSpecClient(show, season, episode, actionType, library = "") {
+  const cleanShow = String(show || "").trim();
+  if (!cleanShow) return "";
+  const libPrefix = library ? `${String(library).trim()} | ` : "";
+  const sNum = Number(season || 0);
+  const eNum = Number(episode || 0);
+  if (actionType === "plex_episode" && sNum > 0 && eNum > 0) {
+    return `${libPrefix}${cleanShow} :: S${String(sNum).padStart(2, "0")}E${String(eNum).padStart(2, "0")}`;
+  }
+  if (actionType === "plex_season" && sNum > 0) {
+    return `${libPrefix}${cleanShow} :: S${sNum}`;
+  }
+  return `${libPrefix}${cleanShow}`;
+}
+
+function iconKeyForShard(type, media = "") {
+  const cleanType = String(type || "").trim().toLowerCase();
+  if (cleanType === "cmd") {
+    const cmd = String(media || "").trim().toLowerCase();
+    const key = `cmd_${cmd}`;
+    if (MONOLINE_ICONS[key]) return key;
+    return "controls";
+  }
+  return CATEGORY_META[cleanType]?.icon || "music";
+}
+
+function actionBadgeForShard(item) {
+  const t = String(item?.action_type || "").trim().toLowerCase();
+  if (t === "plex_show") return { label: "NEXT EP", icon: "next" };
+  if (t === "plex_shuffle") return { label: "RANDOM", icon: "shuffle" };
+  if (t === "plex_season") {
+    const parsed = parsePlexSpecClient(item?.media);
+    return { label: parsed.season ? `SEASON ${parsed.season}` : "SEASON", icon: "next" };
+  }
+  if (t === "plex_episode") {
+    const parsed = parsePlexSpecClient(item?.media);
+    const label =
+      parsed.season && parsed.episode
+        ? `S${String(parsed.season).padStart(2, "0")}E${String(parsed.episode).padStart(2, "0")}`
+        : "EPISODE";
+    return { label, icon: "play" };
+  }
+  if (t === "playlist_shuffle") return { label: "SHUFFLE", icon: "shuffle" };
+  if (t === "podcast") return { label: "UNPLAYED", icon: "next" };
+  if (t === "podcast_latest") return { label: "LATEST", icon: "dot" };
+  return null;
+}
+
 const CONTROL_COMMANDS = [
-  { cmd: "play_pause", label: "Play / Pause" },
-  { cmd: "pause", label: "Pause" },
-  { cmd: "stop", label: "Stop" },
-  { cmd: "next", label: "Next Track" },
-  { cmd: "previous", label: "Prev Track" },
-  { cmd: "vol_up", label: "Volume +" },
-  { cmd: "vol_down", label: "Volume −" },
-  { cmd: "sleep_15", label: "Sleep 15m" },
-  { cmd: "sleep_30", label: "Sleep 30m" },
-  { cmd: "transfer", label: "Bring Music Here" },
+  { cmd: "play_pause", label: "Play / Pause", icon: "cmd_play_pause" },
+  { cmd: "pause", label: "Pause", icon: "cmd_pause" },
+  { cmd: "stop", label: "Stop", icon: "cmd_stop" },
+  { cmd: "next", label: "Next Track", icon: "cmd_next" },
+  { cmd: "previous", label: "Prev Track", icon: "cmd_previous" },
+  { cmd: "vol_up", label: "Volume +", icon: "cmd_vol_up" },
+  { cmd: "vol_down", label: "Volume −", icon: "cmd_vol_down" },
+  { cmd: "sleep_15", label: "Sleep 15m", icon: "cmd_sleep_15" },
+  { cmd: "sleep_30", label: "Sleep 30m", icon: "cmd_sleep_30" },
+  { cmd: "transfer", label: "Bring Music Here", icon: "cmd_transfer" },
 ];
 
 function computeNdefByteLen(item) {
@@ -302,6 +407,13 @@ function drawMonolineCanvasIcon(ctx, iconKey, cx, cy, size, color) {
     ctx.beginPath(); ctx.moveTo(12, 12); ctx.lineTo(12, 20); ctx.stroke();
     ctx.beginPath(); ctx.arc(12, 11.2, 5.2, Math.PI * 1.18, Math.PI * 1.82); ctx.stroke();
     ctx.beginPath(); ctx.arc(12, 11.2, 8.2, Math.PI * 1.2, Math.PI * 1.8); ctx.stroke();
+  } else if (iconKey === "podcast") {
+    roundedRectPath(ctx, 9, 3.5, 6, 10.5, 3); ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(12, 11.5, 6.5, 0, Math.PI);
+    ctx.moveTo(12, 18); ctx.lineTo(12, 21);
+    ctx.moveTo(9, 21); ctx.lineTo(15, 21);
+    ctx.stroke();
   } else if (iconKey === "film") {
     roundedRectPath(ctx, 3.5, 6, 17, 13, 2); ctx.stroke();
     ctx.beginPath();
@@ -320,12 +432,54 @@ function drawMonolineCanvasIcon(ctx, iconKey, cx, cy, size, color) {
     ctx.stroke();
     ctx.beginPath();
     ctx.moveTo(10.5, 11.6); ctx.lineTo(14.5, 13.8); ctx.lineTo(10.5, 16); ctx.closePath(); ctx.stroke();
-  } else if (iconKey === "controls") {
+  } else if (iconKey === "controls" || iconKey === "cmd_play_pause") {
     ctx.beginPath();
-    ctx.moveTo(5.5, 6.5); ctx.lineTo(13, 12); ctx.lineTo(5.5, 17.5); ctx.closePath(); ctx.stroke();
+    ctx.moveTo(4.5, 6.5); ctx.lineTo(12, 12); ctx.lineTo(4.5, 17.5); ctx.closePath(); ctx.stroke();
     ctx.beginPath();
     ctx.moveTo(15.5, 7); ctx.lineTo(15.5, 17);
-    ctx.moveTo(19, 7); ctx.lineTo(19, 17);
+    ctx.moveTo(19.5, 7); ctx.lineTo(19.5, 17);
+    ctx.stroke();
+  } else if (iconKey === "cmd_pause") {
+    roundedRectPath(ctx, 6.5, 5, 3.8, 14, 1); ctx.stroke();
+    roundedRectPath(ctx, 13.7, 5, 3.8, 14, 1); ctx.stroke();
+  } else if (iconKey === "cmd_stop") {
+    roundedRectPath(ctx, 6, 6, 12, 12, 2); ctx.stroke();
+  } else if (iconKey === "cmd_next") {
+    ctx.beginPath();
+    ctx.moveTo(5, 6.5); ctx.lineTo(13, 12); ctx.lineTo(5, 17.5); ctx.closePath(); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(17.5, 6.5); ctx.lineTo(17.5, 17.5); ctx.stroke();
+  } else if (iconKey === "cmd_previous") {
+    ctx.beginPath();
+    ctx.moveTo(19, 6.5); ctx.lineTo(11, 12); ctx.lineTo(19, 17.5); ctx.closePath(); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(6.5, 6.5); ctx.lineTo(6.5, 17.5); ctx.stroke();
+  } else if (iconKey === "cmd_vol_up") {
+    ctx.beginPath();
+    ctx.moveTo(4.5, 9.5); ctx.lineTo(8, 9.5); ctx.lineTo(12.5, 5.5); ctx.lineTo(12.5, 18.5);
+    ctx.lineTo(8, 14.5); ctx.lineTo(4.5, 14.5); ctx.closePath(); ctx.stroke();
+    ctx.beginPath(); ctx.arc(13, 12, 4, -0.7, 0.7); ctx.stroke();
+    ctx.beginPath(); ctx.arc(13, 12, 7.2, -0.68, 0.68); ctx.stroke();
+  } else if (iconKey === "cmd_vol_down") {
+    ctx.beginPath();
+    ctx.moveTo(4.5, 9.5); ctx.lineTo(8, 9.5); ctx.lineTo(12.5, 5.5); ctx.lineTo(12.5, 18.5);
+    ctx.lineTo(8, 14.5); ctx.lineTo(4.5, 14.5); ctx.closePath(); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(16.5, 12); ctx.lineTo(21, 12); ctx.stroke();
+  } else if (iconKey === "cmd_sleep_15" || iconKey === "moon") {
+    ctx.beginPath();
+    ctx.moveTo(19, 14.5);
+    ctx.arc(12, 12, 7.5, 0.35, Math.PI * 1.38, false);
+    ctx.stroke();
+    ctx.beginPath(); ctx.arc(12, 12, 7.5, 0, Math.PI * 2); ctx.stroke();
+  } else if (iconKey === "cmd_sleep_30" || iconKey === "hourglass") {
+    ctx.beginPath();
+    ctx.moveTo(6.5, 4); ctx.lineTo(17.5, 4);
+    ctx.moveTo(6.5, 20); ctx.lineTo(17.5, 20);
+    ctx.moveTo(7.5, 4); ctx.lineTo(7.5, 7.5); ctx.lineTo(16.5, 16.5); ctx.lineTo(16.5, 20);
+    ctx.moveTo(16.5, 4); ctx.lineTo(16.5, 7.5); ctx.lineTo(7.5, 16.5); ctx.lineTo(7.5, 20);
+    ctx.stroke();
+  } else if (iconKey === "cmd_transfer") {
+    ctx.beginPath();
+    ctx.moveTo(4, 9); ctx.lineTo(18, 9); ctx.lineTo(14.5, 5.5);
+    ctx.moveTo(20, 15); ctx.lineTo(6, 15); ctx.lineTo(9.5, 18.5);
     ctx.stroke();
   } else if (iconKey === "scene") {
     ctx.beginPath();
@@ -429,8 +583,26 @@ function drawFramedImage(ctx, img, dx, dy, dw, dh, style, fitMode, isLight, s = 
   }
 }
 
-function drawCr80CardToCanvas(ctx, x, y, w, h, item, imgEl) {
+function drawMdiPathOnCanvas(ctx, pathD, cx, cy, size, color) {
+  if (!pathD || typeof Path2D === "undefined") return false;
+  try {
+    ctx.save();
+    ctx.translate(cx - size / 2, cy - size / 2);
+    ctx.scale(size / 24, size / 24);
+    ctx.fillStyle = color;
+    ctx.fill(new Path2D(pathD));
+    ctx.restore();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function drawCr80CardToCanvas(ctx, x, y, w, h, item, imgEl, sceneIconPath = "") {
   const meta = CATEGORY_META[item?.action_type] || { color: "#F59E0B", label: "RuneShard", icon: "music" };
+  const resolvedIconKey = iconKeyForShard(item?.action_type, item?.media);
+  const actionBadge = actionBadgeForShard(item);
+  const useSceneMdi = item?.action_type === "scene" && Boolean(sceneIconPath);
   const style = item?.card_style || {};
   const layout = ["obsidian", "poster", "cinema", "light"].includes(style.layout) ? style.layout : "obsidian";
   const isPosterLike = layout === "poster" || layout === "cinema";
@@ -485,7 +657,13 @@ function drawCr80CardToCanvas(ctx, x, y, w, h, item, imgEl) {
       rGrad.addColorStop(1, "#0B0E14");
       ctx.fillStyle = rGrad;
       ctx.fillRect(0, 0, w, h);
-      drawMonolineCanvasIcon(ctx, meta.icon, w * 0.5, h * 0.4, 210 * s, accent);
+      drawMonolineCanvasIcon(ctx, resolvedIconKey, w * 0.5, h * 0.4, 210 * s, accent);
+      if (useSceneMdi) {
+        // Redraw using HA's scene icon over cleared radial backdrop
+        ctx.fillStyle = rGrad;
+        ctx.fillRect(0, 0, w, h);
+        drawMdiPathOnCanvas(ctx, sceneIconPath, w * 0.5, h * 0.4, 195 * s, accent);
+      }
     }
     if (hasText) {
       const scrim = ctx.createLinearGradient(0, h * 0.56, 0, h);
@@ -557,7 +735,9 @@ function drawCr80CardToCanvas(ctx, x, y, w, h, item, imgEl) {
       rGrad.addColorStop(1, layout === "light" ? "#E2E8F0" : "#0E131D");
       ctx.fillStyle = rGrad;
       ctx.fillRect(artX, artY, artW, artH);
-      drawMonolineCanvasIcon(ctx, meta.icon, artX + artW * 0.5, artY + artH * 0.5, 190 * s, accent);
+      if (!useSceneMdi || !drawMdiPathOnCanvas(ctx, sceneIconPath, artX + artW * 0.5, artY + artH * 0.5, 185 * s, accent)) {
+        drawMonolineCanvasIcon(ctx, resolvedIconKey, artX + artW * 0.5, artY + artH * 0.5, 190 * s, accent);
+      }
     }
     ctx.restore();
     ctx.strokeStyle = layout === "light" ? "rgba(15,23,42,0.12)" : hexToGlow(accent, 0.38);
@@ -573,7 +753,32 @@ function drawCr80CardToCanvas(ctx, x, y, w, h, item, imgEl) {
     ctx.fillStyle = accent;
     ctx.font = `800 ${Math.round(24 * s)}px Inter, Roboto, system-ui, sans-serif`;
     ctx.textBaseline = "middle";
-    ctx.fillText(meta.label.toUpperCase(), 156 * s, 44 * s);
+    const headerLabel = actionBadge
+      ? `${(STYLE_CATEGORY_META.find((c) => c.id === libraryCategoryForType(item?.action_type))?.label || meta.label).toUpperCase()} · ${actionBadge.label}`
+      : meta.label.toUpperCase();
+    ctx.fillText(headerLabel, 156 * s, 44 * s);
+  } else if (actionBadge) {
+    // Sleek frosted top-right action badge pill so Cinema/Poster shards always show what they do
+    ctx.save();
+    const fontPx = Math.round(22 * s);
+    ctx.font = `800 ${fontPx}px Inter, Roboto, system-ui, sans-serif`;
+    const labelText = actionBadge.label;
+    const textW = ctx.measureText(labelText).width;
+    const padX = 18 * s;
+    const pillH = 44 * s;
+    const pillW = textW + padX * 2;
+    const pillX = w - 26 * s - pillW;
+    const pillY = 24 * s;
+    roundedRectPath(ctx, pillX, pillY, pillW, pillH, pillH / 2);
+    ctx.fillStyle = "rgba(11,14,20,0.78)";
+    ctx.fill();
+    ctx.strokeStyle = hexToGlow(accent, 0.9);
+    ctx.lineWidth = 2.5 * s;
+    ctx.stroke();
+    ctx.fillStyle = "#F8FAFC";
+    ctx.textBaseline = "middle";
+    ctx.fillText(labelText, pillX + padX, pillY + pillH / 2 + 1 * s);
+    ctx.restore();
   }
 
   // Title & subtitle block
@@ -657,14 +862,10 @@ function drawCr80CardToCanvas(ctx, x, y, w, h, item, imgEl) {
   ctx.closePath();
   ctx.fillStyle = accent;
   ctx.fill();
-  drawMonolineCanvasIcon(
-    ctx,
-    meta.icon,
-    nw * 0.46,
-    nh * 0.48,
-    50 * s,
-    layout === "light" ? "#FFFFFF" : "#11151E"
-  );
+  const notchColor = layout === "light" ? "#FFFFFF" : "#11151E";
+  if (!useSceneMdi || !drawMdiPathOnCanvas(ctx, sceneIconPath, nw * 0.46, nh * 0.48, 48 * s, notchColor)) {
+    drawMonolineCanvasIcon(ctx, resolvedIconKey, nw * 0.46, nh * 0.48, 50 * s, notchColor);
+  }
 
   // Outer category-accent border
   const bw = 12 * s;
@@ -677,10 +878,7 @@ function drawCr80CardToCanvas(ctx, x, y, w, h, item, imgEl) {
 }
 
 function iconForShard(type, fixedCmd = "") {
-  if (type === "cmd" && String(fixedCmd).startsWith("sleep")) {
-    return MONOLINE_ICONS.hourglass;
-  }
-  const key = CATEGORY_META[type]?.icon || "music";
+  const key = iconKeyForShard(type, fixedCmd);
   return MONOLINE_ICONS[key] || MONOLINE_ICONS.music;
 }
 
@@ -739,6 +937,7 @@ let _ringSeq = 0;
 const SHARD_GLOW_FILTERS = {
   music: "none",
   audiobook: "hue-rotate(116deg) saturate(1.15)",
+  podcast: "hue-rotate(192deg) saturate(1.25)",
   film: "hue-rotate(-32deg) saturate(1.45)",
   tv: "hue-rotate(234deg) saturate(1.2)",
   controls: "hue-rotate(165deg) saturate(1.15)",
@@ -838,6 +1037,7 @@ class RuneCastPanel extends HTMLElement {
     this._showDefaultStylesPanel = false;
     this._defaultStylesDraft = null;
     this._studioImageCache = new Map();
+    this._mdiPathCache = new Map();
     this._studioReturnView = "library";
     this._studioForgeDeviceId = "";
     this._forgeLibQuery = "";
@@ -1249,6 +1449,10 @@ class RuneCastPanel extends HTMLElement {
     } finally {
       this._loading = false;
       this._renderBody();
+      // Load saved Library artwork in the background for Now Playing & Device Tiles
+      if (!this._libraryLoaded && !this._libraryLoading) {
+        this._loadLibrary(false);
+      }
     }
   }
 
@@ -1790,8 +1994,9 @@ class RuneCastPanel extends HTMLElement {
         .art-pick-title { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .art-pick-sub { color: var(--rc-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         /* Icon-Driven Shard Type Picker, Altar Guard & Forge Library */
-        .cat-picker-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; }
-        @media (max-width: 720px) { .cat-picker-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+        .cat-picker-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 7px; }
+        @media (max-width: 960px) { .cat-picker-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+        @media (max-width: 600px) { .cat-picker-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
         .cat-tile {
           display: flex;
           flex-direction: column;
@@ -1818,6 +2023,10 @@ class RuneCastPanel extends HTMLElement {
         }
         .cmd-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 7px; }
         .cmd-btn {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          gap: 7px;
           padding: 9px 10px;
           border-radius: 9px;
           border: 1px solid rgba(255,255,255,0.12);
@@ -1828,6 +2037,18 @@ class RuneCastPanel extends HTMLElement {
           cursor: pointer;
           text-align: center;
           transition: border-color 0.14s ease, background 0.14s ease;
+        }
+        .cmd-btn svg { width: 15px; height: 15px; flex-shrink: 0; }
+        .hub-grid { display: flex; flex-direction: column; gap: 14px; }
+        .hub-scope-card {
+          background: var(--rc-inset);
+          border: 1px solid rgba(255,255,255,0.08);
+          border-top: 2.5px solid var(--scope-color, var(--rc-amber));
+          border-radius: 14px;
+          padding: 16px;
+          display: flex;
+          flex-direction: column;
+          gap: 13px;
         }
         .cmd-btn:hover { border-color: rgba(6,182,212,0.55); background: rgba(6,182,212,0.1); }
         .cmd-btn.active { border-color: #06B6D4; background: rgba(6,182,212,0.22); color: #cffafe; }
@@ -2029,16 +2250,10 @@ class RuneCastPanel extends HTMLElement {
       if (this._view === "library") this._loadLibrary(true);
     });
     this.shadowRoot.getElementById("libraryBtn").addEventListener("click", () => {
-      if (this._view === "library" || this._view === "studio") {
-        this._view = "overview";
-        this._confirmRemoveId = null;
-        this._renderBody();
-      } else {
-        this._view = "library";
-        this._confirmRemoveId = null;
-        this._loadLibrary(false);
-        this._renderBody();
-      }
+      this._view = "library";
+      this._confirmRemoveId = null;
+      this._loadLibrary(false);
+      this._renderBody();
     });
     this.shadowRoot.getElementById("hubBtn").addEventListener("click", () => {
       this._view = this._view === "hub" ? "overview" : "hub";
@@ -2135,8 +2350,79 @@ class RuneCastPanel extends HTMLElement {
       this._showToast(`Error loading library: ${err?.message || "Failed"}`, true);
     } finally {
       this._libraryLoading = false;
-      if (this._view === "library") this._renderBody();
+      if (
+        this._view === "library" ||
+        this._view === "overview" ||
+        (this._view === "device" && (this._deviceTab === "forge" || this._deviceTab === "now_playing"))
+      ) {
+        this._renderBody();
+      }
     }
+  }
+
+  _sceneIconFor(entityId) {
+    const eid = String(entityId || "").trim();
+    if (!eid) return "";
+    const fromOverview = (this._data?.scenes || []).find((s) => s.entity_id === eid)?.icon;
+    if (fromOverview) return String(fromOverview);
+    return String(this._hass?.states?.[eid]?.attributes?.icon || "");
+  }
+
+  _resolveMdiPath(iconName) {
+    const name = String(iconName || "").trim();
+    if (!name || !name.includes(":")) return Promise.resolve("");
+    if (this._mdiPathCache.has(name)) {
+      return Promise.resolve(this._mdiPathCache.get(name));
+    }
+    return new Promise((resolve) => {
+      try {
+        const el = document.createElement("ha-icon");
+        el.setAttribute("icon", name);
+        el.style.cssText = "position:fixed;width:0;height:0;opacity:0;pointer-events:none;left:-9999px";
+        this.shadowRoot.appendChild(el);
+        let attempts = 0;
+        const poll = () => {
+          const path = el.shadowRoot?.querySelector("svg path")?.getAttribute("d") || "";
+          if (path) {
+            this._mdiPathCache.set(name, path);
+            el.remove();
+            resolve(path);
+            return;
+          }
+          attempts += 1;
+          if (attempts >= 12) {
+            this._mdiPathCache.set(name, "");
+            el.remove();
+            resolve("");
+            return;
+          }
+          setTimeout(poll, 45);
+        };
+        poll();
+      } catch {
+        resolve("");
+      }
+    });
+  }
+
+  _findLibraryItemForLiveShard(shard) {
+    if (!shard || !this._library?.length) return null;
+    if (shard.cardUid) {
+      const norm = normalizeUidClient(shard.cardUid);
+      const byUid = this._library.find((it) => normalizeUidClient(it.uid) === norm);
+      if (byUid) return byUid;
+    }
+    if (shard.type && shard.media) {
+      const targetMedia = String(shard.media).trim().toLowerCase();
+      const targetType = String(shard.type).trim().toLowerCase();
+      const byMatch = this._library.find(
+        (it) =>
+          String(it.action_type || "").toLowerCase() === targetType &&
+          String(it.media || "").trim().toLowerCase() === targetMedia
+      );
+      if (byMatch) return byMatch;
+    }
+    return null;
   }
 
   _downscaleImageDataUrl(dataUrl, maxDim = 640) {
@@ -2185,6 +2471,9 @@ class RuneCastPanel extends HTMLElement {
     const ctx = canvas.getContext("2d");
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     const imgEl = await this._loadImageCached(this._studioDraft.artwork_url);
+    const sceneIconName =
+      this._studioDraft.action_type === "scene" ? this._sceneIconFor(this._studioDraft.media) : "";
+    const sceneIconPath = sceneIconName ? await this._resolveMdiPath(sceneIconName) : "";
     // Guard against stale async completion after view change
     const stillCanvas = this.shadowRoot?.getElementById("studioCanvas");
     if (!stillCanvas || !this._studioDraft) return;
@@ -2195,7 +2484,8 @@ class RuneCastPanel extends HTMLElement {
       CR80_WIDTH,
       CR80_HEIGHT,
       this._studioDraft,
-      imgEl
+      imgEl,
+      sceneIconPath
     );
   }
 
@@ -2208,14 +2498,19 @@ class RuneCastPanel extends HTMLElement {
       if (!item) return;
       const ctx = canvas.getContext("2d");
       const cached = item.artwork_url ? this._studioImageCache.get(item.artwork_url) || null : null;
+      const iconName = item.action_type === "scene" ? this._sceneIconFor(item.media) : "";
+      const cachedIcon = iconName ? this._mdiPathCache.get(iconName) || "" : "";
       ctx.clearRect(0, 0, canvas.width, canvas.height);
-      drawCr80CardToCanvas(ctx, 0, 0, canvas.width, canvas.height, item, cached);
-      if (item.artwork_url && !cached) {
-        this._loadImageCached(item.artwork_url).then((imgEl) => {
-          if (!imgEl || !canvas.isConnected) return;
+      drawCr80CardToCanvas(ctx, 0, 0, canvas.width, canvas.height, item, cached, cachedIcon);
+      if ((item.artwork_url && !cached) || (iconName && !this._mdiPathCache.has(iconName))) {
+        Promise.all([
+          item.artwork_url ? this._loadImageCached(item.artwork_url) : Promise.resolve(cached),
+          iconName ? this._resolveMdiPath(iconName) : Promise.resolve(cachedIcon),
+        ]).then(([imgEl, iconPath]) => {
+          if (!canvas.isConnected) return;
           const nextCtx = canvas.getContext("2d");
           nextCtx.clearRect(0, 0, canvas.width, canvas.height);
-          drawCr80CardToCanvas(nextCtx, 0, 0, canvas.width, canvas.height, item, imgEl);
+          drawCr80CardToCanvas(nextCtx, 0, 0, canvas.width, canvas.height, item, imgEl, iconPath);
         });
       }
     });
@@ -2226,7 +2521,9 @@ class RuneCastPanel extends HTMLElement {
     canvas.width = CR80_WIDTH;
     canvas.height = CR80_HEIGHT;
     const imgEl = await this._loadImageCached(item?.artwork_url);
-    drawCr80CardToCanvas(canvas.getContext("2d"), 0, 0, CR80_WIDTH, CR80_HEIGHT, item, imgEl);
+    const iconName = item?.action_type === "scene" ? this._sceneIconFor(item?.media) : "";
+    const sceneIconPath = iconName ? await this._resolveMdiPath(iconName) : "";
+    drawCr80CardToCanvas(canvas.getContext("2d"), 0, 0, CR80_WIDTH, CR80_HEIGHT, item, imgEl, sceneIconPath);
     const slug = String(item?.title || item?.media || "runeshard")
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, "-")
@@ -2276,7 +2573,9 @@ class RuneCastPanel extends HTMLElement {
       const cx = startX + col * (CR80_WIDTH + gapX);
       const cy = startY + row * (CR80_HEIGHT + gapY);
       const imgEl = await this._loadImageCached(batch[i]?.artwork_url);
-      drawCr80CardToCanvas(ctx, cx, cy, CR80_WIDTH, CR80_HEIGHT, batch[i], imgEl);
+      const iconName = batch[i]?.action_type === "scene" ? this._sceneIconFor(batch[i]?.media) : "";
+      const sceneIconPath = iconName ? await this._resolveMdiPath(iconName) : "";
+      drawCr80CardToCanvas(ctx, cx, cy, CR80_WIDTH, CR80_HEIGHT, batch[i], imgEl, sceneIconPath);
 
       // Subtle corner crop marks
       ctx.strokeStyle = "#94A3B8";
@@ -2770,24 +3069,40 @@ class RuneCastPanel extends HTMLElement {
     const mediaSub = [attrs.media_artist || attrs.app_name || "", playerName]
       .filter(Boolean)
       .join(" · ");
-    const thumbHtml = attrs.entity_picture
-      ? `<img class="tile-thumb" src="${escapeHtml(attrs.entity_picture)}" alt="" />`
-      : `<div class="tile-thumb">${shard.hasShardData ? iconForShard(shard.type) : ROLE_ICONS[dev.role] || ROLE_ICONS.other}</div>`;
+    const isMediaActive = pState === "playing" || pState === "paused";
+    const matchedLibItem = shard.cardPresent && !shard.isBlankCard ? this._findLibraryItemForLiveShard(shard) : null;
+    const shardArtUrl = matchedLibItem?.artwork_url || "";
+    const effectiveThumb = shardArtUrl || attrs.entity_picture || "";
+    const thumbHtml = effectiveThumb
+      ? `<img class="tile-thumb" src="${escapeHtml(effectiveThumb)}" alt="" />`
+      : `<div class="tile-thumb">${shard.hasShardData ? iconForShard(shard.type, shard.media) : ROLE_ICONS[dev.role] || ROLE_ICONS.other}</div>`;
 
-    const npTitle = mediaTitle || (pState === "playing" ? "Playing" : pState === "paused" ? "Paused" : "Idle");
+    const npTitle = mediaTitle || (pState === "playing" ? "Playing" : "Paused");
     const npSub = mediaTitle ? mediaSub : playerName;
     const stageGlow =
       shard.cardPresent && !shard.isBlankCard && shard.hasShardData
         ? hexToGlow(shard.color, 0.28)
         : hexToGlow(accentColor, 0.14);
 
-    const miniControls = active.entityId
+    const miniControls = active.entityId && isMediaActive
       ? `
         <div class="mini-transport">
           <button type="button" class="mini-btn" data-tile-mp-action="media_previous_track" data-tile-player="${escapeHtml(active.entityId)}" title="Previous">${TRANSPORT_ICONS.prev}</button>
           <button type="button" class="mini-btn mini-main" data-tile-mp-action="media_play_pause" data-tile-player="${escapeHtml(active.entityId)}" title="Play / Pause">${pState === "playing" ? TRANSPORT_ICONS.pause : TRANSPORT_ICONS.play}</button>
           <button type="button" class="mini-btn" data-tile-mp-action="media_next_track" data-tile-player="${escapeHtml(active.entityId)}" title="Next">${TRANSPORT_ICONS.next}</button>
         </div>
+      `
+      : "";
+    const miniPlayerHtml = isMediaActive
+      ? `
+          <div class="tile-mini-player">
+            ${thumbHtml}
+            <div class="tile-np-meta">
+              <div class="tile-np-title">${escapeHtml(npTitle)}</div>
+              <div class="tile-np-sub">${escapeHtml(npSub)}</div>
+            </div>
+            ${miniControls}
+          </div>
       `
       : "";
 
@@ -2813,7 +3128,7 @@ class RuneCastPanel extends HTMLElement {
           </div>
           <div class="tile-shard-row" style="--shard-color:${shard.cardPresent || shard.hasShardData ? shard.color : "rgba(148,163,184,0.35)"};justify-content:space-between">
             <div style="display:flex;align-items:center;gap:9px;min-width:0;flex:1">
-              <span class="tile-shard-icon">${shard.hasShardData ? iconForShard(shard.type) : ROLE_ICONS[dev.role] || ROLE_ICONS.other}</span>
+              <span class="tile-shard-icon">${shard.hasShardData ? iconForShard(shard.type, shard.media) : ROLE_ICONS[dev.role] || ROLE_ICONS.other}</span>
               <span class="tile-shard-text">
                 <span class="tile-shard-label">${escapeHtml(shardLabel)}</span>
                 ${escapeHtml(shardText)}
@@ -2825,14 +3140,7 @@ class RuneCastPanel extends HTMLElement {
                 : ""
             }
           </div>
-          <div class="tile-mini-player">
-            ${thumbHtml}
-            <div class="tile-np-meta">
-              <div class="tile-np-title">${escapeHtml(npTitle)}</div>
-              <div class="tile-np-sub">${escapeHtml(npSub)}</div>
-            </div>
-            ${miniControls}
-          </div>
+          ${miniPlayerHtml}
           <div class="tile-foot">
             <span>${escapeHtml(this._enabledGroupSummary(dev))}</span>
             <span class="tile-open">Details →</span>
@@ -2919,10 +3227,14 @@ class RuneCastPanel extends HTMLElement {
     const volPct = typeof attrs.volume_level === "number" ? Math.round(attrs.volume_level * 100) : 0;
     const playerName = this._playerName(active.entityId);
 
+    const isMediaActive = pState === "playing" || pState === "paused";
+    const matchedLibItem = shard.cardPresent && !shard.isBlankCard ? this._findLibraryItemForLiveShard(shard) : null;
+    const shardArtUrl = matchedLibItem?.artwork_url || "";
+    const heroArtUrl = shardArtUrl || attrs.entity_picture || "";
     const artColor = shard.hasShardData ? shard.color : "#F59E0B";
-    const artHtml = attrs.entity_picture
-      ? `<div class="np-art" style="--art-color:${artColor};--art-glow:${hexToGlow(artColor)}"><img src="${escapeHtml(attrs.entity_picture)}" alt="" /></div>`
-      : `<div class="np-art" style="--art-color:${artColor};--art-glow:${hexToGlow(artColor)}"><span class="np-art-icon">${shard.hasShardData ? iconForShard(shard.type) : ROLE_ICONS[dev.role] || ROLE_ICONS.other}</span><span class="np-art-label">${escapeHtml(shard.meta ? shard.meta.label : dev.role_label)}</span></div>`;
+    const artHtml = heroArtUrl
+      ? `<div class="np-art" style="--art-color:${artColor};--art-glow:${hexToGlow(artColor)}"><img src="${escapeHtml(heroArtUrl)}" alt="" /></div>`
+      : `<div class="np-art" style="--art-color:${artColor};--art-glow:${hexToGlow(artColor)}"><span class="np-art-icon">${shard.hasShardData ? iconForShard(shard.type, shard.media) : ROLE_ICONS[dev.role] || ROLE_ICONS.other}</span><span class="np-art-label">${escapeHtml(shard.meta ? shard.meta.label : dev.role_label)}</span></div>`;
 
     const slotPills = dev.video_player
       ? `
@@ -2988,7 +3300,9 @@ class RuneCastPanel extends HTMLElement {
         `
         : "";
 
-    const controlsHtml = active.entityId
+    const controlsHtml = !active.entityId
+      ? `<p class="hint">Assign a Target Speaker in Settings → Audio to enable playback controls.</p>`
+      : isMediaActive
       ? `
         <div class="np-controls" data-control-player="${escapeHtml(active.entityId)}">
           <button type="button" class="tr-btn" data-mp-action="media_previous_track" title="Previous">${TRANSPORT_ICONS.prev}</button>
@@ -3002,7 +3316,7 @@ class RuneCastPanel extends HTMLElement {
           <span class="vol-pill" data-mp-vol-readout>${volPct}%</span>
         </div>
       `
-      : `<p class="hint">Assign a Target Speaker in Settings → Audio to enable playback controls.</p>`;
+      : `<p class="hint">Nothing playing right now — tap a RuneShard or cast from your Library to start playback.</p>`;
 
     return `
       ${testBanner}
@@ -3574,12 +3888,17 @@ class RuneCastPanel extends HTMLElement {
           <button type="button" class="btn" id="backOverviewBtn">${TRANSPORT_ICONS.back} All Devices</button>
           <div>
             <h2>Hub Settings</h2>
-            <p>${escapeHtml(hub.title)} — system-wide defaults</p>
+            <p>${escapeHtml(hub.title)} — system-wide defaults &amp; integrations</p>
           </div>
         </div>
+        <button type="button" class="btn" id="hubOpenDefaultsBtn">🎨 Default Shard Styles</button>
       </div>
-      <div class="card">
-        <form id="hubSettingsForm" style="display:flex;flex-direction:column;gap:16px">
+      <form id="hubSettingsForm" class="hub-grid">
+        <div class="hub-scope-card" style="--scope-color:#F59E0B">
+          <div class="video-scope-head">
+            <span class="video-scope-title">${MONOLINE_ICONS.music} Audio &amp; Speaker Filter</span>
+            <span class="scope-pill">System Default</span>
+          </div>
           <div class="form-grid">
             <div class="field">
               <label>Default Speaker</label>
@@ -3592,19 +3911,46 @@ class RuneCastPanel extends HTMLElement {
               })}
             </div>
             <div class="field">
-              <label>Default RGB Rune Ring</label>
-              ${this._renderEntityPicker({
-                pickerId: "hub_led_light",
-                items: lights,
-                value: hub.led_light,
-                blankLabel: "None",
-                formName: "led_light",
-              })}
-            </div>
-            <div class="field">
               <label>Scan Debounce (seconds)</label>
               <input type="number" name="debounce_seconds" min="0" max="30" step="1" value="${escapeHtml(hub.debounce_seconds)}" />
             </div>
+          </div>
+          <label class="toggle-row">
+            <span>Default Runebound Mode <span style="color:var(--rc-muted);font-size:11px">(pause when RuneShard is lifted)</span></span>
+            <span class="toggle-switch">
+              <input type="checkbox" name="runebound_mode" ${hub.runebound_mode ? "checked" : ""} />
+              <span class="toggle-track"></span>
+            </span>
+          </label>
+          <div class="field">
+            <label>Speaker Dropdown Filter</label>
+            <div class="filter-mode-row">
+              <label><input type="radio" name="filter_mode" value="auto" ${!isCustomFilter ? "checked" : ""} /> Auto (Music Assistant + TVs)</label>
+              <label><input type="radio" name="filter_mode" value="custom" ${isCustomFilter ? "checked" : ""} /> Custom speaker list</label>
+            </div>
+            <div id="allowedPlayersWrap" style="display:${isCustomFilter ? "flex" : "none"};flex-direction:column;gap:8px;margin-top:8px">
+              <input type="text" class="lib-search" id="hubSpeakerSearch" placeholder="Filter speakers by name or entity ID…" />
+              <div class="speaker-checklist" id="allowedPlayersList">
+                ${allPlayers
+                  .map(
+                    (p) => `
+                  <label data-speaker-row="${escapeHtml(`${p.name} ${p.entity_id}`.toLowerCase())}">
+                    <input type="checkbox" name="allowed_player" value="${escapeHtml(p.entity_id)}" ${allowedSet.has(p.entity_id) ? "checked" : ""} />
+                    <span>${escapeHtml(p.name)} <span class="muted-id">(${escapeHtml(p.entity_id)})</span></span>
+                  </label>`
+                  )
+                  .join("")}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="hub-scope-card" style="--scope-color:#8B5CF6">
+          <div class="video-scope-head">
+            <span class="video-scope-title">${MONOLINE_ICONS.film} Video &amp; Plex Integration</span>
+            <span class="scope-pill">Films &amp; TV</span>
+          </div>
+          <div class="form-grid">
             <div class="field">
               <label>Plex Films Library</label>
               <input type="text" name="plex_films_library" value="${escapeHtml(hub.plex_films_library)}" />
@@ -3634,37 +3980,36 @@ class RuneCastPanel extends HTMLElement {
               })}
             </div>
           </div>
-          <label class="toggle-row">
-            <span>Default Runebound Mode <span style="color:var(--rc-muted);font-size:11px">(pause when RuneShard is lifted)</span></span>
-            <span class="toggle-switch">
-              <input type="checkbox" name="runebound_mode" ${hub.runebound_mode ? "checked" : ""} />
-              <span class="toggle-track"></span>
-            </span>
-          </label>
-          <div class="field">
-            <label>Speaker Dropdown Filter</label>
-            <div class="filter-mode-row">
-              <label><input type="radio" name="filter_mode" value="auto" ${!isCustomFilter ? "checked" : ""} /> Auto (Music Assistant + TVs)</label>
-              <label><input type="radio" name="filter_mode" value="custom" ${isCustomFilter ? "checked" : ""} /> Custom speaker list</label>
-            </div>
-            <div class="speaker-checklist" id="allowedPlayersList" style="display:${isCustomFilter ? "grid" : "none"};margin-top:8px">
-              ${allPlayers
-                .map(
-                  (p) => `
-                <label>
-                  <input type="checkbox" name="allowed_player" value="${escapeHtml(p.entity_id)}" ${allowedSet.has(p.entity_id) ? "checked" : ""} />
-                  <span>${escapeHtml(p.name)} <span class="muted-id">(${escapeHtml(p.entity_id)})</span></span>
-                </label>`
-                )
-                .join("")}
+        </div>
+
+        <div class="hub-scope-card" style="--scope-color:#06B6D4">
+          <div class="video-scope-head">
+            <span class="video-scope-title">${MONOLINE_ICONS.scene} Hardware &amp; Lighting Defaults</span>
+            <span class="scope-pill">Status Rings</span>
+          </div>
+          <div class="form-grid">
+            <div class="field">
+              <label>Default RGB Rune Ring / Status Light</label>
+              ${this._renderEntityPicker({
+                pickerId: "hub_led_light",
+                items: lights,
+                value: hub.led_light,
+                blankLabel: "None",
+                formName: "led_light",
+              })}
             </div>
           </div>
+          <span class="hint">Per-device settings in each RuneBox, RuneTap, or RuneForge override these defaults whenever set.</span>
+        </div>
+
+        <div class="save-bar" style="padding:14px 18px;border-radius:14px;background:var(--rc-surface);border:1px solid var(--rc-border-subtle)">
+          <span class="hint">Changes apply immediately across RuneCast</span>
           <div class="btn-row">
-            <button class="btn btn-primary" type="submit">Save Hub Settings</button>
             <button class="btn" type="button" id="cancelHubEditBtn">Cancel</button>
+            <button class="btn btn-primary" type="submit">Save Hub Settings</button>
           </div>
-        </form>
-      </div>
+        </div>
+      </form>
     `;
   }
 
@@ -3860,6 +4205,11 @@ class RuneCastPanel extends HTMLElement {
       `
       : "";
 
+    const plexSpec =
+      d.action_type === "plex_season" || d.action_type === "plex_episode"
+        ? parsePlexSpecClient(d.media)
+        : null;
+
     const typeSpecificFieldsHtml =
       activeCat === "controls"
         ? `
@@ -3868,7 +4218,7 @@ class RuneCastPanel extends HTMLElement {
             <div class="cmd-grid">
               ${CONTROL_COMMANDS.map(
                 (c) =>
-                  `<button type="button" class="cmd-btn${String(d.media || "").toLowerCase() === c.cmd ? " active" : ""}" data-studio-cmd="${escapeHtml(c.cmd)}" data-cmd-label="${escapeHtml(c.label)}">${escapeHtml(c.label)}</button>`
+                  `<button type="button" class="cmd-btn${String(d.media || "").toLowerCase() === c.cmd ? " active" : ""}" data-studio-cmd="${escapeHtml(c.cmd)}" data-cmd-label="${escapeHtml(c.label)}">${MONOLINE_ICONS[c.icon] || ""}<span>${escapeHtml(c.label)}</span></button>`
               ).join("")}
             </div>
           </div>
@@ -3926,10 +4276,37 @@ class RuneCastPanel extends HTMLElement {
         `
         : `
           <div class="form-grid">
-            <div class="field">
-              <label>${escapeHtml(activeSubtype.label)} Title / Query</label>
-              <input type="text" data-studio-field="media" value="${escapeHtml(d.media)}" placeholder="${escapeHtml(activeSubtype.placeholder || "Exact title or URI")}" />
-            </div>
+            ${
+              plexSpec
+                ? `
+              <div class="field">
+                <label>TV Show Title</label>
+                <input type="text" data-studio-plex-part="show" value="${escapeHtml(plexSpec.show)}" placeholder="${escapeHtml(activeSubtype.placeholder || "e.g. Stargate SG-1")}" />
+              </div>
+              <div class="row">
+                <div class="field">
+                  <label>Season #</label>
+                  <input type="number" min="1" max="99" step="1" data-studio-plex-part="season" value="${escapeHtml(plexSpec.season)}" placeholder="e.g. 3" />
+                </div>
+                ${
+                  d.action_type === "plex_episode"
+                    ? `
+                  <div class="field">
+                    <label>Episode #</label>
+                    <input type="number" min="1" max="999" step="1" data-studio-plex-part="episode" value="${escapeHtml(plexSpec.episode)}" placeholder="e.g. 6" />
+                  </div>
+                `
+                    : ""
+                }
+              </div>
+            `
+                : `
+              <div class="field">
+                <label>${escapeHtml(activeSubtype.label)} Title / Query</label>
+                <input type="text" data-studio-field="media" value="${escapeHtml(d.media)}" placeholder="${escapeHtml(activeSubtype.placeholder || "Exact title or URI")}" />
+              </div>
+            `
+            }
             <div class="field">
               <label>Display Title (Card Label)</label>
               <input type="text" data-studio-field="title" value="${escapeHtml(d.title)}" placeholder="Defaults to media title" />
@@ -4505,19 +4882,38 @@ class RuneCastPanel extends HTMLElement {
         this._renderBody();
       });
     }
+    const hubDefaultsBtn = this.shadowRoot.getElementById("hubOpenDefaultsBtn");
+    if (hubDefaultsBtn) {
+      hubDefaultsBtn.addEventListener("click", () => {
+        this._view = "library";
+        this._showDefaultStylesPanel = true;
+        this._loadLibrary(false);
+        this._initDefaultStylesDraft();
+        this._renderBody();
+      });
+    }
     const hubForm = this.shadowRoot.getElementById("hubSettingsForm");
     if (hubForm) {
-      const checklist = hubForm.querySelector("#allowedPlayersList");
+      const wrap = hubForm.querySelector("#allowedPlayersWrap");
+      const spkSearch = hubForm.querySelector("#hubSpeakerSearch");
       hubForm.querySelectorAll('input[name="filter_mode"]').forEach((radio) => {
         radio.addEventListener("change", () => {
-          if (checklist) {
-            checklist.style.display =
+          if (wrap) {
+            wrap.style.display =
               hubForm.querySelector('input[name="filter_mode"]:checked')?.value === "custom"
-                ? "grid"
+                ? "flex"
                 : "none";
           }
         });
       });
+      if (spkSearch) {
+        spkSearch.addEventListener("input", () => {
+          const q = spkSearch.value.trim().toLowerCase();
+          hubForm.querySelectorAll("[data-speaker-row]").forEach((row) => {
+            row.style.display = !q || (row.dataset.speakerRow || "").includes(q) ? "flex" : "none";
+          });
+        });
+      }
       hubForm.addEventListener("submit", async (ev) => {
         ev.preventDefault();
         const fd = new FormData(hubForm);
@@ -4941,12 +5337,54 @@ class RuneCastPanel extends HTMLElement {
     this.shadowRoot.querySelectorAll("[data-studio-subtype]").forEach((btn) => {
       btn.addEventListener("click", () => {
         if (!this._studioDraft) return;
-        this._studioDraft.action_type = btn.dataset.studioSubtype;
-        if (this._studioDraft.action_type !== "audiobook") this._studioArtSource = "auto";
+        const prevType = this._studioDraft.action_type;
+        const nextType = btn.dataset.studioSubtype;
+        this._studioDraft.action_type = nextType;
+        if (nextType !== "audiobook") this._studioArtSource = "auto";
+        if (["plex_season", "plex_episode", "plex_show", "plex_shuffle"].includes(prevType) && ["plex_season", "plex_episode", "plex_show", "plex_shuffle"].includes(nextType)) {
+          const p = parsePlexSpecClient(this._studioDraft.media);
+          this._studioDraft.media = buildPlexSpecClient(
+            p.show,
+            p.season || (nextType === "plex_season" || nextType === "plex_episode" ? "1" : ""),
+            p.episode || (nextType === "plex_episode" ? "1" : ""),
+            nextType,
+            p.library
+          );
+        }
         if (!this._studioDraft.id && !this._studioStyleTouched) {
           this._studioDraft.card_style = this._defaultStyleForActionType(this._studioDraft.action_type);
         }
         this._renderBody();
+      });
+    });
+
+    this.shadowRoot.querySelectorAll("[data-studio-plex-part]").forEach((el) => {
+      el.addEventListener("input", () => {
+        if (!this._studioDraft) return;
+        const showEl = this.shadowRoot.querySelector('[data-studio-plex-part="show"]');
+        const seasonEl = this.shadowRoot.querySelector('[data-studio-plex-part="season"]');
+        const epEl = this.shadowRoot.querySelector('[data-studio-plex-part="episode"]');
+        const existing = parsePlexSpecClient(this._studioDraft.media);
+        const showVal = showEl?.value || "";
+        const seasonVal = seasonEl?.value || "";
+        const epVal = epEl?.value || "";
+        this._studioDraft.media = buildPlexSpecClient(
+          showVal,
+          seasonVal,
+          epVal,
+          this._studioDraft.action_type,
+          existing.library
+        );
+        if (!this._studioDraft.title || this._studioDraft.title === existing.show) {
+          this._studioDraft.title = showVal;
+        }
+        const badge = this.shadowRoot?.getElementById("studioByteBadge");
+        if (badge) {
+          const n = computeNdefByteLen(this._studioDraft);
+          badge.textContent = `${n} / 220 B`;
+          badge.classList.toggle("over", n > 220);
+        }
+        this._redrawStudioCanvas();
       });
     });
 

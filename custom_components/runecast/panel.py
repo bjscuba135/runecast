@@ -217,6 +217,16 @@ def _find_last_shard_entity(
     return None
 
 
+def _list_scenes_with_icons(hass: HomeAssistant) -> list[dict[str, str]]:
+    items: list[dict[str, str]] = []
+    for st in hass.states.async_all("scene"):
+        name = str(st.attributes.get("friendly_name") or st.entity_id)
+        icon = str(st.attributes.get("icon") or "")
+        items.append({"entity_id": st.entity_id, "name": name, "icon": icon})
+    items.sort(key=lambda item: (item["name"].lower(), item["entity_id"].lower()))
+    return items
+
+
 def _list_pre_video_actions(hass: HomeAssistant) -> list[dict[str, str]]:
     items: list[dict[str, str]] = []
     for domain, kind in (
@@ -587,7 +597,7 @@ async def ws_runecast_overview(
             "lights": _list_lights_with_meta(hass),
             "remotes": _list_entities_for_domain(hass, "remote"),
             "buttons": _list_entities_for_domain(hass, "button"),
-            "scenes": _list_entities_for_domain(hass, "scene"),
+            "scenes": _list_scenes_with_icons(hass),
             "pre_video_actions": _list_pre_video_actions(hass),
             "tv_power_entities": _list_tv_power_entities(hass),
             "action_labels": [
@@ -1393,6 +1403,7 @@ def _ma_media_types_for_action(action_type: str) -> list[str] | None:
         "artist": ["artist"],
         "track": ["track"],
         "podcast": ["podcast"],
+        "podcast_latest": ["podcast"],
         "radio": ["radio"],
     }
     return mapping.get(action_type)
@@ -1843,7 +1854,13 @@ async def ws_runecast_search_artwork(
         connection.send_result(msg["id"], {"results": [], "note": ""})
         return
 
-    is_video = action_type in {"plex_film", "plex_show", "plex_shuffle"}
+    is_video = action_type in {
+        "plex_film",
+        "plex_show",
+        "plex_shuffle",
+        "plex_season",
+        "plex_episode",
+    }
     is_audio = action_type in {
         "album",
         "playlist",
@@ -1852,6 +1869,7 @@ async def ws_runecast_search_artwork(
         "artist",
         "track",
         "podcast",
+        "podcast_latest",
         "radio",
     }
 

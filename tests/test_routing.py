@@ -21,6 +21,13 @@ const_mod = importlib.util.module_from_spec(const_spec)
 sys.modules["runecast_routing_test_pkg.const"] = const_mod
 const_spec.loader.exec_module(const_mod)
 
+ndef_spec = importlib.util.spec_from_file_location(
+    "runecast_routing_test_pkg.ndef", PKG_DIR / "ndef.py"
+)
+ndef_mod = importlib.util.module_from_spec(ndef_spec)
+sys.modules["runecast_routing_test_pkg.ndef"] = ndef_mod
+ndef_spec.loader.exec_module(ndef_mod)
+
 routing_spec = importlib.util.spec_from_file_location(
     "runecast_routing_test_pkg.routing", PKG_DIR / "routing.py"
 )
@@ -322,6 +329,10 @@ class TestRuneCastRouting(unittest.TestCase):
         self.assertEqual(shard_group_for_type("plex_film"), "video")
         self.assertEqual(shard_group_for_type("plex_show"), "video")
         self.assertEqual(shard_group_for_type("plex_shuffle"), "video")
+        self.assertEqual(shard_group_for_type("plex_season"), "video")
+        self.assertEqual(shard_group_for_type("plex_episode"), "video")
+        self.assertEqual(shard_group_for_type("podcast"), "audio")
+        self.assertEqual(shard_group_for_type("podcast_latest"), "audio")
         self.assertEqual(shard_group_for_type("cmd"), "controls")
         self.assertEqual(shard_group_for_type("scene"), "scenes")
 
@@ -395,6 +406,18 @@ class TestRuneCastRouting(unittest.TestCase):
         self.assertEqual(
             describe_dry_run_action("cmd", "pause", route, resolved_player="media_player.room_speaker"),
             "Would run control 'pause' on media_player.room_speaker",
+        )
+        self.assertEqual(
+            describe_dry_run_action("plex_season", "Stargate SG-1 :: S3", route, resolved_player="media_player.room_tv"),
+            "Would continue Season 3 of 'Stargate SG-1' (library: TV programmes) on media_player.room_tv",
+        )
+        self.assertEqual(
+            describe_dry_run_action("plex_episode", "Stargate SG-1 :: S03E06", route, resolved_player="media_player.room_tv"),
+            "Would play S03E06 of 'Stargate SG-1' (library: TV programmes) on media_player.room_tv",
+        )
+        self.assertEqual(
+            describe_dry_run_action("podcast_latest", "News Briefing", route, resolved_player="media_player.room_speaker"),
+            "Would activate script.amp_on -> play most recent episode of podcast 'News Briefing' on media_player.room_speaker",
         )
         self.assertEqual(
             describe_dry_run_action("scene", "scene.bedtime", route),

@@ -97,11 +97,14 @@ select:
       - "Play Artist"
       - "Play Track"
       - "Play Podcast"
+      - "Play Podcast (Most Recent)"
       - "Play Radio"
       - "Play Exact URI"
       - "Plex: Play Film"
       - "Plex: Next Episode"
       - "Plex: Random Episode"
+      - "Plex: Play Season"
+      - "Plex: Play Episode"
       - "Smart Scene"
       - "Control: Pause"
       - "Control: Stop"
@@ -211,11 +214,14 @@ button:
           else if (action == "Play Artist") type = "artist";
           else if (action == "Play Track") type = "track";
           else if (action == "Play Podcast") type = "podcast";
+          else if (action == "Play Podcast (Most Recent)") type = "podcast_latest";
           else if (action == "Play Radio") type = "radio";
           else if (action == "Play Exact URI") type = "uri";
           else if (action == "Plex: Play Film") type = "plex_film";
           else if (action == "Plex: Next Episode") type = "plex_show";
           else if (action == "Plex: Random Episode") type = "plex_shuffle";
+          else if (action == "Plex: Play Season") type = "plex_season";
+          else if (action == "Plex: Play Episode") type = "plex_episode";
           else if (action == "Smart Scene") type = "scene";
           else if (action == "Control: Pause") { type = "cmd"; fixed_cmd = "pause"; }
           else if (action == "Control: Stop") { type = "cmd"; fixed_cmd = "stop"; }

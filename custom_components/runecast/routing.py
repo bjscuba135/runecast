@@ -52,10 +52,14 @@ from .const import (
     LED_MODE_PERSISTENT,
 )
 
+from .ndef import parse_plex_media_spec
+
 _EMPTY_SENTINELS: frozenset[str] = frozenset({"", "unknown", "unavailable", "none"})
 
 
-_VIDEO_TYPES: frozenset[str] = frozenset({"plex_film", "plex_show", "plex_shuffle"})
+_VIDEO_TYPES: frozenset[str] = frozenset(
+    {"plex_film", "plex_show", "plex_shuffle", "plex_season", "plex_episode"}
+)
 
 
 def shard_group_for_type(shard_type: str) -> str:
@@ -468,14 +472,12 @@ def describe_dry_run_action(
         return f"Would run control '{media}' on {player_text}{extras}{led_note}"
 
     if group == "video":
-        if "|" in media:
-            lib, title = (p.strip() for p in media.split("|", 1))
-        elif shard_type == "plex_film":
-            lib = route.plex_films_library or films_library
-            title = media
-        else:
-            lib = route.plex_tv_library or tv_library
-            title = media
+        default_lib = (
+            route.plex_films_library or films_library
+            if shard_type == "plex_film"
+            else route.plex_tv_library or tv_library
+        )
+        lib, title, season_num, episode_num = parse_plex_media_spec(media, default_lib)
         is_film = shard_type == "plex_film"
         mode_action = route.pre_video_action if is_film else route.pre_tv_action
         pause_action = route.on_video_pause_action if is_film else route.on_tv_pause_action
@@ -495,9 +497,23 @@ def describe_dry_run_action(
         if end_action:
             lifecycle.append(f"on end: {format_action_label(end_action, default_verb='off')}")
         tail = f" [{'; '.join(lifecycle)}]" if lifecycle else ""
-        return f"{prefix}play {shard_type} '{title}' (library: {lib}) on {player_text}{extras}{tail}{led_note}"
+        if shard_type == "plex_show":
+            action_desc = f"continue / next unwatched episode of '{title}'"
+        elif shard_type == "plex_shuffle":
+            action_desc = f"play random episode of '{title}'"
+        elif shard_type == "plex_season" and season_num is not None:
+            action_desc = f"continue Season {season_num} of '{title}'"
+        elif shard_type == "plex_episode" and season_num is not None and episode_num is not None:
+            action_desc = f"play S{season_num:02d}E{episode_num:02d} of '{title}'"
+        else:
+            action_desc = f"play {shard_type} '{title}'"
+        return f"{prefix}{action_desc} (library: {lib}) on {player_text}{extras}{tail}{led_note}"
 
     prefix = f"Would {format_action_label(route.pre_audio_action, default_verb='on')} -> " if route.pre_audio_action else "Would "
+    if shard_type == "podcast":
+        return f"{prefix}play next unplayed podcast '{media}' on {player_text}{extras}{led_note}"
+    if shard_type == "podcast_latest":
+        return f"{prefix}play most recent episode of podcast '{media}' on {player_text}{extras}{led_note}"
     return f"{prefix}play {shard_type} '{media}' on {player_text}{extras}{led_note}"
 
 
