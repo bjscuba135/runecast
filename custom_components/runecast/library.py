@@ -726,6 +726,7 @@ def normalize_activity_entry(
         "tag_type": str(src.get("tag_type") or "").strip(),
         "status": str(src.get("status") or "played").strip().lower(),
         "library_id": str(src.get("library_id") or "").strip(),
+        "detail": str(src.get("detail") or "").strip()[:300],
     }
 
 

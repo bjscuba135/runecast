@@ -89,6 +89,27 @@ class TestRuneCastDiscovery(unittest.TestCase):
             ROLE_RUNEBOX,
         )
 
+    def test_home_assistant_split_project_metadata(self) -> None:
+        entities = ["sensor.kitchen_card_ndef"]
+        for model, role in (
+            ("runetap", ROLE_RUNETAP),
+            ("runebox", ROLE_RUNEBOX),
+            ("runeforge", ROLE_RUNEFORGE),
+        ):
+            self.assertEqual(
+                classify_rune_device(
+                    entities,
+                    model=model,
+                    sw_version="0.1.0 (ESPHome 2026.12.3)",
+                    manufacturer="runecast",
+                ),
+                role,
+            )
+        # RuneCast's own hub device is not a reader
+        self.assertIsNone(
+            classify_rune_device([], model="RuneCast Hub", manufacturer="RuneCast")
+        )
+
     def test_non_runecast_devices_ignored(self) -> None:
         smart_plug = ["switch.kitchen_plug", "sensor.kitchen_plug_power"]
         plain_ble_proxy = [

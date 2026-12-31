@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from datetime import timedelta
 import json
 import logging
-import re
 import time
 from typing import Any
 
 import voluptuous as vol
 
+from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntry, SOURCE_INTEGRATION_DISCOVERY
 from homeassistant.const import EVENT_STATE_CHANGED, Platform
 from homeassistant.core import Event, HomeAssistant, ServiceCall, callback
@@ -118,7 +119,8 @@ from .ndef import (
     parse_shard_payload,
 )
 from .panel import async_register_panel_and_ws, async_unregister_panel
-from .registry import discover_rune_devices, find_wled_selects
+from .discovery import DiscoveredRuneDevice, format_reader_title
+from .registry import discover_rune_devices, find_device_entity, find_wled_selects
 from .routing import (
     ReaderRoute,
     build_light_restore_call,
@@ -149,7 +151,6 @@ READER_PLATFORMS: list[Platform] = [
     Platform.SWITCH,
     Platform.NUMBER,
 ]
-_PLEX_APPLE_TV_RE = re.compile(r"^media_player\.plex_.*apple_tv.*$", re.IGNORECASE)
 
 
 def _entry_config(entry: ConfigEntry) -> dict[str, Any]:
@@ -382,6 +383,7 @@ class RuneCastRuntime:
         )
         for dev in detected:
             if dev.device_id in reader_entry_ids:
+                self._sync_reader_role(dev)
                 continue
             existing_cfg = configured.get(dev.device_id)
             suggested_player = (
@@ -403,6 +405,35 @@ class RuneCastRuntime:
                     CONF_READER_PLAYER: suggested_player,
                     CONF_READER_LED: dev.detected_led or "",
                 },
+            )
+
+    @callback
+    def _sync_reader_role(self, dev: DiscoveredRuneDevice) -> None:
+        """Correct readers saved with the wrong type (RuneTaps saved as RuneBoxes)."""
+        for entry in self.hass.config_entries.async_entries(DOMAIN):
+            if (
+                entry.data.get(CONF_ENTRY_TYPE) != ENTRY_TYPE_READER
+                or entry.data.get(CONF_READER_DEVICE) != dev.device_id
+                or entry.data.get(CONF_READER_ROLE) == dev.role
+            ):
+                continue
+            old_title = format_reader_title(
+                entry.data.get(CONF_READER_ROLE_LABEL, ""),
+                entry.data.get(CONF_READER_NAME, ""),
+            )
+            self.hass.config_entries.async_update_entry(
+                entry,
+                data={
+                    **entry.data,
+                    CONF_READER_ROLE: dev.role,
+                    CONF_READER_ROLE_LABEL: dev.role_label,
+                },
+                # Leave a title the user has changed alone
+                title=format_reader_title(
+                    dev.role_label, entry.data.get(CONF_READER_NAME, "")
+                )
+                if entry.title == old_title
+                else entry.title,
             )
 
     @callback
@@ -1021,6 +1052,7 @@ class RuneCastRuntime:
         room_label = area_name or dev_name or str(device_id or "Unknown")
 
         dry_run = bool(route.testing_mode)
+        starting: asyncio.Task[tuple[str, str]] | None = None
         if dry_run:
             _LOGGER.info("RuneCast [TEST MODE] on %s: %s", dev_name or device_id, would_do)
         elif not allowed:
@@ -1031,7 +1063,9 @@ class RuneCastRuntime:
                 group,
             )
         else:
-            await self.async_execute_shard(shard, route=route, device_id=device_id)
+            starting = await self.async_execute_shard(
+                shard, route=route, device_id=device_id
+            )
 
         tag_type_entity = self._find_sibling_entity(device_id, "_card_tag_type")
         hw_tag_type: str | None = None
@@ -1054,20 +1088,31 @@ class RuneCastRuntime:
         if seen_item is not None and not matched_library_id:
             matched_library_id = str(seen_item.get("id") or "")
         act_status = "dry_run" if dry_run else ("blocked" if not allowed else "played")
-        await lib_obj.async_record_activity(
-            {
-                "device_id": str(device_id or ""),
-                "device_name": dev_name or "",
-                "room": room_label,
-                "action_type": shard.type,
-                "media": shard.media,
-                "title": (seen_item.get("title") if seen_item else None) or shard.media,
-                "uid": norm_uid,
-                "tag_type": tag_info["label"],
-                "status": act_status,
-                "library_id": matched_library_id or "",
-            }
-        )
+        activity = {
+            "device_id": str(device_id or ""),
+            "device_name": dev_name or "",
+            "room": room_label,
+            "action_type": shard.type,
+            "media": shard.media,
+            "title": (seen_item.get("title") if seen_item else None) or shard.media,
+            "uid": norm_uid,
+            "tag_type": tag_info["label"],
+            "status": act_status,
+            "library_id": matched_library_id or "",
+        }
+        if starting is None:
+            await lib_obj.async_record_activity(activity)
+        else:
+            # Plex can take a while to open, so log what actually happened
+            async def _record_when_started() -> None:
+                status, detail = await starting
+                await lib_obj.async_record_activity(
+                    {**activity, "status": status, "detail": detail}
+                )
+
+            self.hass.async_create_background_task(
+                _record_when_started(), "runecast_record_plex_start"
+            )
 
         event_payload = {
             "device_id": device_id,
@@ -1108,6 +1153,9 @@ class RuneCastRuntime:
             if new_val != old_val:
                 for dev_id, session in list(self._video_sessions.items()):
                     if entity_id not in session.get("players", set()):
+                        continue
+                    if session.get("starting"):
+                        # Opening Plex makes an Apple TV report playing, then idle
                         continue
                     if new_val == "playing":
                         session["has_played"] = True
@@ -1187,52 +1235,146 @@ class RuneCastRuntime:
                 blocking=False,
             )
 
-    async def _wait_for_apple_tv_plex(self) -> str | None:
+    def _platform_of(self, entity_id: str) -> str:
+        ent = er.async_get(self.hass).async_get(entity_id)
+        return ent.platform if ent is not None else ""
+
+    def _is_apple_tv(self, entity_id: str) -> bool:
+        """Return True for an Apple TV itself, but not for Plex running on one."""
+        platform = self._platform_of(entity_id)
+        if platform == "apple_tv":
+            return True
+        if platform == "plex" or entity_id.startswith("media_player.plex_"):
+            return False
+        return "appletv" in entity_id.lower().replace("_", "")
+
+    def _find_apple_tv_plex(self) -> str | None:
+        """Return the connected Plex client that runs on an Apple TV."""
         for st in self.hass.states.async_all("media_player"):
-            if _PLEX_APPLE_TV_RE.match(st.entity_id) and st.state not in {
-                "unavailable",
-                "unknown",
-            }:
+            if (
+                st.state not in {"unavailable", "unknown"}
+                and "appletv" in st.entity_id.lower().replace("_", "")
+                and (
+                    st.entity_id.startswith("media_player.plex_")
+                    or self._platform_of(st.entity_id) == "plex"
+                )
+            ):
                 return st.entity_id
-
-        remote_entity = self.config.get(CONF_APPLE_TV_REMOTE)
-        scan_button = self.config.get(CONF_PLEX_SCAN_BUTTON)
-        if remote_entity:
-            await self.hass.services.async_call(
-                "remote", "turn_on", {"entity_id": remote_entity}, blocking=False
-            )
-            atv_mp = remote_entity.replace("remote.", "media_player.")
-            atv_state = self.hass.states.get(atv_mp)
-            if atv_state is not None and atv_state.state in {"off", "standby"}:
-                await self.hass.services.async_call(
-                    "media_player", "turn_on", {"entity_id": atv_mp}, blocking=False
-                )
-            await asyncio.sleep(2.0)
-            await self.hass.services.async_call(
-                "media_player",
-                "select_source",
-                {
-                    "entity_id": atv_mp,
-                    "source": "Plex",
-                },
-                blocking=False,
-            )
-
-        loops = max(1, APPLE_TV_WAIT_SECONDS // APPLE_TV_POLL_SECONDS)
-        for _ in range(loops):
-            await asyncio.sleep(APPLE_TV_POLL_SECONDS)
-            if scan_button:
-                await self.hass.services.async_call(
-                    "button", "press", {"entity_id": scan_button}, blocking=False
-                )
-            for st in self.hass.states.async_all("media_player"):
-                if _PLEX_APPLE_TV_RE.match(st.entity_id) and st.state not in {
-                    "unavailable",
-                    "unknown",
-                }:
-                    await asyncio.sleep(1.0)
-                    return st.entity_id
         return None
+
+    async def _wait_for_apple_tv_plex(
+        self, apple_tv: str, should_stop: Callable[[], bool]
+    ) -> str | None:
+        """Wake an Apple TV, open Plex on it and wait for Plex to connect."""
+
+        def _is_off() -> bool:
+            st = self.hass.states.get(apple_tv)
+            return st is not None and st.state in {"off", "standby"}
+
+        async def _call(domain: str, service: str, data: dict[str, Any]) -> None:
+            await self.hass.services.async_call(domain, service, data, blocking=False)
+
+        if not _is_off() and (found := self._find_apple_tv_plex()):
+            return found
+
+        remote = apple_tv.replace("media_player.", "remote.", 1)
+        if self.hass.states.get(remote) is None:
+            remote = self.config.get(CONF_APPLE_TV_REMOTE) or ""
+        if remote:
+            await _call("remote", "turn_on", {"entity_id": remote})
+        if _is_off():
+            await _call("media_player", "turn_on", {"entity_id": apple_tv})
+
+        scan_button = self.config.get(CONF_PLEX_SCAN_BUTTON)
+        loops = max(1, APPLE_TV_WAIT_SECONDS // APPLE_TV_POLL_SECONDS)
+        for attempt in range(loops):
+            await asyncio.sleep(APPLE_TV_POLL_SECONDS)
+            if should_stop():
+                return None
+            st = self.hass.states.get(apple_tv)
+            app = str(st.attributes.get("app_name") or "") if st is not None else ""
+            # A waking Apple TV can miss the first request, so ask again
+            if app != "Plex" and attempt % 4 == 0:
+                await _call(
+                    "media_player",
+                    "select_source",
+                    {"entity_id": apple_tv, "source": "Plex"},
+                )
+            if scan_button:
+                await _call("button", "press", {"entity_id": scan_button})
+            if not _is_off() and (found := self._find_apple_tv_plex()):
+                await asyncio.sleep(1.0)
+                return found
+        return None
+
+    async def _start_plex(
+        self,
+        target: str,
+        content_type: str,
+        content_id: str,
+        title: str,
+        device_id: str | None,
+        session: dict[str, Any] | None,
+    ) -> tuple[str, str]:
+        """Start a Plex film or episode and return ``(status, detail)``."""
+
+        def _stopped() -> bool:
+            # A newer card took over, or this one was lifted out
+            return session is not None and (
+                self._video_sessions.get(device_id or "") is not session
+                or bool(session.get("paused"))
+            )
+
+        error = ""
+        try:
+            player: str | None = target
+            if self._is_apple_tv(target):
+                player = await self._wait_for_apple_tv_plex(target, _stopped)
+            if _stopped():
+                if device_id and self._video_sessions.get(device_id) is session:
+                    await self._end_video_session(device_id)
+                return "cancelled", "Card lifted or replaced before Plex was ready"
+            if player is None:
+                error = (
+                    f"Plex on the Apple TV didn't connect within "
+                    f"{APPLE_TV_WAIT_SECONDS} seconds"
+                )
+            else:
+                if session is not None:
+                    session["players"].add(player)
+                await self.hass.services.async_call(
+                    "media_player",
+                    "play_media",
+                    {
+                        "entity_id": player,
+                        "media_content_type": content_type,
+                        "media_content_id": content_id,
+                    },
+                    blocking=True,
+                )
+                started = self.hass.states.get(player)
+                if session is not None and started and started.state == "playing":
+                    session["has_played"] = True
+        except Exception as err:  # noqa: BLE001 - other integrations raise many types
+            error = str(err) or type(err).__name__
+        finally:
+            if session is not None:
+                session["starting"] = False
+
+        if not error:
+            return "played", ""
+
+        _LOGGER.warning("RuneCast could not play %s on %s: %s", title, target, error)
+        persistent_notification.async_create(
+            self.hass,
+            f"**{title}** didn't start on `{target}`.\n\n{error}",
+            title="RuneCast couldn't play a card",
+            notification_id=f"runecast_play_{device_id or 'cast'}",
+        )
+        if device_id and self._video_sessions.get(device_id) is session:
+            # Don't leave the room in cinema mode with nothing playing
+            await self._end_video_session(device_id)
+        return "failed", error
 
     async def async_execute_shard(
         self,
@@ -1242,8 +1384,12 @@ class RuneCastRuntime:
         sleep_override: int | None = None,
         route: ReaderRoute | None = None,
         device_id: str | None = None,
-    ) -> None:
-        """Execute a parsed RuneShard payload."""
+    ) -> asyncio.Task[tuple[str, str]] | None:
+        """Execute a parsed RuneShard payload.
+
+        Plex shards start in the background. The returned task gives their
+        ``(status, detail)`` once playback has started or failed.
+        """
         is_video = shard_group_for_type(shard.type) == "video"
         is_audio = shard_group_for_type(shard.type) == "audio"
         mode_action: str | None = None
@@ -1375,11 +1521,12 @@ class RuneCastRuntime:
                 shard.media, default_lib
             )
 
-            plex_player = target
+            session: dict[str, Any] | None = None
             if device_id and route is not None:
                 is_film = shard.type == "plex_film"
                 self._cancel_video_end_timer(device_id)
-                self._video_sessions[device_id] = {
+                self._video_sessions[device_id] = session = {
+                    "starting": True,
                     "players": {target},
                     "mode_entity": mode_action,
                     "pause_action": route.on_video_pause_action
@@ -1393,15 +1540,6 @@ class RuneCastRuntime:
                     "paused": False,
                     "end_timer_cancel": None,
                 }
-            if "apple_tv" in target.lower() and not target.startswith("media_player.plex_"):
-                found = await self._wait_for_apple_tv_plex()
-                if not found:
-                    _LOGGER.warning("Timed out waiting for Apple TV Plex client login")
-                    return
-                plex_player = found
-                if device_id and device_id in self._video_sessions:
-                    self._video_sessions[device_id]["players"].add(plex_player)
-
             content_spec: dict[str, Any] = {"library_name": library}
             if shard.type == "plex_film":
                 content_spec["title"] = title
@@ -1429,17 +1567,17 @@ class RuneCastRuntime:
                     content_spec["maxresults"] = 1
                     content_spec["resume"] = 1
 
-            await self.hass.services.async_call(
-                "media_player",
-                "play_media",
-                {
-                    "entity_id": plex_player,
-                    "media_content_type": content_type,
-                    "media_content_id": f"plex://{json.dumps(content_spec)}",
-                },
-                blocking=False,
+            return self.hass.async_create_background_task(
+                self._start_plex(
+                    target,
+                    content_type,
+                    f"plex://{json.dumps(content_spec)}",
+                    title,
+                    device_id,
+                    session,
+                ),
+                "runecast_start_plex",
             )
-            return
 
         # Music Assistant / generic media_player audio playback
         if shard.type == "playlist_shuffle":
@@ -1574,6 +1712,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if not prefix:
             raise vol.Invalid("No RuneForge writer device found")
 
+        # Entity prefixes can differ on one device (area changes, renamed or
+        # recreated entities), so look controls up through the device itself.
+        anchor = er.async_get(hass).async_get(f"button.{prefix}_write_next_card")
+        writer_device = anchor.device_id if anchor is not None else None
+
+        def _control(domain: str, name: str) -> str:
+            found = (
+                find_device_entity(hass, writer_device, domain, f"_{name}")
+                if writer_device
+                else None
+            )
+            return found or f"{domain}.{prefix}_{name}"
+
         action_label = next(
             (
                 lbl
@@ -1583,7 +1734,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             None,
         )
         if action_label:
-            select_eid = f"select.{prefix}_card_action"
+            select_eid = _control("select", "card_action")
             sel_state = hass.states.get(select_eid)
             options = sel_state.attributes.get("options") if sel_state is not None else None
             if isinstance(options, (list, tuple)) and action_label not in options:
@@ -1600,26 +1751,26 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await hass.services.async_call(
             "text",
             "set_value",
-            {"entity_id": f"text.{prefix}_card_media_title", "value": media},
+            {"entity_id": _control("text", "card_media_title"), "value": media},
             blocking=True,
         )
         await hass.services.async_call(
             "number",
             "set_value",
-            {"entity_id": f"number.{prefix}_card_volume", "value": volume},
+            {"entity_id": _control("number", "card_volume"), "value": volume},
             blocking=True,
         )
         await hass.services.async_call(
             "number",
             "set_value",
-            {"entity_id": f"number.{prefix}_card_sleep_timer", "value": sleep_min},
+            {"entity_id": _control("number", "card_sleep_timer"), "value": sleep_min},
             blocking=True,
         )
         await hass.services.async_call(
             "text",
             "set_value",
             {
-                "entity_id": f"text.{prefix}_card_speaker_override",
+                "entity_id": _control("text", "card_speaker_override"),
                 "value": speaker or "",
             },
             blocking=True,

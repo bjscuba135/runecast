@@ -147,6 +147,7 @@ def discover_rune_devices(
             ent_ids,
             model=device.model,
             sw_version=device.sw_version,
+            manufacturer=device.manufacturer,
         )
         if role is None:
             continue
@@ -222,3 +223,14 @@ def build_reader_device_info(hass: HomeAssistant, entry: ConfigEntry) -> DeviceI
         model=role_label,
         via_device=(DOMAIN, str(hub_entry_id)) if hub_entry_id else None,
     )
+
+
+def find_device_entity(
+    hass: HomeAssistant, device_id: str, domain: str, suffix: str
+) -> str | None:
+    """Find a device's entity by ID ending, whatever its prefix is."""
+    ent_reg = er.async_get(hass)
+    for ent in er.async_entries_for_device(ent_reg, device_id):
+        if ent.entity_id.startswith(f"{domain}.") and ent.entity_id.endswith(suffix):
+            return ent.entity_id
+    return None

@@ -1009,7 +1009,7 @@ select:
 
 text:
   - platform: template
-    name: "Card Media / Title"
+    name: "Card Media Title"
     id: nfc_writer_media
     icon: mdi:music-note-plus
     mode: text
@@ -1135,7 +1135,7 @@ button:
 
           std::string media = fixed_cmd.empty() ? trim_str(id(nfc_writer_media).state) : fixed_cmd;
           if (media.empty()) {
-            id(nfc_writer_status).publish_state("ERROR: Enter Card Media / Title first");
+            id(nfc_writer_status).publish_state("ERROR: Enter Card Media Title first");
             return;
           }
 
@@ -1201,7 +1201,7 @@ button:
       - script.execute: nfc_wait_format_done
 
   - platform: template
-    name: "Erase / Wipe Card"
+    name: "Erase & Wipe Card"
     id: nfc_erase_card_btn
     icon: mdi:eraser
     on_press:

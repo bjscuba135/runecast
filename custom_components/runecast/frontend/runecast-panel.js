@@ -3673,6 +3673,8 @@ class RuneCastPanel extends HTMLElement {
       if (st === "played") return { label: "Played", cls: "chip-playing" };
       if (st === "dry_run") return { label: "Dry Run", cls: "chip-test" };
       if (st === "blocked") return { label: "Blocked", cls: "chip-paused" };
+      if (st === "failed") return { label: "Didn't Play", cls: "chip-paused" };
+      if (st === "cancelled") return { label: "Cancelled", cls: "chip-blank" };
       if (st === "unmapped") return { label: "Unmapped", cls: "chip-blank" };
       if (st === "burned") return { label: "Burned", cls: "chip-shard" };
       return { label: st || "Scan", cls: "chip-ready" };
@@ -3699,6 +3701,7 @@ class RuneCastPanel extends HTMLElement {
                   <div class="activity-meta">
                     <span class="activity-title">${escapeHtml(e.title || e.media || "Tag Scan")}</span>
                     <span class="activity-sub">${escapeHtml(metaParts.join(" · "))}</span>
+                    ${e.detail ? `<span class="activity-sub">${escapeHtml(e.detail)}</span>` : ""}
                   </div>
                   <span class="chip ${sm.cls}">${escapeHtml(sm.label)}</span>
                 </div>

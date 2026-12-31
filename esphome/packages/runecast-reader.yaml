@@ -37,7 +37,10 @@ i2c:
 output:
   - platform: gpio
     id: nfc_onboard_led
-    pin: ${nfc_led_pin}
+    pin:
+      number: ${nfc_led_pin}
+      # The default, GPIO2, drives the onboard LED on ESP32 dev boards
+      ignore_strapping_warning: true
 
 script:
   - id: nfc_blink_scan

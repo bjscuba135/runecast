@@ -55,13 +55,24 @@ def classify_rune_device(
     model: str | None = None,
     sw_version: str | None = None,
     project_name: str | None = None,
+    manufacturer: str | None = None,
 ) -> str | None:
     """Classify a device as RuneForge, RuneBox, RuneTap, or None.
 
     Checks explicit ``runecast.*`` metadata first (from ``esphome.project``),
     then falls back to ESPHome entity fingerprints so existing devices are
     identified automatically without reflashing.
+
+    Home Assistant splits ``runecast.runetap`` into manufacturer ``runecast``
+    and model ``runetap``, so the two are joined again here.
     """
+    model_name = str(model or "").strip().lower()
+    if (
+        not project_name
+        and str(manufacturer or "").strip().lower() == "runecast"
+        and model_name in ROLE_LABELS  # not RuneCast's own hub device
+    ):
+        project_name = f"runecast.{model_name}"
     ents = [str(e).lower() for e in entity_ids if e]
     has_card_ndef = any(e.endswith("_card_ndef") for e in ents)
     has_card_present = any(e.endswith("_card_present") for e in ents)

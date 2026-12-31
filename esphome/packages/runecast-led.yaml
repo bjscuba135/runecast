@@ -8,6 +8,9 @@
 # Power is capped safely at 50% max brightness via color_correct so 7 LEDs draw
 # <= ~150 mA alongside the ESP32 + Wi-Fi + Bluetooth Proxy over USB-C.
 
+esphome:
+  min_version: 2026.8.0  # first release with channel_colors
+
 substitutions:
   led_pin: GPIO16
   led_count: "7"
@@ -18,7 +21,7 @@ light:
     id: rune_ring
     name: "${led_name}"
     chipset: WS2812
-    rgb_order: GRB
+    channel_colors: GRB
     pin: ${led_pin}
     num_leds: ${led_count}
     color_correct: [50%, 50%, 50%]

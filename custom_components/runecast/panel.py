@@ -103,6 +103,7 @@ from .library_store import async_get_library
 from .ndef import ShardPayload, encode_shard_payload, parse_shard_payload
 from .registry import (
     discover_rune_devices,
+    find_device_entity as _find_device_entity,
     find_wled_selects,
     get_filtered_media_players,
 )
@@ -195,16 +196,6 @@ def _find_esphome_entry_id(hass: HomeAssistant, device_id: str) -> str | None:
         entry = hass.config_entries.async_get_entry(ce_id)
         if entry is not None and entry.domain == "esphome":
             return entry.entry_id
-    return None
-
-
-def _find_device_entity(
-    hass: HomeAssistant, device_id: str, domain: str, suffix: str
-) -> str | None:
-    ent_reg = er.async_get(hass)
-    for ent in er.async_entries_for_device(ent_reg, device_id):
-        if ent.entity_id.startswith(f"{domain}.") and ent.entity_id.endswith(suffix):
-            return ent.entity_id
     return None
 
 
