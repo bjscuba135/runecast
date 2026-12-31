@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import timedelta
 import json
 import logging
@@ -30,6 +31,7 @@ from .const import (
     ACTION_LABELS,
     APPLE_TV_POLL_SECONDS,
     APPLE_TV_WAIT_SECONDS,
+    PLEX_ANDROID_APP,
     ATTR_ACTION_TYPE,
     ATTR_DEVICE_PREFIX,
     ATTR_MEDIA,
@@ -79,6 +81,8 @@ from .const import (
     CONF_READER_VIDEO_PLAYER,
     CONF_READER_VOLUME,
     CONF_READERS,
+    CONF_SCREENS,
+    CONF_SPEAKERS,
     DEFAULT_DEBOUNCE_SECONDS,
     DEFAULT_LED_FLASH_SECONDS,
     DEFAULT_LED_IDLE_ACTION,
@@ -120,7 +124,22 @@ from .ndef import (
 )
 from .panel import async_register_panel_and_ws, async_unregister_panel
 from .discovery import DiscoveredRuneDevice, format_reader_title
-from .registry import discover_rune_devices, find_device_entity, find_wled_selects
+from .media_setup import (
+    AUDIO_ONLY_PLATFORMS,
+    KIND_ANDROID_TV,
+    KIND_APPLE_TV,
+    KIND_DIRECT,
+    make_screen,
+    normalize_screens,
+    normalize_speakers,
+    starting_media,
+)
+from .registry import (
+    describe_media_players,
+    discover_rune_devices,
+    find_device_entity,
+    find_wled_selects,
+)
 from .routing import (
     ReaderRoute,
     build_light_restore_call,
@@ -176,14 +195,47 @@ def get_all_configured_readers(
 
 
 def get_hub_allowed_players(hass: HomeAssistant) -> list[str]:
-    """Return the hub's curated allowed_players list (empty = auto MA + TVs)."""
+    """Return the players offered in dropdowns (empty = auto MA + TVs)."""
     for entry in hass.config_entries.async_entries(DOMAIN):
         if entry.data.get(CONF_ENTRY_TYPE, ENTRY_TYPE_HUB) == ENTRY_TYPE_HUB:
             merged = _entry_config(entry)
+            if CONF_SPEAKERS in merged:
+                rows = normalize_speakers(merged[CONF_SPEAKERS]) + normalize_screens(
+                    merged.get(CONF_SCREENS)
+                )
+                return [row["entity_id"] for row in rows]
             raw = merged.get(CONF_ALLOWED_PLAYERS)
             if isinstance(raw, list):
                 return [str(eid) for eid in raw if eid]
     return []
+
+
+def get_media_setup(
+    hass: HomeAssistant, hub_entry: ConfigEntry | None
+) -> dict[str, Any]:
+    """Return the Speakers & Screens list.
+
+    Until it has been saved once, it is worked out from the players that
+    readers and the old speaker filter already use. Nothing is stored.
+    """
+    config = _entry_config(hub_entry) if hub_entry is not None else {}
+    if CONF_SPEAKERS in config or CONF_SCREENS in config:
+        return {
+            "saved": True,
+            "speakers": normalize_speakers(config.get(CONF_SPEAKERS)),
+            "screens": normalize_screens(config.get(CONF_SCREENS)),
+        }
+    readers = get_all_configured_readers(hass, hub_entry)
+    return {
+        "saved": False,
+        **starting_media(
+            describe_media_players(hass),
+            [cfg for cfg in readers.values() if isinstance(cfg, dict)],
+            default_player=str(config.get(CONF_DEFAULT_PLAYER) or ""),
+            allowed_players=config.get(CONF_ALLOWED_PLAYERS) or [],
+            apple_tv_remote=str(config.get(CONF_APPLE_TV_REMOTE) or ""),
+        ),
+    }
 
 
 def _sync_reader_store(hass: HomeAssistant, entry: ConfigEntry) -> str:
@@ -647,7 +699,7 @@ class RuneCastRuntime:
                 fallback_light = ent.entity_id
         return fallback_light
 
-    def _resolve_device_route(self, device_id: str | None) -> ReaderRoute:
+    def resolve_device_route(self, device_id: str | None) -> ReaderRoute:
         sibling_speaker: str | None = None
         sibling_led: str | None = None
         sibling_runebound: bool | None = None
@@ -682,6 +734,23 @@ class RuneCastRuntime:
             sibling_runebound=sibling_runebound,
             sibling_volume=sibling_volume,
         )
+
+    def needs_screen(self, route: ReaderRoute) -> bool:
+        """Return True when a room has nothing that could show a film."""
+        if route.video_player:
+            return False
+        platform = self._platform_of(route.target_player or "")
+        return not route.target_player or platform in AUDIO_ONLY_PLATFORMS
+
+    def _screen_for(self, entity_id: str) -> dict[str, str]:
+        """Return how a screen plays Plex, from the list or worked out."""
+        hub_entry = self.entry
+        for row in get_media_setup(self.hass, hub_entry)["screens"]:
+            if row["entity_id"] == entity_id:
+                return row
+        players = describe_media_players(self.hass)
+        player = next((p for p in players if p["entity_id"] == entity_id), None)
+        return make_screen(player or {"entity_id": entity_id}, players)
 
     async def _restore_light(self, light_entity: str) -> None:
         """Put a light back exactly how it was before RuneCast flashed it."""
@@ -1008,10 +1077,18 @@ class RuneCastRuntime:
         self._last_scan_key = scan_key
         self._last_scan_ts = now
 
-        route = self._resolve_device_route(device_id)
+        route = self.resolve_device_route(device_id)
         group = shard_group_for_type(shard.type)
-        allowed = is_shard_allowed(route, shard.type)
         is_video = group == "video"
+        no_screen = (
+            is_video
+            and route.video_enabled
+            and not shard.speaker
+            and self.needs_screen(route)
+        )
+        if no_screen:
+            route = replace(route, video_enabled=False)
+        allowed = is_shard_allowed(route, shard.type)
         effective_target = await self._resolve_player(
             shard.speaker,
             fallback=(route.video_player or route.target_player)
@@ -1099,6 +1176,9 @@ class RuneCastRuntime:
             "tag_type": tag_info["label"],
             "status": act_status,
             "library_id": matched_library_id or "",
+            "detail": "No screen chosen for this room"
+            if no_screen and act_status == "blocked"
+            else "",
         }
         if starting is None:
             await lib_obj.async_record_activity(activity)
@@ -1195,7 +1275,7 @@ class RuneCastRuntime:
             return
         ent = er.async_get(self.hass).async_get(entity_id)
         device_id = ent.device_id if ent is not None else None
-        route = self._resolve_device_route(device_id)
+        route = self.resolve_device_route(device_id)
         if (
             not route.testing_mode
             and route.led_light
@@ -1239,51 +1319,63 @@ class RuneCastRuntime:
         ent = er.async_get(self.hass).async_get(entity_id)
         return ent.platform if ent is not None else ""
 
-    def _is_apple_tv(self, entity_id: str) -> bool:
-        """Return True for an Apple TV itself, but not for Plex running on one."""
-        platform = self._platform_of(entity_id)
-        if platform == "apple_tv":
-            return True
-        if platform == "plex" or entity_id.startswith("media_player.plex_"):
-            return False
-        return "appletv" in entity_id.lower().replace("_", "")
+    def _find_plex_player(self, screen: dict[str, str]) -> str | None:
+        """Return the connected Plex app that belongs to a screen."""
 
-    def _find_apple_tv_plex(self) -> str | None:
-        """Return the connected Plex client that runs on an Apple TV."""
-        for st in self.hass.states.async_all("media_player"):
-            if (
-                st.state not in {"unavailable", "unknown"}
-                and "appletv" in st.entity_id.lower().replace("_", "")
-                and (
-                    st.entity_id.startswith("media_player.plex_")
-                    or self._platform_of(st.entity_id) == "plex"
-                )
-            ):
-                return st.entity_id
-        return None
+        def _connected(entity_id: str) -> bool:
+            st = self.hass.states.get(entity_id)
+            return st is not None and st.state not in {"unavailable", "unknown"}
 
-    async def _wait_for_apple_tv_plex(
-        self, apple_tv: str, should_stop: Callable[[], bool]
+        if chosen := screen["plex_player"]:
+            return chosen if _connected(chosen) else None
+        wanted = "appletv" if screen["kind"] == KIND_APPLE_TV else "androidtv"
+        # Another screen's Plex app must never be used by mistake
+        taken = {
+            row["plex_player"]
+            for row in get_media_setup(self.hass, self.entry)["screens"]
+            if row["entity_id"] != screen["entity_id"]
+        }
+        found = [
+            st.entity_id
+            for st in self.hass.states.async_all("media_player")
+            if st.entity_id not in taken
+            and _connected(st.entity_id)
+            and wanted in st.entity_id.lower().replace("_", "")
+            and (
+                st.entity_id.startswith("media_player.plex_")
+                or self._platform_of(st.entity_id) == "plex"
+            )
+        ]
+        if screen["kind"] == KIND_ANDROID_TV and len(found) != 1:
+            return None
+        return found[0] if found else None
+
+    async def _wait_for_plex(
+        self, screen: dict[str, str], should_stop: Callable[[], bool]
     ) -> str | None:
-        """Wake an Apple TV, open Plex on it and wait for Plex to connect."""
+        """Wake a screen, open Plex on it and wait for Plex to connect."""
+        player = screen["entity_id"]
+        android = screen["kind"] == KIND_ANDROID_TV
 
         def _is_off() -> bool:
-            st = self.hass.states.get(apple_tv)
+            st = self.hass.states.get(player)
             return st is not None and st.state in {"off", "standby"}
 
         async def _call(domain: str, service: str, data: dict[str, Any]) -> None:
             await self.hass.services.async_call(domain, service, data, blocking=False)
 
-        if not _is_off() and (found := self._find_apple_tv_plex()):
+        if not _is_off() and (found := self._find_plex_player(screen)):
             return found
 
-        remote = apple_tv.replace("media_player.", "remote.", 1)
-        if self.hass.states.get(remote) is None:
-            remote = self.config.get(CONF_APPLE_TV_REMOTE) or ""
+        remote = screen["remote"]
+        if not remote:
+            remote = player.replace("media_player.", "remote.", 1)
+            if self.hass.states.get(remote) is None:
+                remote = "" if android else self.config.get(CONF_APPLE_TV_REMOTE) or ""
         if remote:
             await _call("remote", "turn_on", {"entity_id": remote})
         if _is_off():
-            await _call("media_player", "turn_on", {"entity_id": apple_tv})
+            await _call("media_player", "turn_on", {"entity_id": player})
 
         scan_button = self.config.get(CONF_PLEX_SCAN_BUTTON)
         loops = max(1, APPLE_TV_WAIT_SECONDS // APPLE_TV_POLL_SECONDS)
@@ -1291,21 +1383,60 @@ class RuneCastRuntime:
             await asyncio.sleep(APPLE_TV_POLL_SECONDS)
             if should_stop():
                 return None
-            st = self.hass.states.get(apple_tv)
-            app = str(st.attributes.get("app_name") or "") if st is not None else ""
-            # A waking Apple TV can miss the first request, so ask again
-            if app != "Plex" and attempt % 4 == 0:
-                await _call(
-                    "media_player",
-                    "select_source",
-                    {"entity_id": apple_tv, "source": "Plex"},
-                )
+            st = self.hass.states.get(player)
+            attrs = st.attributes if st is not None else {}
+            in_plex = (
+                attrs.get("app_name") == "Plex" or attrs.get("app_id") == PLEX_ANDROID_APP
+            )
+            # A waking screen can miss the first request, so ask again
+            if not in_plex and attempt % 4 == 0:
+                if not android:
+                    await _call(
+                        "media_player",
+                        "select_source",
+                        {"entity_id": player, "source": "Plex"},
+                    )
+                elif remote:
+                    await _call(
+                        "remote",
+                        "turn_on",
+                        {"entity_id": remote, "activity": PLEX_ANDROID_APP},
+                    )
+                else:
+                    await _call(
+                        "media_player",
+                        "play_media",
+                        {
+                            "entity_id": player,
+                            "media_content_type": "app",
+                            "media_content_id": PLEX_ANDROID_APP,
+                        },
+                    )
             if scan_button:
                 await _call("button", "press", {"entity_id": scan_button})
-            if not _is_off() and (found := self._find_apple_tv_plex()):
+            if not _is_off() and (found := self._find_plex_player(screen)):
                 await asyncio.sleep(1.0)
                 return found
         return None
+
+    async def async_test_screen(self, screen: dict[str, str]) -> tuple[bool, str]:
+        """Turn a screen on and open Plex. Return ``(ok, message)``."""
+        entity_id = screen["entity_id"]
+        if self.hass.states.get(entity_id) is None:
+            return False, "Home Assistant can't find this player"
+        if screen["power_entity"]:
+            await self._invoke_entity_action(screen["power_entity"])
+        if screen["kind"] == KIND_DIRECT:
+            st = self.hass.states.get(entity_id)
+            if st is None or st.state in {"unavailable", "unknown"}:
+                return False, "This player isn't available. Is it switched on?"
+            return True, "This player is available and ready for a film"
+        found = await self._wait_for_plex(screen, lambda: False)
+        if found is None:
+            return False, (
+                f"Plex didn't connect within {APPLE_TV_WAIT_SECONDS} seconds"
+            )
+        return True, "Plex is open and ready for a film"
 
     async def _start_plex(
         self,
@@ -1328,15 +1459,16 @@ class RuneCastRuntime:
         error = ""
         try:
             player: str | None = target
-            if self._is_apple_tv(target):
-                player = await self._wait_for_apple_tv_plex(target, _stopped)
+            screen = self._screen_for(target)
+            if screen["kind"] != KIND_DIRECT:
+                player = await self._wait_for_plex(screen, _stopped)
             if _stopped():
                 if device_id and self._video_sessions.get(device_id) is session:
                     await self._end_video_session(device_id)
                 return "cancelled", "Card lifted or replaced before Plex was ready"
             if player is None:
                 error = (
-                    f"Plex on the Apple TV didn't connect within "
+                    f"Plex on {screen['name']} didn't connect within "
                     f"{APPLE_TV_WAIT_SECONDS} seconds"
                 )
             else:
@@ -1394,8 +1526,15 @@ class RuneCastRuntime:
         is_audio = shard_group_for_type(shard.type) == "audio"
         mode_action: str | None = None
         if is_video and route is not None:
-            if route.tv_power_entity:
-                await self._invoke_entity_action(route.tv_power_entity)
+            power = route.tv_power_entity
+            screen_id = player_override or shard.speaker or route.video_player or ""
+            setup = get_media_setup(self.hass, self.entry)
+            if setup["saved"]:
+                for row in setup["screens"]:
+                    if row["entity_id"] == screen_id:
+                        power = row["power_entity"]
+            if power:
+                await self._invoke_entity_action(power)
             mode_action = (
                 route.pre_video_action
                 if shard.type == "plex_film"
@@ -1629,7 +1768,7 @@ class RuneCastRuntime:
         sleep_override: int | None = None,
     ) -> None:
         """Execute a library shard using an optional room device's full route."""
-        route = self._resolve_device_route(device_id) if device_id else None
+        route = self.resolve_device_route(device_id) if device_id else None
         await self.async_execute_shard(
             shard,
             player_override=target_player,

@@ -1337,6 +1337,9 @@ class RuneCastPanel extends HTMLElement {
 
   _playerName(entityId) {
     if (!entityId) return "Not set";
+    const setup = this._mediaSetup();
+    const listed = setup.saved && [...setup.speakers, ...setup.screens].find((r) => r.entity_id === entityId);
+    if (listed) return listed.name;
     const st = this._stateObj(entityId);
     if (st?.attributes?.friendly_name) return String(st.attributes.friendly_name);
     const all = this._data?.all_media_players || this._data?.media_players || [];
@@ -1508,11 +1511,15 @@ class RuneCastPanel extends HTMLElement {
   }
 
   // Which reader setting, if any, stops this kind of shard from running here
-  _shardBlockFor(dev, type) {
+  _shardBlockFor(dev, type, allowed = true) {
     const t = String(type || "").toLowerCase();
     if (!t) return null;
     if (VIDEO_SHARD_TYPES.has(t))
-      return dev.video_enabled === false ? { label: "Films & TV", subtab: "video" } : null;
+      return dev.video_enabled === false
+        ? { label: "Films & TV", subtab: "video" }
+        : dev.needs_screen && allowed === false
+        ? { label: "Films & TV", subtab: "video", noScreen: true }
+        : null;
     if (t === "cmd")
       return dev.controls_enabled === false ? { label: "Controls & timers", subtab: "controls" } : null;
     if (usesHaIcon(t))
@@ -1522,7 +1529,7 @@ class RuneCastPanel extends HTMLElement {
 
   _liveShardForDevice(dev) {
     const shard = this._readLiveShard(dev);
-    shard.blocked = shard.cardPresent ? this._shardBlockFor(dev, shard.type) : null;
+    shard.blocked = shard.cardPresent ? this._shardBlockFor(dev, shard.type, shard.allowed) : null;
     return shard;
   }
 
@@ -2497,12 +2504,6 @@ class RuneCastPanel extends HTMLElement {
         .confirm-panel p { margin: 0; line-height: 1.45; }
         .check-line { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--rc-text); cursor: pointer; }
         .check-line input[type="checkbox"] { accent-color: #ef4444; width: 15px; height: 15px; }
-        .filter-mode-row { display: flex; gap: 14px; flex-wrap: wrap; padding: 8px 12px; border-radius: 10px; background: var(--rc-inset); border: 1px solid rgba(var(--rc-ink), 0.06); font-size: 13px; }
-        .filter-mode-row label { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; text-transform: none; letter-spacing: 0; font-weight: 500; color: var(--rc-text); }
-        .speaker-checklist { max-height: 220px; overflow-y: auto; padding: 8px 10px; border-radius: 10px; background: var(--rc-inset); border: 1px solid rgba(var(--rc-ink), 0.1); display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 6px 12px; }
-        .speaker-checklist label { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--rc-text); cursor: pointer; text-transform: none; letter-spacing: 0; font-weight: 500; padding: 3px 0; }
-        .speaker-checklist .muted-id { color: var(--rc-muted); font-size: 11px; }
-        .speaker-checklist input[type="checkbox"] { accent-color: var(--rc-amber); width: 14px; height: 14px; }
         .empty-card { background: linear-gradient(160deg, rgba(20,26,37,0.8), rgba(13,17,25,0.8)); border: 1px dashed rgba(245,158,11,0.3); border-radius: 16px; padding: 20px; display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; color: var(--rc-muted); font-size: 13px; }
         .hint { font-size: 11px; color: var(--rc-muted); line-height: 1.4; }
         .muted-block { opacity: 0.55; }
@@ -2866,6 +2867,28 @@ class RuneCastPanel extends HTMLElement {
           transition: border-color 0.14s ease, background 0.14s ease;
         }
         .cmd-btn svg { width: 15px; height: 15px; flex-shrink: 0; }
+        .media-link-card { flex-direction: row !important; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; margin-bottom: 14px; }
+        .media-list { display: flex; flex-direction: column; gap: 8px; }
+        .media-row { border: 1px solid rgba(var(--rc-ink), 0.1); border-radius: 12px; background: var(--rc-inset); padding: 10px 12px; }
+        .media-row.is-open { border-color: rgba(245,158,11,0.5); }
+        .media-row-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+        .media-row-icon { color: var(--rc-amber-hi); display: inline-flex; }
+        .media-row-text { flex: 1 1 200px; min-width: 0; display: flex; flex-direction: column; gap: 2px; overflow-wrap: anywhere; }
+        .media-row-text strong { font-size: 14px; color: var(--rc-text); }
+        .media-row-text span { font-size: 12px; color: var(--rc-muted); }
+        .media-warn, .media-row-text .media-warn { font-size: 12px; color: var(--t-red); }
+        .media-test { font-size: 12px; font-weight: 600; color: var(--t-green); }
+        .media-test:not(:empty) { margin-top: 8px; }
+        .media-test.is-bad { color: var(--t-red); }
+        .media-row-form { margin-top: 12px; padding-top: 12px; border-top: 1px solid rgba(var(--rc-ink), 0.08); display: flex; flex-direction: column; gap: 10px; }
+        .media-suggest { display: flex; flex-direction: column; gap: 10px; }
+        .media-suggest-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+        .media-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+        .media-chip { font: inherit; font-size: 13px; font-weight: 600; text-align: left; padding: 8px 12px; border-radius: 999px; border: 1px dashed rgba(var(--rc-ink), 0.3); background: transparent; color: var(--rc-text); cursor: pointer; }
+        .media-chip:hover, .media-chip:focus-visible { border-color: var(--rc-amber); background: rgba(245,158,11,0.12); }
+        .media-chip span { color: var(--rc-muted); font-weight: 500; }
+        .media-intro { font-size: 13px; line-height: 1.5; color: var(--rc-text); padding: 12px 14px; border-radius: 12px; background: rgba(245,158,11,0.1); border: 1px solid rgba(245,158,11,0.3); }
+        .link-btn { font: inherit; font-size: 12px; font-weight: 600; align-self: flex-start; padding: 4px 0; border: none; background: none; color: var(--rc-amber-hi); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
         .hub-grid { display: flex; flex-direction: column; gap: 14px; }
         .hub-scope-card {
           background: var(--rc-inset);
@@ -3040,6 +3063,7 @@ class RuneCastPanel extends HTMLElement {
           border: 1px solid var(--scope-color, var(--rc-amber));
           background: rgba(var(--rc-ink), 0.04);
         }
+        :host(:not([data-theme="light"])) .scope-pill { color: color-mix(in srgb, var(--scope-color, var(--rc-amber)) 72%, #ffffff); }
       </style>
       <div class="hex-backdrop">
         <div class="hero">
@@ -4276,6 +4300,10 @@ class RuneCastPanel extends HTMLElement {
           ? formatActionSpecClient(rawEntityId, defaultVerb)
           : String(rawEntityId || "").trim();
         if (hidden) hidden.value = nextVal;
+        if (draftField === "video_player" && this._settingsDraft) {
+          // No screen means no films or TV in this room
+          this._settingsDraft.video_enabled = Boolean(nextVal);
+        }
         if (draftField && this._settingsDraft) {
           this._settingsDraft[draftField] = nextVal;
           this._settingsDirty = true;
@@ -4289,6 +4317,7 @@ class RuneCastPanel extends HTMLElement {
           }
         }
         closeAll();
+        hidden?.dispatchEvent(new Event("change"));
         if (rerender || showVerb || draftField || studioField) {
           this._renderBody();
         }
@@ -4632,7 +4661,7 @@ class RuneCastPanel extends HTMLElement {
     const blockedBanner = blocked
       ? `
         <div class="blocked-callout" role="status">
-          <div><strong>${escapeHtml(blocked.label)} shards are turned off on ${escapeHtml(dev.name)}</strong>This card was read, but it won't do anything here.</div>
+          <div><strong>${blocked.noScreen ? `No screen is chosen for ${escapeHtml(dev.name)}` : `${escapeHtml(blocked.label)} shards are turned off on ${escapeHtml(dev.name)}`}</strong>This card was read, but it won't do anything here.</div>
           <button type="button" class="btn btn-sm" data-open-subtab="${escapeHtml(blocked.subtab)}">Open Settings</button>
         </div>
       `
@@ -4902,7 +4931,6 @@ class RuneCastPanel extends HTMLElement {
     if (!this._settingsDraft) this._initDraftForDevice(dev);
     const d = this._settingsDraft;
     const hub = this._data?.hub || {};
-    const players = this._data?.media_players || [];
     const lights = this._data?.lights || [];
     const preActions = this._data?.pre_video_actions || [];
     const volText = Number(d.default_volume || 0) > 0 ? `${d.default_volume}%` : "Off";
@@ -4996,14 +5024,15 @@ class RuneCastPanel extends HTMLElement {
         </label>
         <div class="form-grid${d.audio_enabled ? "" : " muted-block"}">
           <div class="field">
-            <label>Target Speaker</label>
+            <label>Speaker</label>
             ${this._renderEntityPicker({
               pickerId: "audio_target_player",
-              items: players,
+              items: this._roomMediaItems("speakers", dev, d.target_player),
               value: d.target_player,
-              blankLabel: "Select a media player…",
+              blankLabel: "Choose a speaker…",
               draftField: "target_player",
             })}
+            <button type="button" class="link-btn" data-open-media-setup="device">Manage speakers &amp; screens</button>
           </div>
           <div class="field">
             <div class="slider-head">
@@ -5029,6 +5058,10 @@ class RuneCastPanel extends HTMLElement {
       `;
     } else if (this._settingsSubTab === "video") {
       const tvPowers = this._data?.tv_power_entities || [];
+      const setup = this._mediaSetup();
+      const noScreen = d.video_enabled && !d.video_player && (dev.needs_screen || Boolean(dev.video_player));
+      // A screen in the saved list has its own "Also turn on" setting
+      const screenListed = !d.video_player || (setup.saved && setup.screens.some((r) => r.entity_id === d.video_player));
       bodyHtml = `
         <label class="toggle-row">
           <span>Enable Video &amp; TV Shards <span style="color:var(--rc-muted);font-size:11px">(Plex films, next episode, random episode)</span></span>
@@ -5037,20 +5070,26 @@ class RuneCastPanel extends HTMLElement {
         <div style="display:flex;flex-direction:column;gap:14px" class="${d.video_enabled ? "" : "muted-block"}">
           <div class="video-scope-card" style="--scope-color:#F59E0B">
             <div class="video-scope-head">
-              <span class="video-scope-title">${MONOLINE_ICONS.controls} Shared Player &amp; Timeout</span>
+              <span class="video-scope-title">${MONOLINE_ICONS.controls} Screen &amp; Timeout</span>
               <span class="scope-pill">Both Films &amp; TV</span>
             </div>
             <div class="form-grid">
               <div class="field">
-                <label>Video / TV Player</label>
+                <label>Screen</label>
                 ${this._renderEntityPicker({
                   pickerId: "video_player",
-                  items: players,
+                  items: this._roomMediaItems("screens", dev, d.video_player),
                   value: d.video_player,
-                  blankLabel: "None (use Target Speaker)",
+                  blankLabel: "No screen (films & TV off)",
                   draftField: "video_player",
                 })}
+                ${noScreen ? `<span class="media-warn" role="status">Choose a screen, or film and TV cards won't play here.</span>` : ""}
+                <button type="button" class="link-btn" data-open-media-setup="device">Manage speakers &amp; screens</button>
               </div>
+              ${
+                screenListed
+                  ? ""
+                  : `
               <div class="field">
                 <label>TV Power Entity (Optional)</label>
                 ${this._renderEntityPicker({
@@ -5060,7 +5099,8 @@ class RuneCastPanel extends HTMLElement {
                   blankLabel: "None (rely on HDMI-CEC)",
                   draftField: "tv_power_entity",
                 })}
-              </div>
+              </div>`
+              }
               <div class="field">
                 <label>Pause Timeout before Auto-Off (min, 0 = never)</label>
                 <input type="number" min="0" max="180" step="1" data-draft-num="video_end_timeout" value="${escapeHtml(d.video_end_timeout)}" />
@@ -5374,15 +5414,431 @@ class RuneCastPanel extends HTMLElement {
     `;
   }
 
+  // ---- Speakers & Screens -------------------------------------------------
+
+  _mediaSetup() {
+    return this._data?.media_setup || { saved: false, speakers: [], screens: [], suggested: {}, areas: [] };
+  }
+
+  _areaName(areaId) {
+    return (this._mediaSetup().areas || []).find((a) => a.id === areaId)?.name || "";
+  }
+
+  // Short dropdown list for a reader: its own room first, then the rest by name
+  _roomMediaItems(role, dev, current) {
+    const setup = this._mediaSetup();
+    const rows = [...(setup[role] || [])];
+    if (!setup.saved && !setup.filtered) rows.push(...(setup.suggested?.[role] || []));
+    if (current && !rows.some((r) => r.entity_id === current)) {
+      rows.push({ entity_id: current, name: this._playerName(current), area_id: "", unlisted: true });
+    }
+    const here = (r) => Boolean(dev?.area_id && r.area_id === dev.area_id);
+    return rows
+      .sort((a, b) => here(b) - here(a) || a.name.localeCompare(b.name))
+      .map((r) => ({
+        entity_id: r.entity_id,
+        name: r.name,
+        kind: r.unlisted && setup.saved ? "Not in your list" : here(r) ? "This room" : this._areaName(r.area_id),
+      }));
+  }
+
+  _openMediaSetup(returnTo) {
+    const setup = this._mediaSetup();
+    if (!this._mediaDirty || !this._mediaDraft) {
+      this._mediaDraft = structuredClone({ speakers: setup.speakers || [], screens: setup.screens || [] });
+      this._mediaDirty = false;
+      this._mediaOpenRow = "";
+    }
+    this._mediaTests = {};
+    this._mediaReturn = returnTo;
+    this._view = "media";
+    this._renderBody();
+  }
+
+  _mediaUsers(role, id) {
+    const saved = (this._mediaSetup()[role] || []).find((r) => r.id === id);
+    if (!saved) return [];
+    const field = role === "speakers" ? "target_player" : "video_player";
+    return this._allDevices().filter((d) => d[field] === saved.entity_id).map((d) => d.name);
+  }
+
+  _renderMediaRow(role, row, idx) {
+    const key = `${role}:${row.id}`;
+    const open = this._mediaOpenRow === key;
+    const isScreen = role === "screens";
+    const test = this._mediaTests?.[key];
+    const users = this._mediaUsers(role, row.id);
+    const field = (name) => `media:${role}:${idx}:${name}`;
+    const kinds = { apple_tv: "Apple TV", android_tv: "Android / Google TV", direct: "Plex directly" };
+    const sub = [
+      this._areaName(row.area_id) || "No room",
+      isScreen ? kinds[row.kind] : "",
+      users.length ? `Used by ${users.join(", ")}` : "Not used yet",
+    ].filter(Boolean);
+    const areas = this._mediaSetup().areas || [];
+    const players = this._data.all_media_players || [];
+    const missing = !this._stateObj(row.entity_id);
+
+    const form = !open
+      ? ""
+      : `
+      <div class="media-row-form">
+        <div class="form-grid">
+          <div class="field">
+            <label for="${escapeHtml(field("name"))}">Name</label>
+            <input type="text" id="${escapeHtml(field("name"))}" name="${escapeHtml(field("name"))}" maxlength="60" value="${escapeHtml(row.name)}" />
+          </div>
+          <div class="field">
+            <label for="${escapeHtml(field("area_id"))}">Room</label>
+            <select id="${escapeHtml(field("area_id"))}" name="${escapeHtml(field("area_id"))}">
+              <option value="">No room</option>
+              ${areas.map((a) => `<option value="${escapeHtml(a.id)}"${a.id === row.area_id ? " selected" : ""}>${escapeHtml(a.name)}</option>`).join("")}
+            </select>
+          </div>
+          <div class="field">
+            <label>${isScreen ? "TV or box" : "Player"}</label>
+            ${this._renderEntityPicker({
+              pickerId: field("entity_id"),
+              items: players,
+              value: row.entity_id,
+              blankLabel: "Choose a player…",
+              formName: field("entity_id"),
+            })}
+          </div>
+          ${
+            !isScreen
+              ? ""
+              : `
+          <div class="field">
+            <label for="${escapeHtml(field("kind"))}">How it plays films</label>
+            <select id="${escapeHtml(field("kind"))}" name="${escapeHtml(field("kind"))}">
+              <option value="apple_tv"${row.kind === "apple_tv" ? " selected" : ""}>Plex on an Apple TV</option>
+              <option value="android_tv"${row.kind === "android_tv" ? " selected" : ""}>Plex on an Android or Google TV</option>
+              <option value="direct"${row.kind === "direct" ? " selected" : ""}>This player is Plex already</option>
+            </select>
+          </div>
+          ${
+            row.kind === "direct"
+              ? ""
+              : `
+          <div class="field">
+            <label>Remote</label>
+            ${this._renderEntityPicker({
+              pickerId: field("remote"),
+              items: this._data.remotes || [],
+              value: row.remote,
+              blankLabel: "Find automatically",
+              formName: field("remote"),
+            })}
+          </div>
+          <div class="field">
+            <label>Plex app on this screen</label>
+            ${this._renderEntityPicker({
+              pickerId: field("plex_player"),
+              items: this._mediaSetup().plex_players || [],
+              value: row.plex_player,
+              blankLabel: "Find automatically",
+              formName: field("plex_player"),
+            })}
+          </div>`
+          }
+          <div class="field">
+            <label>Also turn on (optional)</label>
+            ${this._renderEntityPicker({
+              pickerId: field("power_entity"),
+              items: this._data.tv_power_entities || [],
+              value: row.power_entity,
+              blankLabel: "Nothing",
+              formName: field("power_entity"),
+            })}
+          </div>`
+          }
+        </div>
+        ${
+          isScreen && row.kind !== "direct"
+            ? `<span class="hint">If you have more than one ${row.kind === "apple_tv" ? "Apple TV" : "Android TV"}, choose the Plex app too, so films start on the right one.</span>`
+            : ""
+        }
+      </div>`;
+
+    return `
+      <div class="media-row${open ? " is-open" : ""}" data-media-row="${escapeHtml(key)}">
+        <div class="media-row-head">
+          <span class="media-row-icon">${isScreen ? MONOLINE_ICONS.tv : MONOLINE_ICONS.music}</span>
+          <div class="media-row-text">
+            <strong>${escapeHtml(row.name)}</strong>
+            <span>${escapeHtml(sub.join(" · "))}</span>
+            ${missing ? `<span class="media-warn">Home Assistant can't find this player. Edit it to choose another.</span>` : ""}
+          </div>
+          <div class="btn-row">
+            <button type="button" class="btn btn-sm" data-media-test="${escapeHtml(key)}" ${test?.busy ? "disabled" : ""} aria-label="Test ${escapeHtml(row.name)}">${test?.busy ? "Testing…" : "Test"}</button>
+            <button type="button" class="btn btn-sm" data-media-edit="${escapeHtml(key)}" aria-expanded="${open}" aria-label="${open ? "Close" : "Edit"} ${escapeHtml(row.name)}">${open ? "Close" : "Edit"}</button>
+            <button type="button" class="btn btn-sm btn-danger" data-media-remove="${escapeHtml(key)}" aria-label="Remove ${escapeHtml(row.name)}">Remove</button>
+          </div>
+        </div>
+        <div class="media-test${test?.ok === false ? " is-bad" : ""}" role="status">${escapeHtml(test?.message || "")}</div>
+        ${form}
+      </div>`;
+  }
+
+  _renderMediaSection(role) {
+    const isScreen = role === "screens";
+    const rows = this._mediaDraft[role];
+    const used = new Set(rows.map((r) => r.entity_id));
+    const setup = this._mediaSetup();
+    // After a save, anything removed is offered again
+    const suggestions = (setup.suggested?.[role] || []).filter((r) => !used.has(r.entity_id));
+    const noun = isScreen ? "screen" : "speaker";
+    const others = (this._data.all_media_players || []).filter((p) => !used.has(p.entity_id));
+    return `
+      <div class="hub-scope-card" style="--scope-color:${isScreen ? "#8B5CF6" : "#F59E0B"}">
+        <div class="video-scope-head">
+          <span class="video-scope-title">${isScreen ? MONOLINE_ICONS.tv : MONOLINE_ICONS.music} ${isScreen ? "Screens" : "Speakers"}</span>
+          <span class="scope-pill">${rows.length} in your list</span>
+        </div>
+        ${rows.length ? `<div class="media-list">${rows.map((r, i) => this._renderMediaRow(role, r, i)).join("")}</div>` : `<span class="hint">No ${noun}s yet. Add one below.</span>`}
+        ${
+          suggestions.length
+            ? `
+        <div class="media-suggest">
+          <div class="media-suggest-head">
+            <h3 class="settings-heading">Suggested</h3>
+            ${suggestions.length > 1 ? `<button type="button" class="btn btn-sm" data-media-add-all="${role}">Add all ${suggestions.length}</button>` : ""}
+          </div>
+          <div class="media-chips">
+            ${suggestions
+              .map((r) => {
+                const room = this._areaName(r.area_id);
+                return `<button type="button" class="media-chip" data-media-add="${role}" data-entity="${escapeHtml(r.entity_id)}">+ ${escapeHtml(r.name)}${room ? ` <span>${escapeHtml(room)}</span>` : ""}</button>`;
+              })
+              .join("")}
+          </div>
+        </div>`
+            : ""
+        }
+        <div class="field">
+          <label>Add another ${noun}</label>
+          ${this._renderEntityPicker({
+            pickerId: `media_new_${role}`,
+            items: others,
+            value: "",
+            blankLabel: "Search every player in Home Assistant…",
+            formName: `media-new:${role}`,
+          })}
+        </div>
+      </div>`;
+  }
+
+  _renderMediaView() {
+    const setup = this._mediaSetup();
+    return `
+      <div class="detail-bar">
+        <div class="detail-head">
+          <button type="button" class="btn" id="mediaBackBtn">${TRANSPORT_ICONS.back} ${this._mediaReturn === "device" ? "Device" : "Hub Settings"}</button>
+          <div>
+            <h2>Speakers &amp; Screens</h2>
+            <p>Set each one up once, then pick it from a short list on every device</p>
+          </div>
+        </div>
+      </div>
+      <div class="hub-grid">
+        ${setup.saved ? "" : `<div class="media-intro">Your devices already use the players listed here. Add any others you want, rename them if you like, then save.</div>`}
+        ${this._renderMediaSection("speakers")}
+        ${this._renderMediaSection("screens")}
+        <div class="save-bar" style="padding:14px 18px;border-radius:14px;background:var(--rc-surface);border:1px solid var(--rc-border-subtle)">
+          <div>${this._mediaDirty ? `<span class="chip chip-dirty">Unsaved changes</span>` : `<span class="hint">${setup.saved ? "Saved" : "Not saved yet"}</span>`}</div>
+          <div class="btn-row">
+            <button class="btn" type="button" id="mediaCancelBtn">Cancel</button>
+            <button class="btn btn-primary" type="button" id="mediaSaveBtn">Save list</button>
+          </div>
+        </div>
+      </div>`;
+  }
+
+  _bindMediaView() {
+    const root = this.shadowRoot;
+    root.querySelectorAll("[data-open-media-setup]").forEach((btn) => {
+      btn.addEventListener("click", () => this._openMediaSetup(btn.dataset.openMediaSetup));
+    });
+    if (this._view !== "media" || !this._mediaDraft) return;
+
+    const find = (key) => {
+      const [role, ...rest] = key.split(":");
+      const id = rest.join(":");
+      return { role, id, row: this._mediaDraft[role].find((r) => r.id === id) };
+    };
+    const changed = () => {
+      this._mediaDirty = true;
+      this._renderBody();
+    };
+    const add = (role, entityId) => {
+      const known = (this._mediaSetup().suggested?.[role] || []).find((r) => r.entity_id === entityId);
+      const info = (this._data.all_media_players || []).find((p) => p.entity_id === entityId);
+      const list = this._mediaDraft[role];
+      const id = list.some((r) => r.id === entityId) ? `${entityId}#${Date.now()}` : entityId;
+      list.push(
+        known
+          ? { ...known, id }
+          : {
+              id,
+              entity_id: entityId,
+              name: info?.name || entityId,
+              area_id: info?.area_id || "",
+              ...(role === "screens"
+                ? {
+                    kind: info?.screen_kind || "direct",
+                    remote: "",
+                    plex_player: "",
+                    power_entity: "",
+                  }
+                : {}),
+            }
+      );
+      return `${role}:${id}`;
+    };
+    const leave = () => {
+      this._mediaDirty = false;
+      this._mediaDraft = null;
+      this._view = this._mediaReturn === "device" && this._findDevice(this._selectedDeviceId) ? "device" : "hub";
+      this._renderBody();
+    };
+
+    root.getElementById("mediaBackBtn")?.addEventListener("click", () => {
+      if (this._mediaDirty && !confirm("Leave without saving your changes?")) return;
+      leave();
+    });
+    root.getElementById("mediaCancelBtn")?.addEventListener("click", leave);
+    root.querySelectorAll("[data-media-edit]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const key = btn.dataset.mediaEdit;
+        this._mediaOpenRow = this._mediaOpenRow === key ? "" : key;
+        this._renderBody();
+        this.shadowRoot.querySelector(`[data-media-edit="${CSS.escape(key)}"]`)?.focus();
+      })
+    );
+    root.querySelectorAll("[data-media-remove]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const { role, id, row } = find(btn.dataset.mediaRemove);
+        const users = this._mediaUsers(role, id);
+        if (users.length) {
+          this._showToast(`${row.name} is used by ${users.join(", ")}. Choose another there first.`, true);
+          return;
+        }
+        this._mediaDraft[role] = this._mediaDraft[role].filter((r) => r !== row);
+        changed();
+      })
+    );
+    root.querySelectorAll("[data-media-add]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        add(btn.dataset.mediaAdd, btn.dataset.entity);
+        changed();
+      })
+    );
+    root.querySelectorAll("[data-media-add-all]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const role = btn.dataset.mediaAddAll;
+        const used = new Set(this._mediaDraft[role].map((r) => r.entity_id));
+        for (const r of this._mediaSetup().suggested?.[role] || []) {
+          if (!used.has(r.entity_id)) add(role, r.entity_id);
+        }
+        changed();
+      })
+    );
+    root.querySelectorAll('[name^="media-new:"]').forEach((el) =>
+      el.addEventListener("change", () => {
+        if (!el.value) return;
+        this._mediaOpenRow = add(el.name.split(":")[1], el.value);
+        changed();
+      })
+    );
+    root.querySelectorAll('[name^="media:"]').forEach((el) => {
+      const [, role, idx, name] = el.name.split(":");
+      const row = this._mediaDraft[role][Number(idx)];
+      if (name === "name") {
+        el.addEventListener("input", () => {
+          row.name = el.value;
+          this._mediaDirty = true;
+          const bar = root.querySelector(".save-bar > div:first-child");
+          if (bar) bar.innerHTML = `<span class="chip chip-dirty">Unsaved changes</span>`;
+        });
+        return;
+      }
+      el.addEventListener("change", () => {
+        if (name === "entity_id") {
+          const clash = this._mediaDraft[role].some((r) => r !== row && r.entity_id === el.value);
+          if (!el.value || clash) {
+            if (clash) this._showToast("That player is already in your list", true);
+            this._renderBody();
+            return;
+          }
+          // These belonged to the old player
+          if (role === "screens") {
+            const info = (this._data.all_media_players || []).find((p) => p.entity_id === el.value);
+            Object.assign(row, { remote: "", plex_player: "", kind: info?.screen_kind || "direct" });
+          }
+        }
+        row[name] = el.value;
+        changed();
+      });
+    });
+    root.querySelectorAll("[data-media-test]").forEach((btn) =>
+      btn.addEventListener("click", async () => {
+        const key = btn.dataset.mediaTest;
+        const { role, row } = find(key);
+        const isScreen = role === "screens";
+        const tests = this._mediaTests;
+        tests[key] = {
+          busy: true,
+          message: !isScreen ? "Playing a short sound…" : row.kind === "direct" ? "Checking…" : "Opening Plex. This can take up to 90 seconds…",
+        };
+        this._renderBody();
+        try {
+          const res = await this._hass.callWS({ type: "runecast/test_media", role: isScreen ? "screen" : "speaker", item: row });
+          tests[key] = { ok: res.ok, message: res.message };
+        } catch (err) {
+          tests[key] = { ok: false, message: err?.message || "The test didn't work" };
+        }
+        // Only touch the result, so typing elsewhere on the page isn't interrupted
+        const host = this.shadowRoot.querySelector(`[data-media-row="${CSS.escape(key)}"]`);
+        if (this._view !== "media" || !host) return;
+        const out = host.querySelector(".media-test");
+        out.textContent = tests[key].message;
+        out.classList.toggle("is-bad", !tests[key].ok);
+        const testBtn = host.querySelector("[data-media-test]");
+        testBtn.disabled = false;
+        testBtn.textContent = "Test";
+      })
+    );
+    root.getElementById("mediaSaveBtn")?.addEventListener("click", async (ev) => {
+      const blank = [...this._mediaDraft.speakers, ...this._mediaDraft.screens].find((r) => !r.name.trim());
+      if (blank) {
+        this._showToast("Every speaker and screen needs a name", true);
+        return;
+      }
+      ev.currentTarget.disabled = true;
+      try {
+        await this._hass.callWS({ type: "runecast/save_media_setup", ...this._mediaDraft });
+        // Keep unsaved device settings pointing at a player that was swapped
+        for (const [role, field] of [["speakers", "target_player"], ["screens", "video_player"]]) {
+          const old = (this._mediaSetup()[role] || []).find((r) => r.entity_id === this._settingsDraft?.[field]);
+          const now = old && this._mediaDraft[role].find((r) => r.id === old.id);
+          if (now) this._settingsDraft[field] = now.entity_id;
+        }
+        this._showToast("Speakers & Screens saved");
+        leave();
+        await this._loadOverview();
+      } catch (err) {
+        this._showToast(`Error: ${err?.message || "Save failed"}`, true);
+        this._renderBody();
+      }
+    });
+  }
+
   _renderHubView() {
     const hub = this._data.hub;
-    const allPlayers = this._data.all_media_players || this._data.media_players || [];
-    const filteredPlayers = this._data.media_players || allPlayers;
     const lights = this._data.lights || [];
-    const remotes = this._data.remotes || [];
     const buttons = this._data.buttons || [];
-    const allowedSet = new Set(hub.allowed_players || []);
-    const isCustomFilter = allowedSet.size > 0;
+    const setup = this._mediaSetup();
 
     return `
       <div class="detail-bar">
@@ -5395,10 +5851,17 @@ class RuneCastPanel extends HTMLElement {
         </div>
         <button type="button" class="btn" id="hubOpenDefaultsBtn">🎨 Default Shard Styles</button>
       </div>
+      <div class="hub-scope-card media-link-card" style="--scope-color:#22C55E">
+        <div class="media-row-text">
+          <strong>Speakers &amp; Screens</strong>
+          <span>${setup.saved ? `${setup.speakers.length} speaker${setup.speakers.length === 1 ? "" : "s"} and ${setup.screens.length} screen${setup.screens.length === 1 ? "" : "s"} set up` : "Choose the speakers and TVs your cards can play on, and test them"}</span>
+        </div>
+        <button type="button" class="btn${setup.saved ? "" : " btn-primary"}" data-open-media-setup="hub">${setup.saved ? "Manage" : "Set up"}</button>
+      </div>
       <form id="hubSettingsForm" class="hub-grid">
         <div class="hub-scope-card" style="--scope-color:#F59E0B">
           <div class="video-scope-head">
-            <span class="video-scope-title">${MONOLINE_ICONS.music} Audio &amp; Speaker Filter</span>
+            <span class="video-scope-title">${MONOLINE_ICONS.music} Audio Defaults</span>
             <span class="scope-pill">System Default</span>
           </div>
           <div class="form-grid">
@@ -5406,7 +5869,7 @@ class RuneCastPanel extends HTMLElement {
               <label>Default Speaker</label>
               ${this._renderEntityPicker({
                 pickerId: "hub_default_player",
-                items: filteredPlayers,
+                items: this._roomMediaItems("speakers", null, hub.default_player),
                 value: hub.default_player,
                 blankLabel: "Select a media player…",
                 formName: "default_player",
@@ -5424,27 +5887,6 @@ class RuneCastPanel extends HTMLElement {
               <span class="toggle-track"></span>
             </span>
           </label>
-          <div class="field">
-            <label>Speaker Dropdown Filter</label>
-            <div class="filter-mode-row">
-              <label><input type="radio" name="filter_mode" value="auto" ${!isCustomFilter ? "checked" : ""} /> Auto (Music Assistant + TVs)</label>
-              <label><input type="radio" name="filter_mode" value="custom" ${isCustomFilter ? "checked" : ""} /> Custom speaker list</label>
-            </div>
-            <div id="allowedPlayersWrap" style="display:${isCustomFilter ? "flex" : "none"};flex-direction:column;gap:8px;margin-top:8px">
-              <input type="text" class="lib-search" id="hubSpeakerSearch" placeholder="Filter speakers by name or entity ID…" />
-              <div class="speaker-checklist" id="allowedPlayersList">
-                ${allPlayers
-                  .map(
-                    (p) => `
-                  <label data-speaker-row="${escapeHtml(`${p.name} ${p.entity_id}`.toLowerCase())}">
-                    <input type="checkbox" name="allowed_player" value="${escapeHtml(p.entity_id)}" ${allowedSet.has(p.entity_id) ? "checked" : ""} />
-                    <span>${escapeHtml(p.name)} <span class="muted-id">(${escapeHtml(p.entity_id)})</span></span>
-                  </label>`
-                  )
-                  .join("")}
-              </div>
-            </div>
-          </div>
         </div>
 
         <div class="hub-scope-card" style="--scope-color:#8B5CF6">
@@ -5460,16 +5902,6 @@ class RuneCastPanel extends HTMLElement {
             <div class="field">
               <label>Plex TV Library</label>
               <input type="text" name="plex_tv_library" value="${escapeHtml(hub.plex_tv_library)}" />
-            </div>
-            <div class="field">
-              <label>Apple TV Remote</label>
-              ${this._renderEntityPicker({
-                pickerId: "hub_apple_tv_remote",
-                items: remotes,
-                value: hub.apple_tv_remote,
-                blankLabel: "None",
-                formName: "apple_tv_remote",
-              })}
             </div>
             <div class="field">
               <label>Plex Scan Clients Button</label>
@@ -6337,6 +6769,8 @@ class RuneCastPanel extends HTMLElement {
         ? this._renderDeviceDetail()
         : this._view === "hub"
         ? this._renderHubView()
+        : this._view === "media" && this._mediaDraft
+        ? this._renderMediaView()
         : this._view === "library"
         ? this._renderLibraryView()
         : this._view === "shard_detail"
@@ -6425,6 +6859,7 @@ class RuneCastPanel extends HTMLElement {
 
   _bindEvents() {
     this._bindEntityPickers();
+    this._bindMediaView();
 
     this.shadowRoot.querySelectorAll("[data-stop-tile]").forEach((el) => {
       el.addEventListener("click", (ev) => ev.stopPropagation());
@@ -6736,46 +7171,18 @@ class RuneCastPanel extends HTMLElement {
     }
     const hubForm = this.shadowRoot.getElementById("hubSettingsForm");
     if (hubForm) {
-      const wrap = hubForm.querySelector("#allowedPlayersWrap");
-      const spkSearch = hubForm.querySelector("#hubSpeakerSearch");
-      hubForm.querySelectorAll('input[name="filter_mode"]').forEach((radio) => {
-        radio.addEventListener("change", () => {
-          if (wrap) {
-            wrap.style.display =
-              hubForm.querySelector('input[name="filter_mode"]:checked')?.value === "custom"
-                ? "flex"
-                : "none";
-          }
-        });
-      });
-      if (spkSearch) {
-        spkSearch.addEventListener("input", () => {
-          const q = spkSearch.value.trim().toLowerCase();
-          hubForm.querySelectorAll("[data-speaker-row]").forEach((row) => {
-            row.style.display = !q || (row.dataset.speakerRow || "").includes(q) ? "flex" : "none";
-          });
-        });
-      }
       hubForm.addEventListener("submit", async (ev) => {
         ev.preventDefault();
         const fd = new FormData(hubForm);
-        const allowedPlayers =
-          String(fd.get("filter_mode") || "auto") === "custom"
-            ? Array.from(hubForm.querySelectorAll('input[name="allowed_player"]:checked')).map(
-                (el) => el.value
-              )
-            : [];
         try {
           await this._hass.callWS({
             type: "runecast/save_hub",
             default_player: String(fd.get("default_player") || ""),
-            allowed_players: allowedPlayers,
             led_light: String(fd.get("led_light") || "") || null,
             runebound_mode: Boolean(hubForm.querySelector('[name="runebound_mode"]')?.checked),
             debounce_seconds: Number(fd.get("debounce_seconds") || 0),
             plex_films_library: String(fd.get("plex_films_library") || ""),
             plex_tv_library: String(fd.get("plex_tv_library") || ""),
-            apple_tv_remote: String(fd.get("apple_tv_remote") || "") || null,
             plex_scan_button: String(fd.get("plex_scan_button") || "") || null,
           });
           this._view = "overview";

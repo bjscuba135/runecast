@@ -55,6 +55,8 @@ from .const import (
     CONF_READER_VIDEO_PLAYER,
     CONF_READER_VOLUME,
     CONF_READERS,
+    CONF_SCREENS,
+    CONF_SPEAKERS,
     CONF_RUNEBOUND_MODE,
     DEFAULT_DEBOUNCE_SECONDS,
     DEFAULT_LED_FLASH_SECONDS,
@@ -310,8 +312,9 @@ class RuneCastConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             updated: dict[str, Any] = dict(user_input)
             updated.setdefault(CONF_ALLOWED_PLAYERS, [])
-            if CONF_READERS in entry.options:
-                updated[CONF_READERS] = dict(entry.options[CONF_READERS])
+            for key in (CONF_READERS, CONF_SPEAKERS, CONF_SCREENS):
+                if key in entry.options:
+                    updated[key] = entry.options[key]
             return self.async_update_reload_and_abort(entry, options=updated)
 
         merged: dict[str, Any] = {**entry.data, **entry.options}
@@ -483,8 +486,9 @@ class RuneCastOptionsFlow(OptionsFlow):
         if user_input is not None:
             updated: dict[str, Any] = dict(user_input)
             updated.setdefault(CONF_ALLOWED_PLAYERS, [])
-            if CONF_READERS in self.config_entry.options:
-                updated[CONF_READERS] = dict(self.config_entry.options[CONF_READERS])
+            for key in (CONF_READERS, CONF_SPEAKERS, CONF_SCREENS):
+                if key in self.config_entry.options:
+                    updated[key] = self.config_entry.options[key]
             return self.async_create_entry(title="", data=updated)
 
         return self.async_show_form(

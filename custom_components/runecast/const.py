@@ -9,7 +9,7 @@ FLASHER_URL = "https://bjscuba135.github.io/runecast/"
 PANEL_URL_PATH = "runecast"
 PANEL_STATIC_URL = "/runecast-static/runecast-panel.js"
 PANEL_ICONS_URL = "/runecast-static/icons"
-PANEL_VERSION = "0.1.0-beta.38"
+PANEL_VERSION = "0.1.0-beta.39"
 # Reader/writer firmware this release expects. Keep in step with
 # `runecast_firmware_version` in esphome/packages/runecast-reader.yaml.
 LATEST_FIRMWARE_VERSION = "0.2.0"
@@ -18,6 +18,8 @@ LATEST_FIRMWARE_VERSION = "0.2.0"
 CONF_NAME = "name"
 CONF_DEFAULT_PLAYER = "default_player"
 CONF_ALLOWED_PLAYERS = "allowed_players"
+CONF_SPEAKERS = "speakers"
+CONF_SCREENS = "screens"
 CONF_LED_LIGHT = "led_light"
 CONF_RUNEBOUND_MODE = "runebound_mode"
 CONF_DEBOUNCE_SECONDS = "debounce_seconds"
@@ -97,6 +99,7 @@ DEFAULT_PLEX_TV_LIBRARY = "TV programmes"
 
 MAX_NDEF_BYTES = 220
 APPLE_TV_WAIT_SECONDS = 90
+PLEX_ANDROID_APP = "com.plexapp.android"
 APPLE_TV_POLL_SECONDS = 2
 
 # Service names

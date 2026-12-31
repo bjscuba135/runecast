@@ -97,6 +97,54 @@ def get_filtered_media_players(
     )
 
 
+def describe_media_players(hass: HomeAssistant) -> list[dict[str, str]]:
+    """Describe every media player well enough to suggest speakers and screens."""
+    ent_reg = er.async_get(hass)
+    dev_reg = dr.async_get(hass)
+    players: list[dict[str, str]] = []
+    for st in hass.states.async_all("media_player"):
+        ent = ent_reg.async_get(st.entity_id)
+        if ent is not None and ent.hidden_by is not None:
+            continue
+        platform = ent.platform if ent is not None else ""
+        device = (
+            dev_reg.async_get(ent.device_id)
+            if ent is not None and ent.device_id
+            else None
+        )
+        friendly = str(st.attributes.get("friendly_name") or st.entity_id)
+        name = (ent.name if ent is not None else None) or friendly
+        if device is not None and platform != "plex" and not ent.name:
+            name = device.name_by_user or device.name or friendly
+        remote = ""
+        if device is not None and platform in {"apple_tv", "androidtv_remote"}:
+            remote = next(
+                (
+                    item.entity_id
+                    for item in er.async_entries_for_device(ent_reg, device.id)
+                    if item.domain == "remote"
+                ),
+                "",
+            )
+        players.append(
+            {
+                "entity_id": st.entity_id,
+                "name": str(name),
+                "platform": platform,
+                "model": str((device.model if device is not None else None) or ""),
+                "area_id": str(
+                    (ent.area_id if ent is not None else None)
+                    or (device.area_id if device is not None else None)
+                    or ""
+                ),
+                "device_class": str(st.attributes.get("device_class") or ""),
+                "state": st.state,
+                "remote": remote,
+            }
+        )
+    return players
+
+
 def discover_rune_devices(
     hass: HomeAssistant,
     configured_readers: dict[str, Any] | None = None,

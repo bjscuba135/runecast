@@ -17,7 +17,11 @@ from homeassistant.components import frontend, panel_custom, websocket_api
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.helpers import (
+    area_registry as ar,
+    device_registry as dr,
+    entity_registry as er,
+)
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.dispatcher import (
     async_dispatcher_connect,
@@ -67,6 +71,8 @@ from .const import (
     CONF_READER_VIDEO_PLAYER,
     CONF_READER_VOLUME,
     CONF_READERS,
+    CONF_SCREENS,
+    CONF_SPEAKERS,
     CONF_RUNEBOUND_MODE,
     DEFAULT_DEBOUNCE_SECONDS,
     DEFAULT_LED_FLASH_SECONDS,
@@ -101,13 +107,26 @@ from .library import (
 )
 from .library_store import async_get_library
 from .ndef import ShardPayload, encode_shard_payload, parse_shard_payload
+from .media_setup import (
+    AUDIO_ONLY_PLATFORMS,
+    entity_changes,
+    guess_screen_kind,
+    normalize_screens,
+    normalize_speakers,
+    suggest_media,
+)
 from .registry import (
+    describe_media_players,
     discover_rune_devices,
     find_device_entity as _find_device_entity,
     find_wled_selects,
     get_filtered_media_players,
 )
-from .routing import light_supports_rgb, normalize_quiet_and_preset_settings
+from .routing import (
+    light_supports_rgb,
+    normalize_quiet_and_preset_settings,
+    shard_group_for_type,
+)
 
 _LOGGER = logging.getLogger(__name__)
 MAX_ARTWORK_FETCH_BYTES = 2_500_000
@@ -312,12 +331,27 @@ async def ws_runecast_overview(
     msg: dict[str, Any],
 ) -> None:
     """Return grouped hub settings, RuneBoxes, RuneTaps, RuneForges, and entities."""
-    from . import get_all_configured_readers
+    from . import get_all_configured_readers, get_media_setup
 
     hub_entry = _find_hub_entry(hass)
     hub_merged: dict[str, Any] = (
         {**hub_entry.data, **hub_entry.options} if hub_entry is not None else {}
     )
+    described = describe_media_players(hass)
+    platforms = {p["entity_id"]: p["platform"] for p in described}
+    areas_by_player = {p["entity_id"]: p["area_id"] for p in described}
+    screen_kinds = {p["entity_id"]: guess_screen_kind(p) for p in described}
+    media_setup = get_media_setup(hass, hub_entry)
+    listed = {
+        row["entity_id"] for key in ("speakers", "screens") for row in media_setup[key]
+    }
+    suggested = {
+        key: [row for row in rows if row["entity_id"] not in listed]
+        for key, rows in suggest_media(described).items()
+    }
+    area_names = {
+        area.id: area.name for area in ar.async_get(hass).async_list_areas()
+    }
     all_readers = get_all_configured_readers(hass, hub_entry)
     reader_entries = _reader_entries_by_device(hass)
     dev_reg = dr.async_get(hass)
@@ -328,6 +362,11 @@ async def ws_runecast_overview(
     )
     grouped = group_discovered_devices(detected)
     seen_ids = {d.device_id for d in detected}
+
+    def _needs_screen(cfg: dict[str, Any], target: str) -> bool:
+        if str(cfg.get(CONF_READER_VIDEO_PLAYER) or "").strip():
+            return False
+        return not target or platforms.get(target) in AUDIO_ONLY_PLATFORMS
 
     def _serialize_device(dev: Any) -> dict[str, Any]:
         cfg = all_readers.get(dev.device_id) if isinstance(all_readers, dict) else {}
@@ -353,6 +392,12 @@ async def ws_runecast_overview(
             LATEST_FIRMWARE_VERSION,
             reports_version=fw_entity is not None,
         )
+        target_player = str(
+            cfg.get(CONF_READER_PLAYER)
+            or dev.suggested_player
+            or hub_merged.get(CONF_DEFAULT_PLAYER)
+            or ""
+        )
         return {
             "device_id": dev.device_id,
             "entry_id": reader_entry.entry_id if reader_entry else None,
@@ -364,15 +409,13 @@ async def ws_runecast_overview(
             "role": dev.role,
             "role_label": dev.role_label,
             "area": dev.area_name or "Unassigned",
+            "area_id": dev.area_id or "",
             "has_writer": dev.has_writer,
             "writer_prefix": _find_writer_prefix(hass, dev.device_id)
             if dev.has_writer
             else None,
             "configured": dev.is_configured,
-            "target_player": cfg.get(CONF_READER_PLAYER)
-            or dev.suggested_player
-            or hub_merged.get(CONF_DEFAULT_PLAYER)
-            or "",
+            "target_player": target_player,
             "suggested_player": dev.suggested_player or "",
             "video_player": str(cfg.get(CONF_READER_VIDEO_PLAYER) or "").strip(),
             "tv_power_entity": str(cfg.get(CONF_READER_TV_POWER) or "").strip(),
@@ -391,6 +434,7 @@ async def ws_runecast_overview(
             "plex_films_library": str(cfg.get(CONF_READER_PLEX_FILMS_LIBRARY) or "").strip(),
             "plex_tv_library": str(cfg.get(CONF_READER_PLEX_TV_LIBRARY) or "").strip(),
             "audio_enabled": bool(cfg.get(CONF_READER_AUDIO_ENABLED, True)),
+            "needs_screen": _needs_screen(cfg, target_player),
             "video_enabled": bool(cfg.get(CONF_READER_VIDEO_ENABLED, True)),
             "controls_enabled": bool(cfg.get(CONF_READER_CONTROLS_ENABLED, True)),
             "scenes_enabled": bool(cfg.get(CONF_READER_SCENES_ENABLED, True)),
@@ -496,6 +540,9 @@ async def ws_runecast_overview(
                 "plex_films_library": str(cfg.get(CONF_READER_PLEX_FILMS_LIBRARY) or "").strip(),
                 "plex_tv_library": str(cfg.get(CONF_READER_PLEX_TV_LIBRARY) or "").strip(),
                 "audio_enabled": bool(cfg.get(CONF_READER_AUDIO_ENABLED, True)),
+                "needs_screen": _needs_screen(
+                    cfg, str(cfg.get(CONF_READER_PLAYER) or "")
+                ),
                 "video_enabled": bool(cfg.get(CONF_READER_VIDEO_ENABLED, True)),
                 "controls_enabled": bool(cfg.get(CONF_READER_CONTROLS_ENABLED, True)),
                 "scenes_enabled": bool(cfg.get(CONF_READER_SCENES_ENABLED, True)),
@@ -611,11 +658,42 @@ async def ws_runecast_overview(
                 "runeforges": [_serialize_device(d) for d in grouped["runeforges"]],
                 "other": other_devices,
             },
-            "media_players": get_filtered_media_players(
+            "media_players": [
+                {
+                    "entity_id": row["entity_id"],
+                    "name": row["name"],
+                    "kind": label,
+                }
+                for key, label in (("speakers", "Speaker"), ("screens", "Screen"))
+                for row in media_setup[key]
+            ]
+            if media_setup["saved"] and listed
+            else get_filtered_media_players(
                 hass,
                 allowed_players=hub_merged.get(CONF_ALLOWED_PLAYERS),
             ),
-            "all_media_players": _list_entities_for_domain(hass, "media_player"),
+            "media_setup": {
+                **media_setup,
+                "suggested": suggested,
+                "filtered": bool(hub_merged.get(CONF_ALLOWED_PLAYERS)),
+                "areas": sorted(
+                    ({"id": k, "name": v} for k, v in area_names.items()),
+                    key=lambda a: a["name"].lower(),
+                ),
+                "plex_players": [
+                    {"entity_id": p["entity_id"], "name": p["name"]}
+                    for p in described
+                    if p["platform"] == "plex"
+                ],
+            },
+            "all_media_players": [
+                {
+                    **item,
+                    "area_id": areas_by_player.get(item["entity_id"], ""),
+                    "screen_kind": screen_kinds.get(item["entity_id"]) or "",
+                }
+                for item in _list_entities_for_domain(hass, "media_player")
+            ],
             "lights": _list_lights_with_meta(hass),
             "remotes": _list_entities_for_domain(hass, "remote"),
             "buttons": _list_entities_for_domain(hass, "button"),
@@ -784,7 +862,7 @@ async def ws_runecast_save_reader(
     {
         vol.Required("type"): "runecast/save_hub",
         vol.Required("default_player"): str,
-        vol.Optional("allowed_players", default=[]): [str],
+        vol.Optional("allowed_players"): [str],
         vol.Optional("led_light"): vol.Any(str, None),
         vol.Optional("led_mode"): str,
         vol.Optional("led_flash_seconds"): vol.All(
@@ -816,9 +894,10 @@ async def ws_runecast_save_hub(
 
     updated_options = dict(hub_entry.options)
     updated_options[CONF_DEFAULT_PLAYER] = msg["default_player"].strip()
-    updated_options[CONF_ALLOWED_PLAYERS] = [
-        str(eid).strip() for eid in (msg.get("allowed_players") or []) if str(eid).strip()
-    ]
+    if "allowed_players" in msg:
+        updated_options[CONF_ALLOWED_PLAYERS] = [
+            eid.strip() for eid in msg["allowed_players"] if eid.strip()
+        ]
     led_val = msg.get("led_light")
     updated_options[CONF_LED_LIGHT] = led_val.strip() if isinstance(led_val, str) else ""
     updated_options[CONF_RUNEBOUND_MODE] = bool(msg["runebound_mode"])
@@ -829,10 +908,8 @@ async def ws_runecast_save_hub(
     updated_options[CONF_PLEX_TV_LIBRARY] = (
         msg["plex_tv_library"].strip() or DEFAULT_PLEX_TV_LIBRARY
     )
-    remote_val = msg.get("apple_tv_remote")
-    updated_options[CONF_APPLE_TV_REMOTE] = (
-        remote_val.strip() if isinstance(remote_val, str) else ""
-    )
+    if "apple_tv_remote" in msg:
+        updated_options[CONF_APPLE_TV_REMOTE] = str(msg["apple_tv_remote"] or "").strip()
     scan_val = msg.get("plex_scan_button")
     updated_options[CONF_PLEX_SCAN_BUTTON] = (
         scan_val.strip() if isinstance(scan_val, str) else ""
@@ -840,6 +917,122 @@ async def ws_runecast_save_hub(
 
     hass.config_entries.async_update_entry(hub_entry, options=updated_options)
     connection.send_result(msg["id"], {"ok": True})
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "runecast/save_media_setup",
+        vol.Required("speakers"): [dict],
+        vol.Required("screens"): [dict],
+    }
+)
+@websocket_api.async_response
+async def ws_runecast_save_media_setup(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Save the Speakers & Screens list, moving readers to any swapped player."""
+    from . import async_update_reader_settings, get_media_setup
+
+    hub_entry = _find_hub_entry(hass)
+    if hub_entry is None:
+        connection.send_error(msg["id"], "not_found", "No RuneCast hub entry found")
+        return
+
+    before = get_media_setup(hass, hub_entry)
+    speakers = normalize_speakers(msg["speakers"])
+    screens = normalize_screens(msg["screens"])
+    moved = {
+        CONF_READER_PLAYER: entity_changes(before["speakers"], speakers),
+        CONF_READER_VIDEO_PLAYER: entity_changes(before["screens"], screens),
+    }
+
+    def _moves(cfg: Any) -> dict[str, str]:
+        return {
+            key: changes[cfg[key]]
+            for key, changes in moved.items()
+            if cfg.get(key) in changes
+        }
+
+    options = {**hub_entry.options, CONF_SPEAKERS: speakers, CONF_SCREENS: screens}
+    default_player = {**hub_entry.data, **hub_entry.options}.get(CONF_DEFAULT_PLAYER)
+    if default_player in moved[CONF_READER_PLAYER]:
+        options[CONF_DEFAULT_PLAYER] = moved[CONF_READER_PLAYER][default_player]
+    if CONF_READERS in options:
+        options[CONF_READERS] = {
+            dev_id: {**cfg, **_moves(cfg)}
+            for dev_id, cfg in options[CONF_READERS].items()
+        }
+    for entry in _reader_entries_by_device(hass).values():
+        if updates := _moves({**entry.data, **entry.options}):
+            async_update_reader_settings(hass, entry, updates)
+    hass.config_entries.async_update_entry(hub_entry, options=options)
+    connection.send_result(msg["id"], {"ok": True})
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "runecast/test_media",
+        vol.Required("role"): vol.In(["speaker", "screen"]),
+        vol.Required("item"): dict,
+    }
+)
+@websocket_api.async_response
+async def ws_runecast_test_media(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Play a short sound on a speaker, or open Plex on a screen."""
+    clean = normalize_speakers if msg["role"] == "speaker" else normalize_screens
+    rows = clean([msg["item"]])
+    if not rows:
+        connection.send_error(msg["id"], "invalid_format", "Choose a player first")
+        return
+    entity_id = rows[0]["entity_id"]
+
+    if msg["role"] == "screen":
+        runtime = next(iter(hass.data.get(DOMAIN, {}).get("runtimes", {}).values()), None)
+        if runtime is None:
+            connection.send_error(msg["id"], "not_ready", "RuneCast is still starting")
+            return
+        try:
+            ok, message = await runtime.async_test_screen(rows[0])
+        except Exception as err:  # noqa: BLE001 - other integrations raise many types
+            ok, message = False, str(err) or type(err).__name__
+        connection.send_result(msg["id"], {"ok": ok, "message": message})
+        return
+
+    st = hass.states.get(entity_id)
+    if st is None or st.state in {"unavailable", "unknown"}:
+        connection.send_result(
+            msg["id"], {"ok": False, "message": "This speaker isn't available right now"}
+        )
+        return
+    try:
+        base = get_url(hass, prefer_external=False)
+        await hass.services.async_call(
+            "media_player",
+            "play_media",
+            {
+                "entity_id": entity_id,
+                "media_content_type": "music",
+                "media_content_id": f"{base}{PANEL_ICONS_URL}/test-chime.mp3",
+                "announce": True,
+            },
+            blocking=True,
+        )
+    except Exception as err:  # noqa: BLE001 - other integrations raise many types
+        connection.send_result(
+            msg["id"], {"ok": False, "message": str(err) or type(err).__name__}
+        )
+        return
+    connection.send_result(
+        msg["id"], {"ok": True, "message": "Sound sent. Did you hear it?"}
+    )
 
 
 @websocket_api.require_admin
@@ -1885,6 +2078,17 @@ async def ws_runecast_cast_shard(
 
     device_id = str(msg.get("device_id") or "").strip() or None
     target_player = str(msg.get("target_player") or "").strip() or None
+    if (
+        device_id
+        and not target_player
+        and not shard.speaker
+        and shard_group_for_type(shard.type) == "video"
+        and runtime.needs_screen(runtime.resolve_device_route(device_id))
+    ):
+        connection.send_error(
+            msg["id"], "no_screen", "This room has no screen. Choose one in its settings."
+        )
+        return
     await runtime.async_cast_from_library(
         shard,
         device_id=device_id,
@@ -2362,6 +2566,8 @@ async def async_register_panel_and_ws(hass: HomeAssistant) -> None:
         websocket_api.async_register_command(hass, ws_runecast_search_media)
         websocket_api.async_register_command(hass, ws_runecast_fetch_artwork_data_url)
         websocket_api.async_register_command(hass, ws_runecast_subscribe_library)
+        websocket_api.async_register_command(hass, ws_runecast_save_media_setup)
+        websocket_api.async_register_command(hass, ws_runecast_test_media)
         store["ws_registered"] = True
 
     if not store.get("static_registered"):
