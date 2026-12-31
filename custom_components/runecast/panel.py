@@ -86,6 +86,7 @@ from .const import (
 from .discovery import group_discovered_devices
 from .library import (
     extract_plex_search_candidates,
+    extract_plex_section_keys,
     shard_item_to_payload,
     simplify_artwork_query,
 )
@@ -992,30 +993,42 @@ async def _fetch_url_as_data_url(
     resolved = _resolve_artwork_url(hass, url)
     if not resolved:
         return None
-    session = async_get_clientsession(hass)
+    path = urlparse(resolved).path
+    session = async_get_clientsession(hass, verify_ssl=False)
     timeout = aiohttp.ClientTimeout(total=8)
     try:
-        async with session.get(
-            resolved, headers=headers, timeout=timeout, ssl=False
-        ) as resp:
+        async with session.get(resolved, headers=headers, timeout=timeout) as resp:
             if resp.status != 200:
+                _LOGGER.warning("Artwork fetch HTTP %s for %s", resp.status, path)
                 return None
             ctype = str(resp.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
             if not ctype.startswith("image/"):
+                _LOGGER.warning("Artwork fetch non-image content-type %s for %s", ctype, path)
                 return None
             buf = bytearray()
             async for chunk in resp.content.iter_chunked(65536):
                 buf.extend(chunk)
                 if len(buf) > MAX_ARTWORK_FETCH_BYTES:
-                    _LOGGER.debug("Artwork fetch exceeded %d bytes", MAX_ARTWORK_FETCH_BYTES)
+                    _LOGGER.warning("Artwork fetch exceeded %d bytes", MAX_ARTWORK_FETCH_BYTES)
                     return None
             if not buf:
                 return None
             b64 = base64.b64encode(bytes(buf)).decode("ascii")
             return f"data:{ctype};base64,{b64}"
     except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, OSError) as err:
-        _LOGGER.debug("Artwork fetch failed: %s", err)
+        _LOGGER.warning("Artwork fetch failed for %s: %s", path, type(err).__name__)
         return None
+
+
+def _plex_headers(token: str) -> dict[str, str]:
+    """Return standard Plex Media Server JSON API headers."""
+    return {
+        "X-Plex-Token": token,
+        "X-Plex-Client-Identifier": "runecast-homeassistant",
+        "X-Plex-Product": "RuneCast",
+        "X-Plex-Version": PANEL_VERSION,
+        "Accept": "application/json",
+    }
 
 
 def _extract_plex_creds_from_obj(obj: Any) -> tuple[str, str] | None:
@@ -1070,102 +1083,293 @@ def _collect_plex_server_configs(hass: HomeAssistant) -> list[tuple[str, str]]:
     return configs
 
 
+def _collect_live_plex_apis(hass: HomeAssistant) -> list[Any]:
+    """Collect deduplicated live ``plexapi.server.PlexServer`` instances from HA."""
+    apis: list[Any] = []
+    seen: set[int] = set()
+
+    def _add(obj: Any) -> None:
+        if obj is None:
+            return
+        api = getattr(obj, "_plex_server", None) or obj
+        if not hasattr(api, "library") or id(api) in seen:
+            return
+        seen.add(id(api))
+        apis.append(api)
+
+    for entry in hass.config_entries.async_entries("plex"):
+        _add(getattr(entry, "runtime_data", None))
+
+    plex_data = hass.data.get("plex")
+    servers = plex_data.get("servers") if isinstance(plex_data, dict) else None
+    if isinstance(servers, dict):
+        for plex_server in servers.values():
+            _add(plex_server)
+
+    return apis
+
+
 async def _plex_get_json(
-    session: aiohttp.ClientSession, url: str, token: str
+    session: aiohttp.ClientSession,
+    url: str,
+    token: str,
+    diagnostics: list[str],
 ) -> dict[str, Any] | None:
+    path = urlparse(url).path
     timeout = aiohttp.ClientTimeout(total=8)
-    headers = {"X-Plex-Token": token, "Accept": "application/json"}
     try:
-        async with session.get(url, headers=headers, timeout=timeout, ssl=False) as resp:
+        async with session.get(url, headers=_plex_headers(token), timeout=timeout) as resp:
             if resp.status != 200:
-                _LOGGER.debug("Plex search HTTP %s for %s", resp.status, urlparse(url).path)
+                msg = f"HTTP {resp.status} on {path}"
+                _LOGGER.warning("Plex artwork search: %s", msg)
+                diagnostics.append(msg)
                 return None
             payload = await resp.json(content_type=None)
             return payload if isinstance(payload, dict) else None
     except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, OSError) as err:
-        _LOGGER.debug("Plex search request failed: %s", err)
+        msg = f"{type(err).__name__} on {path}"
+        _LOGGER.warning("Plex artwork search failed: %s", msg)
+        diagnostics.append(msg)
         return None
+
+
+def _sync_plexapi_search_and_fetch(
+    apis: list[Any],
+    variants: list[str],
+    action_type: str,
+) -> tuple[list[dict[str, str]], list[str]]:
+    """Fallback using HA's live authenticated ``plexapi`` session in an executor thread."""
+    act = str(action_type or "").strip().lower()
+    if act == "plex_film":
+        wanted_sec_types = {"movie"}
+    elif act in {"plex_show", "plex_shuffle"}:
+        wanted_sec_types = {"show"}
+    else:
+        wanted_sec_types = {"movie", "show", "artist"}
+
+    results: list[dict[str, str]] = []
+    diagnostics: list[str] = []
+    seen_keys: set[tuple[str, str]] = set()
+
+    for api in apis:
+        lib = getattr(api, "library", None)
+        req_session = getattr(api, "_session", None)
+        if lib is None or req_session is None:
+            continue
+        try:
+            sections = lib.sections()
+        except Exception as err:  # noqa: BLE001
+            diagnostics.append(f"plexapi sections: {type(err).__name__}")
+            continue
+
+        matched_sections = [
+            sec
+            for sec in sections
+            if str(getattr(sec, "type", "") or "").lower() in wanted_sec_types
+        ]
+        if not matched_sections:
+            continue
+
+        for q in variants:
+            hits: list[Any] = []
+            for sec in matched_sections:
+                try:
+                    hits.extend(sec.search(title=q, maxresults=6))
+                except Exception as err:  # noqa: BLE001
+                    diagnostics.append(f"plexapi search: {type(err).__name__}")
+            if not hits:
+                continue
+
+            for item in hits:
+                title = str(getattr(item, "title", "") or "").strip()
+                if not title:
+                    continue
+                year = getattr(item, "year", None)
+                lib_title = str(getattr(item, "librarySectionTitle", "") or "").strip()
+                subtitle = " · ".join(p for p in (str(year) if year else "", lib_title) if p)
+                key = (title.lower(), subtitle.lower())
+                if key in seen_keys:
+                    continue
+                thumb = (
+                    getattr(item, "thumb", None)
+                    or getattr(item, "parentThumb", None)
+                    or getattr(item, "grandparentThumb", None)
+                )
+                if not thumb:
+                    continue
+                try:
+                    img_url = api.url(str(thumb), includeToken=True)
+                    resp = req_session.get(img_url, timeout=8)
+                except Exception as err:  # noqa: BLE001
+                    diagnostics.append(f"plexapi image: {type(err).__name__}")
+                    continue
+                if resp.status_code != 200:
+                    diagnostics.append(f"plexapi image HTTP {resp.status_code}")
+                    continue
+                ctype = str(resp.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+                if not ctype.startswith("image/"):
+                    continue
+                raw_bytes = resp.content
+                if not raw_bytes or len(raw_bytes) > MAX_ARTWORK_FETCH_BYTES:
+                    continue
+                seen_keys.add(key)
+                b64 = base64.b64encode(raw_bytes).decode("ascii")
+                results.append(
+                    {
+                        "title": title,
+                        "subtitle": subtitle,
+                        "source": "Plex",
+                        "media_title": title,
+                        "data_url": f"data:{ctype};base64,{b64}",
+                    }
+                )
+                if len(results) >= 6:
+                    return results, diagnostics
+            if results:
+                return results, diagnostics
+
+    return results, diagnostics
 
 
 async def _search_plex_artwork(
     hass: HomeAssistant, query: str, action_type: str
-) -> list[dict[str, str]]:
+) -> tuple[list[dict[str, str]], list[str]]:
+    diagnostics: list[str] = []
     configs = _collect_plex_server_configs(hass)
-    if not configs:
-        return []
+    apis = _collect_live_plex_apis(hass)
+    if not configs and not apis:
+        return [], ["No Plex server configured in Home Assistant"]
     variants = simplify_artwork_query(query)
     if not variants:
-        return []
+        return [], []
 
-    session = async_get_clientsession(hass)
-    found: list[tuple[str, str, dict[str, str]]] = []
-    seen_global: set[tuple[str, str]] = set()
+    if configs:
+        session = async_get_clientsession(hass, verify_ssl=False)
+        found: list[tuple[str, str, dict[str, str]]] = []
+        seen_global: set[tuple[str, str]] = set()
 
-    for base_url, token in configs:
-        server_candidates: list[dict[str, str]] = []
-        for q in variants:
-            encoded_q = quote(q, safe="")
-            hubs_payload = await _plex_get_json(
-                session, f"{base_url}/hubs/search?query={encoded_q}&limit=12", token
-            )
-            server_candidates = extract_plex_search_candidates(
-                hubs_payload, action_type, limit=8
-            )
-            if not server_candidates:
-                search_payload = await _plex_get_json(
-                    session, f"{base_url}/search?query={encoded_q}", token
+        for base_url, token in configs:
+            server_candidates: list[dict[str, str]] = []
+            sections_cache: list[tuple[str, str]] | None = None
+            for q in variants:
+                encoded_q = quote(q, safe="")
+                hubs_payload = await _plex_get_json(
+                    session,
+                    f"{base_url}/hubs/search?query={encoded_q}&limit=12",
+                    token,
+                    diagnostics,
                 )
                 server_candidates = extract_plex_search_candidates(
-                    search_payload, action_type, limit=8
+                    hubs_payload, action_type, limit=8
                 )
-            if server_candidates:
-                break
+                if not server_candidates:
+                    if sections_cache is None:
+                        sec_payload = await _plex_get_json(
+                            session,
+                            f"{base_url}/library/sections",
+                            token,
+                            diagnostics,
+                        )
+                        sections_cache = extract_plex_section_keys(
+                            sec_payload, action_type
+                        )
+                    sec_hits: list[dict[str, str]] = []
+                    for sec_key, _sec_title in sections_cache:
+                        sec_items = await _plex_get_json(
+                            session,
+                            f"{base_url}/library/sections/{quote(sec_key, safe='')}/all?title={encoded_q}",
+                            token,
+                            diagnostics,
+                        )
+                        sec_hits.extend(
+                            extract_plex_search_candidates(
+                                sec_items, action_type, limit=8
+                            )
+                        )
+                        if len(sec_hits) >= 8:
+                            break
+                    server_candidates = sec_hits[:8]
+                if not server_candidates:
+                    search_payload = await _plex_get_json(
+                        session,
+                        f"{base_url}/search?query={encoded_q}",
+                        token,
+                        diagnostics,
+                    )
+                    server_candidates = extract_plex_search_candidates(
+                        search_payload, action_type, limit=8
+                    )
+                if server_candidates:
+                    break
 
-        for cand in server_candidates:
-            key = (cand["title"].lower(), cand["subtitle"].lower())
-            if key in seen_global:
-                continue
-            seen_global.add(key)
-            found.append((base_url, token, cand))
+            for cand in server_candidates:
+                key = (cand["title"].lower(), cand["subtitle"].lower())
+                if key in seen_global:
+                    continue
+                seen_global.add(key)
+                found.append((base_url, token, cand))
+                if len(found) >= 6:
+                    break
             if len(found) >= 6:
                 break
-        if len(found) >= 6:
-            break
 
-    if not found:
-        return []
+        if found:
+            async def _hydrate(
+                base_url: str, token: str, cand: dict[str, str]
+            ) -> dict[str, str] | None:
+                thumb_path = cand["thumb_path"]
+                hdrs = _plex_headers(token)
+                tok_q = quote(token, safe="")
+                data_url: str | None = None
+                if thumb_path.lower().startswith(("http://", "https://")):
+                    sep = "&" if "?" in thumb_path else "?"
+                    data_url = await _fetch_url_as_data_url(
+                        hass, f"{thumb_path}{sep}X-Plex-Token={tok_q}", headers=hdrs
+                    )
+                else:
+                    transcode_url = (
+                        f"{base_url}/photo/:/transcode?width=480&height=720"
+                        f"&minSize=1&upscale=1&url={quote(thumb_path, safe='')}"
+                        f"&X-Plex-Token={tok_q}"
+                    )
+                    data_url = await _fetch_url_as_data_url(
+                        hass, transcode_url, headers=hdrs
+                    )
+                    if not data_url:
+                        direct_path = (
+                            thumb_path if thumb_path.startswith("/") else f"/{thumb_path}"
+                        )
+                        data_url = await _fetch_url_as_data_url(
+                            hass,
+                            f"{base_url}{direct_path}?X-Plex-Token={tok_q}",
+                            headers=hdrs,
+                        )
+                if not data_url:
+                    return None
+                return {
+                    "title": cand["title"],
+                    "subtitle": cand["subtitle"],
+                    "source": cand["source"],
+                    "media_title": cand["media_title"],
+                    "data_url": data_url,
+                }
 
-    async def _hydrate(
-        base_url: str, token: str, cand: dict[str, str]
-    ) -> dict[str, str] | None:
-        thumb_path = cand["thumb_path"]
-        hdrs = {"X-Plex-Token": token}
-        data_url: str | None = None
-        if thumb_path.lower().startswith(("http://", "https://")):
-            data_url = await _fetch_url_as_data_url(hass, thumb_path, headers=hdrs)
-        else:
-            transcode_url = (
-                f"{base_url}/photo/:/transcode?width=480&height=720"
-                f"&minSize=1&upscale=1&url={quote(thumb_path, safe='')}"
-            )
-            data_url = await _fetch_url_as_data_url(hass, transcode_url, headers=hdrs)
-            if not data_url:
-                direct_path = thumb_path if thumb_path.startswith("/") else f"/{thumb_path}"
-                data_url = await _fetch_url_as_data_url(
-                    hass, f"{base_url}{direct_path}", headers=hdrs
-                )
-        if not data_url:
-            return None
-        return {
-            "title": cand["title"],
-            "subtitle": cand["subtitle"],
-            "source": cand["source"],
-            "media_title": cand["media_title"],
-            "data_url": data_url,
-        }
+            hydrated = await asyncio.gather(*(_hydrate(b, t, c) for b, t, c in found[:6]))
+            ok_items = [item for item in hydrated if item is not None]
+            if ok_items:
+                return ok_items, diagnostics
+            diagnostics.append("Plex matched items but image download failed")
 
-    hydrated = await asyncio.gather(*(_hydrate(b, t, c) for b, t, c in found[:6]))
-    return [item for item in hydrated if item is not None]
+    # Layer 2: Fallback to HA's live authenticated plexapi session
+    if apis:
+        api_results, api_diag = await hass.async_add_executor_job(
+            _sync_plexapi_search_and_fetch, apis, variants, action_type
+        )
+        diagnostics.extend(api_diag)
+        if api_results:
+            return api_results, diagnostics
+
+    return [], diagnostics
 
 
 def _ma_media_types_for_action(action_type: str) -> list[str] | None:
@@ -1511,7 +1715,7 @@ async def ws_runecast_search_artwork(
     query = str(msg["query"] or "").strip()
     action_type = str(msg.get("action_type") or "").strip().lower()
     if not query:
-        connection.send_result(msg["id"], {"results": []})
+        connection.send_result(msg["id"], {"results": [], "note": ""})
         return
 
     is_video = action_type in {"plex_film", "plex_show", "plex_shuffle"}
@@ -1526,21 +1730,54 @@ async def ws_runecast_search_artwork(
         "radio",
     }
 
-    tasks = []
-    if is_video:
-        tasks.append(_search_plex_artwork(hass, query, action_type))
-    elif is_audio:
-        tasks.append(_search_music_assistant_artwork(hass, query, action_type))
-    else:
-        tasks.append(_search_plex_artwork(hass, query, ""))
-        tasks.append(_search_music_assistant_artwork(hass, query, ""))
-    tasks.append(_search_active_player_artwork(hass, query))
-
-    batches = await asyncio.gather(*tasks)
     results: list[dict[str, str]] = []
-    for batch in batches:
-        results.extend(batch)
-    connection.send_result(msg["id"], {"results": results[:10]})
+    plex_diag: list[str] = []
+
+    if is_video:
+        (plex_items, d1), active_items = await asyncio.gather(
+            _search_plex_artwork(hass, query, action_type),
+            _search_active_player_artwork(hass, query),
+        )
+        plex_diag.extend(d1)
+        if not plex_items:
+            plex_items, d2 = await _search_plex_artwork(hass, query, "")
+            plex_diag.extend(d2)
+        results.extend(plex_items)
+        results.extend(active_items)
+    elif is_audio:
+        ma_items, active_items = await asyncio.gather(
+            _search_music_assistant_artwork(hass, query, action_type),
+            _search_active_player_artwork(hass, query),
+        )
+        results.extend(ma_items)
+        if not ma_items:
+            plex_items, d1 = await _search_plex_artwork(hass, query, "")
+            plex_diag.extend(d1)
+            results.extend(plex_items)
+        results.extend(active_items)
+    else:
+        (plex_items, d1), ma_items, active_items = await asyncio.gather(
+            _search_plex_artwork(hass, query, ""),
+            _search_music_assistant_artwork(hass, query, ""),
+            _search_active_player_artwork(hass, query),
+        )
+        plex_diag.extend(d1)
+        results.extend(plex_items)
+        results.extend(ma_items)
+        results.extend(active_items)
+
+    note = ""
+    if not results:
+        if plex_diag:
+            dedup_diag: list[str] = []
+            for entry in plex_diag:
+                if entry not in dedup_diag:
+                    dedup_diag.append(entry)
+            note = "No artwork found (" + "; ".join(dedup_diag[:3]) + ")"
+        else:
+            note = "No matching artwork found in Plex or Music Assistant."
+
+    connection.send_result(msg["id"], {"results": results[:10], "note": note})
 
 
 @websocket_api.websocket_command(

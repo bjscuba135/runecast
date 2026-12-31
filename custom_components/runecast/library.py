@@ -171,10 +171,48 @@ def simplify_artwork_query(query: str) -> list[str]:
     return variants
 
 
+def extract_plex_section_keys(
+    payload: dict[str, Any] | None, action_type: str = ""
+) -> list[tuple[str, str]]:
+    """Parse Plex ``/library/sections`` JSON into ``(key, title)`` tuples."""
+    if not isinstance(payload, dict):
+        return []
+    mc = payload.get("MediaContainer")
+    if not isinstance(mc, dict):
+        return []
+    directories = mc.get("Directory")
+    if not isinstance(directories, list):
+        return []
+
+    act = str(action_type or "").strip().lower()
+    if act == "plex_film":
+        wanted_types = {"movie"}
+    elif act in {"plex_show", "plex_shuffle"}:
+        wanted_types = {"show"}
+    else:
+        wanted_types = {"movie", "show", "artist"}
+
+    sections: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for sec in directories:
+        if not isinstance(sec, dict):
+            continue
+        sec_type = str(sec.get("type") or "").strip().lower()
+        if sec_type not in wanted_types:
+            continue
+        key = str(sec.get("key") or "").strip()
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        title = str(sec.get("title") or key).strip()
+        sections.append((key, title))
+    return sections
+
+
 def extract_plex_search_candidates(
     payload: dict[str, Any] | None, action_type: str = "", limit: int = 8
 ) -> list[dict[str, str]]:
-    """Parse Plex ``/hubs/search`` or ``/search`` JSON payloads into artwork candidates."""
+    """Parse Plex ``/hubs/search``, ``/library/sections/*/all``, or ``/search`` JSON."""
     if not isinstance(payload, dict):
         return []
     mc = payload.get("MediaContainer")
@@ -187,25 +225,31 @@ def extract_plex_search_candidates(
         wanted_types = {"movie"}
     elif act in {"plex_show", "plex_shuffle"}:
         wanted_types = {"show"}
-    allowed_types = {"movie", "show", "season", "album"}
+    allowed_types = {"movie", "show", "season", "album", "artist"}
 
-    raw_items: list[dict[str, Any]] = []
+    raw_items: list[tuple[dict[str, Any], str]] = []
+
+    def _collect(container: dict[str, Any], fallback_type: str = "") -> None:
+        for list_key in ("Metadata", "Video", "Directory"):
+            rows = container.get(list_key)
+            if isinstance(rows, list):
+                for row in rows:
+                    if isinstance(row, dict):
+                        raw_items.append((row, fallback_type))
+
     hubs = mc.get("Hub")
     if isinstance(hubs, list):
         for hub in hubs:
             if not isinstance(hub, dict):
                 continue
-            meta = hub.get("Metadata")
-            if isinstance(meta, list):
-                raw_items.extend(m for m in meta if isinstance(m, dict))
-    top_meta = mc.get("Metadata")
-    if isinstance(top_meta, list):
-        raw_items.extend(m for m in top_meta if isinstance(m, dict))
+            hub_type = str(hub.get("type") or "").strip().lower()
+            _collect(hub, hub_type)
+    _collect(mc, "")
 
     candidates: list[dict[str, str]] = []
     seen_keys: set[tuple[str, str]] = set()
-    for item in raw_items:
-        item_type = str(item.get("type") or "").strip().lower()
+    for item, fallback_type in raw_items:
+        item_type = str(item.get("type") or fallback_type or "").strip().lower()
         if wanted_types is not None and item_type not in wanted_types:
             continue
         if item_type not in allowed_types:

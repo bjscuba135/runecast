@@ -701,6 +701,8 @@ class RuneCastPanel extends HTMLElement {
     this._studioDraft = null;
     this._studioArtworkResults = [];
     this._studioSearching = false;
+    this._studioSearchQuery = "";
+    this._studioSearchNote = "";
     this._studioImageCache = new Map();
     this._studioReturnView = "library";
     this._forgePrefill = null;
@@ -2038,6 +2040,8 @@ class RuneCastPanel extends HTMLElement {
     this._studioDraft = this._newStudioDraft(prefill);
     this._studioArtworkResults = [];
     this._studioSearching = false;
+    this._studioSearchQuery = this._studioDraft.title || this._studioDraft.media || "";
+    this._studioSearchNote = "";
     this._studioReturnView = returnView;
     this._view = "studio";
     this._renderBody();
@@ -3407,9 +3411,10 @@ class RuneCastPanel extends HTMLElement {
           <div class="studio-section">
             <h3 class="settings-heading">2. Artwork Finder (Plex &amp; Music Assistant)</h3>
             <div class="btn-row">
-              <input type="text" class="lib-search" id="artworkSearchInput" placeholder="Search posters, albums, or audiobooks…" value="${escapeHtml(d.title || d.media)}" />
+              <input type="text" class="lib-search" id="artworkSearchInput" placeholder="Search posters, albums, or audiobooks…" value="${escapeHtml(this._studioSearchQuery)}" />
               <button type="button" class="btn btn-primary" id="searchArtworkBtn">🔍 Find Artwork</button>
             </div>
+            ${this._studioSearchNote && !this._studioSearching && !this._studioArtworkResults.length ? `<span class="hint">${escapeHtml(this._studioSearchNote)}</span>` : ""}
             ${artResultsHtml}
             <div class="form-grid">
               <div class="field">
@@ -4339,13 +4344,28 @@ class RuneCastPanel extends HTMLElement {
       });
     });
 
+    const artSearchInput = this.shadowRoot.getElementById("artworkSearchInput");
+    if (artSearchInput) {
+      artSearchInput.addEventListener("input", () => {
+        this._studioSearchQuery = artSearchInput.value;
+      });
+      artSearchInput.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          this.shadowRoot.getElementById("searchArtworkBtn")?.click();
+        }
+      });
+    }
+
     this.shadowRoot.getElementById("searchArtworkBtn")?.addEventListener("click", async () => {
       const qEl = this.shadowRoot.getElementById("artworkSearchInput");
-      const query = String(qEl?.value || this._studioDraft?.title || this._studioDraft?.media || "").trim();
+      const query = String(qEl?.value || this._studioSearchQuery || this._studioDraft?.title || this._studioDraft?.media || "").trim();
       if (!query) {
         this._showToast("Enter a title to search for artwork", true);
         return;
       }
+      this._studioSearchQuery = query;
+      this._studioSearchNote = "";
       this._studioSearching = true;
       this._renderBody();
       try {
@@ -4356,10 +4376,12 @@ class RuneCastPanel extends HTMLElement {
         });
         this._studioArtworkResults = Array.isArray(resp?.results) ? resp.results : [];
         if (!this._studioArtworkResults.length) {
-          this._showToast("No artwork found in Plex or Music Assistant");
+          this._studioSearchNote = String(resp?.note || "No matching artwork found in Plex or Music Assistant.");
+          this._showToast(this._studioSearchNote);
         }
       } catch (err) {
-        this._showToast(`Artwork search error: ${err?.message || "Failed"}`, true);
+        this._studioSearchNote = `Artwork search error: ${err?.message || "Failed"}`;
+        this._showToast(this._studioSearchNote, true);
       } finally {
         this._studioSearching = false;
         this._renderBody();

@@ -26,6 +26,7 @@ MAX_ARTWORK_DATA_URL_CHARS = lib_mod.MAX_ARTWORK_DATA_URL_CHARS
 classify_nfc_tag = lib_mod.classify_nfc_tag
 delete_shard_item = lib_mod.delete_shard_item
 extract_plex_search_candidates = lib_mod.extract_plex_search_candidates
+extract_plex_section_keys = lib_mod.extract_plex_section_keys
 filter_shard_items = lib_mod.filter_shard_items
 find_shard_by_uid = lib_mod.find_shard_by_uid
 library_category_for_type = lib_mod.library_category_for_type
@@ -333,6 +334,70 @@ class TestRuneShardLibrary(unittest.TestCase):
         any_hits = extract_plex_search_candidates(search_payload, "")
         self.assertEqual(len(any_hits), 1)
         self.assertEqual(any_hits[0]["thumb_path"], "/library/metadata/303/thumb/789")
+
+        # Directory / Video lists and Hub.type fallback
+        alt_payload = {
+            "MediaContainer": {
+                "Hub": [
+                    {
+                        "type": "movie",
+                        "Video": [
+                            {
+                                "title": "Arrival",
+                                "year": 2016,
+                                "thumb": "/library/metadata/404/thumb/111",
+                            }
+                        ],
+                    },
+                    {
+                        "type": "show",
+                        "Directory": [
+                            {
+                                "title": "Andor",
+                                "year": 2022,
+                                "thumb": "/library/metadata/505/thumb/222",
+                            }
+                        ],
+                    },
+                ]
+            }
+        }
+        self.assertEqual(
+            extract_plex_search_candidates(alt_payload, "plex_film")[0]["title"],
+            "Arrival",
+        )
+        self.assertEqual(
+            extract_plex_search_candidates(alt_payload, "plex_show")[0]["title"],
+            "Andor",
+        )
+
+    def test_extract_plex_section_keys(self) -> None:
+        sections_payload = {
+            "MediaContainer": {
+                "Directory": [
+                    {"key": "1", "type": "movie", "title": "Films"},
+                    {"key": "2", "type": "show", "title": "TV Shows"},
+                    {"key": "3", "type": "artist", "title": "Music"},
+                    {"key": "4", "type": "photo", "title": "Photos"},
+                ]
+            }
+        }
+        self.assertEqual(
+            extract_plex_section_keys(sections_payload, "plex_film"),
+            [("1", "Films")],
+        )
+        self.assertEqual(
+            extract_plex_section_keys(sections_payload, "plex_show"),
+            [("2", "TV Shows")],
+        )
+        self.assertEqual(
+            extract_plex_section_keys(sections_payload, "plex_shuffle"),
+            [("2", "TV Shows")],
+        )
+        self.assertEqual(
+            extract_plex_section_keys(sections_payload, ""),
+            [("1", "Films"), ("2", "TV Shows"), ("3", "Music")],
+        )
 
 
 if __name__ == "__main__":
