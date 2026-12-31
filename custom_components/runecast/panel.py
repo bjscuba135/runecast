@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from collections.abc import Mapping
 import logging
 from pathlib import Path
 from typing import Any
@@ -1063,9 +1064,9 @@ def _collect_plex_server_configs(hass: HomeAssistant) -> list[tuple[str, str]]:
         configs.append((clean_url, clean_tok))
 
     for entry in hass.config_entries.async_entries("plex"):
-        data = entry.data if isinstance(entry.data, dict) else {}
+        data = entry.data if isinstance(entry.data, Mapping) else {}
         sc = data.get("server_config")
-        if isinstance(sc, dict):
+        if isinstance(sc, Mapping):
             _add(sc.get("url"), sc.get("token"))
         _add(data.get("url"), data.get("token"))
         creds = _extract_plex_creds_from_obj(getattr(entry, "runtime_data", None))
@@ -1073,8 +1074,12 @@ def _collect_plex_server_configs(hass: HomeAssistant) -> list[tuple[str, str]]:
             _add(creds[0], creds[1])
 
     plex_data = hass.data.get("plex")
-    servers = plex_data.get("servers") if isinstance(plex_data, dict) else None
-    if isinstance(servers, dict):
+    servers = (
+        plex_data.get("servers")
+        if isinstance(plex_data, Mapping)
+        else getattr(plex_data, "servers", None)
+    )
+    if isinstance(servers, Mapping):
         for plex_server in servers.values():
             creds = _extract_plex_creds_from_obj(plex_server)
             if creds:
@@ -1101,8 +1106,12 @@ def _collect_live_plex_apis(hass: HomeAssistant) -> list[Any]:
         _add(getattr(entry, "runtime_data", None))
 
     plex_data = hass.data.get("plex")
-    servers = plex_data.get("servers") if isinstance(plex_data, dict) else None
-    if isinstance(servers, dict):
+    servers = (
+        plex_data.get("servers")
+        if isinstance(plex_data, Mapping)
+        else getattr(plex_data, "servers", None)
+    )
+    if isinstance(servers, Mapping):
         for plex_server in servers.values():
             _add(plex_server)
 
