@@ -1945,6 +1945,211 @@ async def ws_runecast_search_artwork(
     connection.send_result(msg["id"], {"results": results[:12], "note": note})
 
 
+async def _search_music_assistant_media(
+    hass: HomeAssistant, query: str, action_type: str
+) -> list[dict[str, str]]:
+    """Search Music Assistant for playable items (keeps results even without art)."""
+    if not hass.services.has_service("music_assistant", "search"):
+        return []
+    ma_entries = hass.config_entries.async_entries("music_assistant")
+    if not ma_entries:
+        return []
+
+    media_types = None if action_type == "uri" else _ma_media_types_for_action(action_type)
+    bucket_to_type = {
+        "albums": "album",
+        "audiobooks": "audiobook",
+        "playlists": "playlist",
+        "artists": "artist",
+        "tracks": "track",
+        "podcasts": "podcast",
+        "radio": "radio",
+    }
+    candidates: list[dict[str, str]] = []
+    seen_keys: set[tuple[str, str, str]] = set()
+    for ma_entry in ma_entries:
+        svc_data: dict[str, Any] = {
+            "config_entry_id": ma_entry.entry_id,
+            "name": query,
+            "limit": 8,
+        }
+        if media_types:
+            svc_data["media_type"] = media_types
+        try:
+            resp = await hass.services.async_call(
+                "music_assistant",
+                "search",
+                svc_data,
+                blocking=True,
+                return_response=True,
+            )
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug("Music Assistant media search failed: %s", err)
+            continue
+        if not isinstance(resp, dict):
+            continue
+        for bucket, action_hint in bucket_to_type.items():
+            rows = resp.get(bucket)
+            if not isinstance(rows, list):
+                continue
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                name = str(row.get("name") or "").strip()
+                if not name:
+                    continue
+                uri = str(row.get("uri") or "").strip()
+                img_url = _extract_ma_image_url(row) or ""
+                sub_parts: list[str] = []
+                artists = row.get("artists")
+                if isinstance(artists, list) and artists:
+                    first = artists[0]
+                    if isinstance(first, dict) and first.get("name"):
+                        sub_parts.append(str(first["name"]))
+                    elif isinstance(first, str):
+                        sub_parts.append(first)
+                if row.get("authors") and isinstance(row["authors"], list):
+                    sub_parts.append(str(row["authors"][0]))
+                if row.get("owner"):
+                    sub_parts.append(str(row["owner"]))
+                subtitle = " · ".join(p for p in sub_parts if p) or action_hint.title()
+                key = (name.lower(), subtitle.lower(), action_hint)
+                if key in seen_keys:
+                    continue
+                seen_keys.add(key)
+                candidates.append(
+                    {
+                        "title": name,
+                        "subtitle": subtitle,
+                        "source": "Music Assistant",
+                        "media_value": name,
+                        "uri": uri,
+                        "action_type_hint": action_hint,
+                        "raw_url": img_url,
+                    }
+                )
+                if len(candidates) >= 10:
+                    break
+            if len(candidates) >= 10:
+                break
+
+    if not candidates:
+        return []
+
+    async def _hydrate(cand: dict[str, str]) -> dict[str, str]:
+        data_url = ""
+        if cand["raw_url"]:
+            data_url = (await _fetch_url_as_data_url(hass, cand["raw_url"])) or ""
+        return {
+            "title": cand["title"],
+            "subtitle": cand["subtitle"],
+            "source": cand["source"],
+            "media_value": cand["media_value"],
+            "uri": cand["uri"],
+            "action_type_hint": cand["action_type_hint"],
+            "artwork_data_url": data_url,
+        }
+
+    hydrated = await asyncio.gather(*[_hydrate(c) for c in candidates])
+    return list(hydrated)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "runecast/search_media",
+        vol.Required("query"): str,
+        vol.Optional("action_type", default=""): str,
+    }
+)
+@websocket_api.async_response
+async def ws_runecast_search_media(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Search Music Assistant & Plex live to auto-fill RuneShard Studio."""
+    query = str(msg["query"] or "").strip()
+    action_type = str(msg.get("action_type") or "").strip().lower()
+    if not query:
+        connection.send_result(msg["id"], {"results": [], "note": ""})
+        return
+
+    is_video = action_type in {
+        "plex_film",
+        "plex_show",
+        "plex_shuffle",
+        "plex_season",
+        "plex_episode",
+    }
+    is_audio = action_type in {
+        "album",
+        "playlist",
+        "playlist_shuffle",
+        "audiobook",
+        "artist",
+        "track",
+        "podcast",
+        "podcast_latest",
+        "radio",
+        "uri",
+    }
+
+    results: list[dict[str, str]] = []
+    diag: list[str] = []
+
+    def _plex_to_media(items: list[dict[str, str]]) -> list[dict[str, str]]:
+        out: list[dict[str, str]] = []
+        for it in items:
+            t = str(it.get("title") or "").strip()
+            if not t:
+                continue
+            out.append(
+                {
+                    "title": t,
+                    "subtitle": str(it.get("subtitle") or "Plex"),
+                    "source": "Plex",
+                    "media_value": str(it.get("media_title") or t),
+                    "uri": "",
+                    "action_type_hint": action_type,
+                    "artwork_data_url": str(it.get("data_url") or ""),
+                }
+            )
+        return out
+
+    if is_video:
+        plex_items, d1 = await _search_plex_artwork(hass, query, action_type)
+        diag.extend(d1)
+        if not plex_items:
+            plex_items, d2 = await _search_plex_artwork(hass, query, "")
+            diag.extend(d2)
+        results.extend(_plex_to_media(plex_items))
+    elif is_audio:
+        results.extend(await _search_music_assistant_media(hass, query, action_type))
+        if not results and not hass.services.has_service("music_assistant", "search"):
+            diag.append("Music Assistant search service unavailable")
+    else:
+        (plex_items, d1), ma_items = await asyncio.gather(
+            _search_plex_artwork(hass, query, ""),
+            _search_music_assistant_media(hass, query, ""),
+        )
+        diag.extend(d1)
+        results.extend(_plex_to_media(plex_items))
+        results.extend(ma_items)
+
+    note = ""
+    if not results:
+        if diag:
+            dedup: list[str] = []
+            for entry in diag:
+                if entry not in dedup:
+                    dedup.append(entry)
+            note = "No matching media found (" + "; ".join(dedup[:3]) + ")"
+        else:
+            note = "No matching media found for that search."
+
+    connection.send_result(msg["id"], {"results": results[:10], "note": note})
+
+
 @websocket_api.websocket_command(
     {
         vol.Required("type"): "runecast/fetch_artwork_data_url",
@@ -1986,6 +2191,7 @@ async def async_register_panel_and_ws(hass: HomeAssistant) -> None:
         websocket_api.async_register_command(hass, ws_runecast_library_delete)
         websocket_api.async_register_command(hass, ws_runecast_cast_shard)
         websocket_api.async_register_command(hass, ws_runecast_search_artwork)
+        websocket_api.async_register_command(hass, ws_runecast_search_media)
         websocket_api.async_register_command(hass, ws_runecast_fetch_artwork_data_url)
         store["ws_registered"] = True
 
