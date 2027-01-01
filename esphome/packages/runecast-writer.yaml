@@ -19,7 +19,7 @@
 #
 # LED feedback:
 #   - Solid ON  = Active guided write/erase session
-#   - 3 blinks  = Card written or erased cleanly (Read Mode)
+#   - 3 blinks  = Shard written or erased cleanly (Read Mode)
 #   - 2 blinks  = Normal card read
 
 substitutions:
@@ -126,7 +126,7 @@ api:
             const std::string job_id(job.c_str(), job.size());
             const std::string data(ndef.c_str(), ndef.size());
             if (id(nfc_pending_op) != 0) {
-              id(nfc_send_result).execute(job_id, "failed", "0", "busy", "", "The RuneForge is already busy with another card");
+              id(nfc_send_result).execute(job_id, "failed", "0", "busy", "", "The RuneForge is already busy with another shard");
               return;
             }
             // base64_decode stops quietly at the first bad character, so compare lengths too
@@ -134,7 +134,7 @@ api:
             while (chars > 0 && data[chars - 1] == '=') chars--;
             std::vector<uint8_t> message = base64_decode(data);
             if (message.empty() || message.size() != chars * 3 / 4) {
-              id(nfc_send_result).execute(job_id, "failed", "0", "bad_request", "", "The card data was empty or damaged");
+              id(nfc_send_result).execute(job_id, "failed", "0", "bad_request", "", "The shard data was empty or damaged");
               return;
             }
             id(nfc_pending_ndef) = message;
@@ -149,7 +149,7 @@ api:
         - lambda: |-
             const std::string job_id(job.c_str(), job.size());
             if (id(nfc_pending_op) != 0) {
-              id(nfc_send_result).execute(job_id, "failed", "0", "busy", "", "The RuneForge is already busy with another card");
+              id(nfc_send_result).execute(job_id, "failed", "0", "busy", "", "The RuneForge is already busy with another shard");
               return;
             }
             id(nfc_pending_ndef).clear();
@@ -433,8 +433,8 @@ script:
                     id(nfc_announced_waiting) = true;
                     id(nfc_writer_status).publish_state(
                         id(nfc_pending_op) == 2
-                            ? "STEP 1/4 · WAITING — Insert card to erase..."
-                            : "STEP 1/4 · WAITING — Insert your card fully into the slot...");
+                            ? "STEP 1/4 · WAITING — Insert shard to erase..."
+                            : "STEP 1/4 · WAITING — Insert your shard fully into the slot...");
                   }
                 } else {
                   if (uid_hex == id(nfc_seen_uid_hex)) {
@@ -445,7 +445,7 @@ script:
                     id(nfc_announced_waiting) = false;
                     if (!id(nfc_card_was_preseated)) {
                       id(nfc_writer_status).publish_state(
-                          "STEP 2/4 · SEATING — Card detected (" + uid_hex + "), hold steady...");
+                          "STEP 2/4 · SEATING — Shard detected (" + uid_hex + "), hold steady...");
                     }
                   }
                   const int required_ticks = id(nfc_card_was_preseated) ? 1 : 3;
@@ -477,7 +477,7 @@ script:
             - lambda: 'id(nfc_job_code) = "timeout";'
             - text_sensor.template.publish:
                 id: nfc_writer_status
-                state: "FAILED — Timed out waiting for a card (try again)"
+                state: "FAILED — Timed out waiting for a shard (try again)"
             - script.execute: nfc_writer_cleanup
             - script.stop: nfc_fast_session
 
@@ -505,7 +505,7 @@ script:
             id(nfc_writer_status).publish_state(
                 (sel_res & 0x08) || sel_res == 0x01 || short_uid
                     ? "FAILED — MIFARE Classic cards can't be written, only linked in the Library"
-                    : "FAILED — Unsupported card type (use an NTAG21x card)");
+                    : "FAILED — Unsupported shard type (use an NTAG21x card)");
           }
 
       - if:
@@ -647,7 +647,7 @@ script:
             rf_off();
             id(nfc_job_code) = "moved";
             id(nfc_phase_failed) = true;
-            id(nfc_writer_status).publish_state("FAILED — Card moved before writing (keep card seated still and retry)");
+            id(nfc_writer_status).publish_state("FAILED — Shard moved before writing (keep shard seated still and retry)");
             return;
           }
 
@@ -666,7 +666,7 @@ script:
             rf_off();
             id(nfc_job_code) = "moved";
             id(nfc_phase_failed) = true;
-            id(nfc_writer_status).publish_state("FAILED — Could not read card header (keep card seated still and retry)");
+            id(nfc_writer_status).publish_state("FAILED — Could not read shard header (keep shard seated still and retry)");
             return;
           }
 
@@ -681,7 +681,7 @@ script:
               rf_off();
               id(nfc_job_code) = "read_only";
               id(nfc_phase_failed) = true;
-              id(nfc_writer_status).publish_state("FAILED — Card is read-only / write-locked");
+              id(nfc_writer_status).publish_state("FAILED — Shard is read-only / write-locked");
               return;
             }
             capacity = static_cast<uint32_t>(cc2) * 8U;
@@ -692,7 +692,7 @@ script:
               rf_off();
               id(nfc_job_code) = "unsupported";
               id(nfc_phase_failed) = true;
-              id(nfc_writer_status).publish_state("FAILED — Tag has blank Capability Container (not NDEF formatted)");
+              id(nfc_writer_status).publish_state("FAILED — Shard has blank Capability Container (not NDEF formatted)");
               return;
             }
             uint8_t cc_size = 0;
@@ -724,7 +724,7 @@ script:
             rf_off();
             id(nfc_job_code) = "unsupported";
             id(nfc_phase_failed) = true;
-            id(nfc_writer_status).publish_state("FAILED — Unexpected tag header (not a standard NTAG21x)");
+            id(nfc_writer_status).publish_state("FAILED — Unexpected shard header (not a standard NTAG21x)");
             return;
           }
 
@@ -753,7 +753,7 @@ script:
             id(nfc_job_code) = "too_small";
             id(nfc_phase_failed) = true;
             id(nfc_writer_status).publish_state(
-                "FAILED — Payload too large for this tag (" + std::to_string(tlv.size()) +
+                "FAILED — Payload too large for this shard (" + std::to_string(tlv.size()) +
                 " / " + std::to_string(capacity) + " B)");
             return;
           }
@@ -792,12 +792,12 @@ script:
               id(nfc_phase_failed) = true;
               id(nfc_writer_status).publish_state(
                   "FAILED — Write error on page " + std::to_string(page_num) +
-                  " (keep card seated still and retry)");
+                  " (keep shard seated still and retry)");
               return;
             }
           }
 
-          id(nfc_writer_status).publish_state("STEP 4/4 · VERIFYING — Checking written data on card...");
+          id(nfc_writer_status).publish_state("STEP 4/4 · VERIFYING — Checking written data on shard...");
 
       - if:
           condition:
@@ -989,7 +989,7 @@ script:
             id(nfc_job_code) = "verify_failed";
             id(nfc_phase_failed) = true;
             id(nfc_writer_status).publish_state(
-                "FAILED — Verification mismatch (keep card seated still and retry)");
+                "FAILED — Verification mismatch (keep shard seated still and retry)");
             return;
           }
 
@@ -1005,10 +1005,10 @@ script:
           id(nfc_write_succeeded) = true;
           if (op == 1) {
             id(nfc_writer_status).publish_state(
-                "DONE — Card written & verified (NTAG21x, " +
+                "DONE — Shard written & verified (NTAG21x, " +
                 std::to_string(id(nfc_pending_ndef).size()) + " B)");
           } else {
-            id(nfc_writer_status).publish_state("DONE — Card erased & verified (NTAG21x)");
+            id(nfc_writer_status).publish_state("DONE — Shard erased & verified (NTAG21x)");
           }
 
       - if:

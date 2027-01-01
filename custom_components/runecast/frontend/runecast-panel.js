@@ -17,6 +17,10 @@ const RUNE_MARK_SVG = (size = 38) => `
 </svg>
 `;
 
+// The version in the address this page was loaded from. Home Assistant changes it on every
+// update, but a page that was already open keeps running the old code until it is reloaded.
+const LOADED_VERSION = new URL(import.meta.url).searchParams.get("v") || "";
+
 const ROLE_ICONS = {
   hub: `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><polygon points="12,2 20,7 20,17 12,22 4,17 4,7"/><circle cx="12" cy="12" r="3"/></svg>`,
   runebox: `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2.5"/><path d="M8 9h8"/><path d="M10 14h4"/></svg>`,
@@ -383,7 +387,7 @@ function formatActionSpecClient(entityId, verb = "on") {
 
 const MIFARE_LABEL = "MIFARE Classic";
 const MIFARE_WARNING =
-  "MIFARE Classic cards can only be linked, not written. The link is kept in your Library, so the card stops working if it is lost. NTAG215 cards are recommended.";
+  "MIFARE Classic cards can only be linked, not written. The link is kept in your Library, so the shard stops working if it is lost. NTAG215 cards are recommended.";
 
 function isLinkOnly(shard) {
   return Boolean(shard?.cardPresent) && String(shard.tagTypeLabel || "").startsWith(MIFARE_LABEL);
@@ -1440,7 +1444,7 @@ class RuneCastPanel extends HTMLElement {
         tone: "idle",
         badge: "Ready",
         title: "Read Mode",
-        detail: "Seat a blank card in the slot (or pick a shard below) to begin.",
+        detail: "Seat a blank shard in the slot (or pick a saved shard below) to begin.",
         raw: "",
         isActive: false,
         isErase: false,
@@ -1455,9 +1459,9 @@ class RuneCastPanel extends HTMLElement {
       const detail = stepMatch[3].trim();
       const phaseMap = {
         preparing: { phase: "preparing", tone: "armed", badge: "Preparing", title: "Preparing RuneForge" },
-        waiting: { phase: "waiting", tone: "armed", badge: "Step 1 · Wait", title: isErase ? "Waiting for card to erase" : "Waiting for card" },
-        seating: { phase: "seating", tone: "busy", badge: "Step 2 · Seat", title: "Card detected — hold steady" },
-        writing: { phase: "writing", tone: "busy", badge: "Step 3 · Write", title: isErase ? "Erasing NTAG21x" : "Writing card" },
+        waiting: { phase: "waiting", tone: "armed", badge: "Step 1 · Wait", title: isErase ? "Waiting for shard to erase" : "Waiting for shard" },
+        seating: { phase: "seating", tone: "busy", badge: "Step 2 · Seat", title: "Shard detected — hold steady" },
+        writing: { phase: "writing", tone: "busy", badge: "Step 3 · Write", title: isErase ? "Erasing NTAG21x" : "Writing shard" },
         verifying: { phase: "verifying", tone: "busy", badge: "Step 4 · Verify", title: "Verifying written data" },
       };
       const meta = phaseMap[phaseKey] || { phase: "waiting", tone: "armed", badge: `Step ${stepNum}/4`, title: phaseKey };
@@ -1479,7 +1483,7 @@ class RuneCastPanel extends HTMLElement {
         step: 1,
         tone: "armed",
         badge: "Armed",
-        title: isErase ? "Waiting for card to erase" : "Waiting for card",
+        title: isErase ? "Waiting for shard to erase" : "Waiting for shard",
         detail,
         raw,
         isActive: true,
@@ -1493,7 +1497,7 @@ class RuneCastPanel extends HTMLElement {
         step: 4,
         tone: "done",
         badge: "Verified",
-        title: isErase ? "Card erased" : "Card written & verified",
+        title: isErase ? "Shard erased" : "Shard written & verified",
         detail,
         raw,
         isActive: false,
@@ -1503,7 +1507,7 @@ class RuneCastPanel extends HTMLElement {
     if (upper.startsWith("FAILED") || upper.startsWith("ERROR")) {
       const detail = raw.replace(/^(FAILED|ERROR)\s*[:—–-]\s*/i, "").trim() || raw;
       let failStep = 3;
-      if (upper.includes("TIMED OUT") || upper.includes("CARD MOVED") || upper.includes("READ CARD HEADER") || upper.includes("UNKNOWN") || upper.includes("ENTER CARD")) {
+      if (upper.includes("TIMED OUT") || /(CARD|SHARD) MOVED|READ (CARD|SHARD) HEADER/.test(upper) || upper.includes("UNKNOWN") || upper.includes("ENTER CARD")) {
         failStep = 1;
       } else if (upper.includes("VERIF")) {
         failStep = 4;
@@ -1770,6 +1774,7 @@ class RuneCastPanel extends HTMLElement {
     this._renderBody();
     try {
       this._data = await this._hass.callWS({ type: "runecast/overview" });
+      this._showReloadNotice(this._data.version);
       this._liveCards = Object.fromEntries(
         this._allDevices().filter((d) => d.live_card).map((d) => [d.device_id, d.live_card])
       );
@@ -2944,6 +2949,12 @@ class RuneCastPanel extends HTMLElement {
         .altar-badge { font-size: 10px; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; padding: 3px 8px; border-radius: 999px; background: rgba(var(--rc-ink), 0.08); color: var(--rc-text); }
         .altar-box.is-blank .altar-badge { background: rgba(16,185,129,0.25); color: var(--t-green); }
         .altar-box.is-populated .altar-badge { background: rgba(245,158,11,0.25); color: var(--t-amber); }
+        .reload-notice {
+          max-width: 1180px;
+          margin: 16px auto 0;
+          width: calc(100% - 32px);
+          box-sizing: border-box;
+        }
         .overwrite-guard {
           display: flex;
           align-items: center;
@@ -3112,6 +3123,7 @@ class RuneCastPanel extends HTMLElement {
             </div>
           </div>
         </div>
+        <div id="reloadNotice" role="status"></div>
         <div class="activity-drawer" id="activityDrawer" style="display:none"></div>
         <div class="content" id="content"></div>
       </div>
@@ -3270,6 +3282,49 @@ class RuneCastPanel extends HTMLElement {
     };
   }
 
+  // Ask for the version again after Home Assistant restarts, as an update needs a restart.
+  // RuneCast can take a while to start, so keep trying for a few minutes.
+  async _checkVersion(tries = 20) {
+    clearTimeout(this._versionTimer);
+    try {
+      const resp = await this._hass.callWS({ type: "runecast/overview" });
+      this._showReloadNotice(resp?.version);
+    } catch {
+      if (tries > 1 && this.isConnected) {
+        this._versionTimer = setTimeout(() => this._checkVersion(tries - 1), 10000);
+      }
+    }
+  }
+
+  _showReloadNotice(version) {
+    const box = this.shadowRoot?.getElementById("reloadNotice");
+    if (!box) return;
+    if (!version || !LOADED_VERSION || version === LOADED_VERSION) {
+      box.innerHTML = "";
+      return;
+    }
+    const key = `runecast_reloaded_${version}`;
+    let tried = false;
+    try {
+      tried = Boolean(sessionStorage.getItem(key));
+    } catch {}
+    box.innerHTML = `
+      <div class="overwrite-guard reload-notice">
+        <span style="flex:1;min-width:220px"><strong>RuneCast was updated to v${escapeHtml(version)}.</strong> ${
+          tried
+            ? "This page is still the old version. Press Ctrl+F5 (Cmd+Shift+R on a Mac). In the phone app, clear its cache."
+            : "This page is still the old version. Reload it to finish the update. Anything you haven&rsquo;t saved here will be lost."
+        }</span>
+        <button type="button" class="btn btn-primary btn-sm" id="reloadPageBtn">↻ Reload</button>
+      </div>`;
+    box.querySelector("#reloadPageBtn").addEventListener("click", () => {
+      try {
+        sessionStorage.setItem(key, "1");
+      } catch {}
+      window.location.reload();
+    });
+  }
+
   connectedCallback() {
     this._subscribeLibrary();
   }
@@ -3279,12 +3334,18 @@ class RuneCastPanel extends HTMLElement {
     this._libraryUnsub = null;
     this._cardsUnsub?.then((unsub) => unsub?.());
     this._cardsUnsub = null;
+    this._conn?.removeEventListener?.("ready", this._onReconnect);
+    this._conn = null;
+    clearTimeout(this._versionTimer);
   }
 
   // The server tells us when a RuneForge has verified a card, so "Burned" shows at once
   _subscribeLibrary() {
     const conn = this._hass?.connection;
     if (this._libraryUnsub || !this.isConnected || !conn?.subscribeMessage) return;
+    this._conn = conn;
+    this._onReconnect = () => this._checkVersion();
+    conn.addEventListener?.("ready", this._onReconnect);
     this._libraryUnsub = conn
       .subscribeMessage(() => this._refreshLibrary(), { type: "runecast/subscribe_library" })
       .catch(() => null);
@@ -3746,8 +3807,8 @@ class RuneCastPanel extends HTMLElement {
       if (st === "cancelled") return { label: "Cancelled", cls: "chip-blank" };
       if (st === "unmapped") return { label: "Unmapped", cls: "chip-blank" };
       if (st === "refused") return { label: "Can't Play", cls: "chip-blocked" };
-      if (st === "burn_failed") return { label: "Burn Failed", cls: "chip-paused" };
-      if (st === "burned") return { label: "Burned", cls: "chip-shard" };
+      if (st === "burn_failed") return { label: "Forging Failed", cls: "chip-paused" };
+      if (st === "burned") return { label: "Forged", cls: "chip-shard" };
       return { label: st || "Scan", cls: "chip-ready" };
     };
 
@@ -3770,7 +3831,7 @@ class RuneCastPanel extends HTMLElement {
                 <div class="activity-row">
                   <div class="activity-icon">${ic}</div>
                   <div class="activity-meta">
-                    <span class="activity-title">${escapeHtml(e.title || e.media || "Tag Scan")}</span>
+                    <span class="activity-title">${escapeHtml(e.title || e.media || "Shard Scan")}</span>
                     <span class="activity-sub">${escapeHtml(metaParts.join(" · "))}</span>
                     ${e.detail ? `<span class="activity-sub">${escapeHtml(e.detail)}</span>` : ""}
                   </div>
@@ -3788,7 +3849,7 @@ class RuneCastPanel extends HTMLElement {
         <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
           <div>
             <h3 class="settings-heading">Household Scan Activity Log</h3>
-            <span class="hint">Persisted last 30 NFC scans &amp; burns across restarts</span>
+            <span class="hint">Persisted last 30 scans and forged shards across restarts</span>
           </div>
           <div class="btn-row">
             <button type="button" class="btn btn-sm" id="actRefreshBtn">↻</button>
@@ -3874,7 +3935,7 @@ class RuneCastPanel extends HTMLElement {
       return {
         status: "blank",
         shard,
-        title: "Blank Card",
+        title: "Blank Shard",
         uid: shard.cardUid || "",
         tagLabel: shard.tagTypeLabel || "",
         tagTone: shard.tagTypeTone || "neutral",
@@ -3884,7 +3945,7 @@ class RuneCastPanel extends HTMLElement {
     return {
       status: "populated",
       shard,
-      title: shard.refusal ? "This card" : shard.title || shard.media || shard.meta?.label || "RuneShard",
+      title: shard.refusal ? "This shard" : shard.title || shard.media || shard.meta?.label || "RuneShard",
       refusal: shard.refusal || "",
       uid: shard.cardUid || "",
       tagLabel: shard.tagTypeLabel || "",
@@ -3902,14 +3963,14 @@ class RuneCastPanel extends HTMLElement {
       return `
         <div class="altar-box is-populated" data-altar-status-box>
           <div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap;min-width:0">
-            <span class="altar-badge">⚠ Link-Only Card</span>
+            <span class="altar-badge">⚠ Link-Only Shard</span>
             <span>${
               linked
                 ? `Linked to <strong>${escapeHtml(altar.title)}</strong>.`
-                : "Not linked yet. Pick a shard below and click <strong>Link</strong>."
+                : "Not linked yet. Pick a saved shard below and click <strong>Link</strong>."
             } ${escapeHtml(MIFARE_WARNING)}</span>
             ${chipHtml}
-            ${linked ? `<button type="button" class="btn btn-sm" data-unlink-uid="${escapeHtml(altar.uid)}">Unlink Card</button>` : ""}
+            ${linked ? `<button type="button" class="btn btn-sm" data-unlink-uid="${escapeHtml(altar.uid)}">Unlink Shard</button>` : ""}
           </div>
         </div>
       `;
@@ -3918,8 +3979,8 @@ class RuneCastPanel extends HTMLElement {
       return `
         <div class="altar-box is-blank" data-altar-status-box>
           <div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap;min-width:0">
-            <span class="altar-badge">Blank Card Seated &amp; Ready</span>
-            <span>Seated on <strong>${escapeHtml(dev.name)}</strong>${altar.uid ? ` (${escapeHtml(altar.uid)})` : ""} — pick a shard below and click <strong>✦ Burn</strong> to write immediately in place.</span>
+            <span class="altar-badge">Blank Shard Seated &amp; Ready</span>
+            <span>Seated on <strong>${escapeHtml(dev.name)}</strong>${altar.uid ? ` (${escapeHtml(altar.uid)})` : ""} — pick a saved shard below and click <strong>✦ Forge</strong> to write immediately in place.</span>
             ${chipHtml}
           </div>
         </div>
@@ -3929,11 +3990,11 @@ class RuneCastPanel extends HTMLElement {
       return `
         <div class="altar-box is-populated" data-altar-status-box>
           <div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap;min-width:0">
-            <span class="altar-badge">Card Seated On Altar</span>
+            <span class="altar-badge">Shard Seated On Altar</span>
             <span>${
               altar.refusal
                 ? `${escapeHtml(altar.refusal)}${isLinkOnly(altar.shard) ? "" : " It won&rsquo;t play until then."}`
-                : `<strong>${escapeHtml(altar.title)}</strong> is seated on <strong>${escapeHtml(dev.name)}</strong> — burn to overwrite in place (you&rsquo;ll be asked to confirm), or lift it off.`
+                : `<strong>${escapeHtml(altar.title)}</strong> is seated on <strong>${escapeHtml(dev.name)}</strong> — forge to overwrite in place (you&rsquo;ll be asked to confirm), or lift it off.`
             }</span>
             ${chipHtml}
           </div>
@@ -3944,7 +4005,7 @@ class RuneCastPanel extends HTMLElement {
       <div class="altar-box is-empty" data-altar-status-box>
         <div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap;min-width:0">
           <span class="altar-badge">Altar Empty</span>
-          <span class="hint" style="font-size:12px">Seat a blank card in <strong>${escapeHtml(dev.name)}</strong> first (writes immediately), or click <strong>✦ Burn</strong> below and insert when prompted.</span>
+          <span class="hint" style="font-size:12px">Seat a blank shard in <strong>${escapeHtml(dev.name)}</strong> first (writes immediately), or click <strong>✦ Forge</strong> below and insert when prompted.</span>
         </div>
       </div>
     `;
@@ -3966,21 +4027,21 @@ class RuneCastPanel extends HTMLElement {
     }
     if (hasRetry) {
       btns.push(
-        `<button type="button" class="btn btn-primary btn-sm" id="retryLastBurnBtn">↻ Retry Burn</button>`
+        `<button type="button" class="btn btn-primary btn-sm" id="retryLastBurnBtn">↻ Forge Again</button>`
       );
     }
     if (!info.isActive && dev.erase_card_entity && !isLinkOnly(altar?.shard)) {
       btns.push(
-        `<button type="button" class="btn btn-sm" data-press-button="${escapeHtml(dev.erase_card_entity)}">Erase Card</button>`
+        `<button type="button" class="btn btn-sm" data-press-button="${escapeHtml(dev.erase_card_entity)}">Erase Shard</button>`
       );
     }
     const uidText = altar?.uid ? altar.uid : "";
     const steps = [
       {
         num: 1,
-        label: "Detect Card",
-        idleSub: "Waiting for card…",
-        doneSub: uidText ? `Seated · ${uidText}` : "Card found",
+        label: "Detect Shard",
+        idleSub: "Waiting for shard…",
+        doneSub: uidText ? `Seated · ${uidText}` : "Shard found",
         activeSub: info.phase === "preparing" ? "Preparing…" : "Insert fully…",
       },
       {
@@ -4009,7 +4070,7 @@ class RuneCastPanel extends HTMLElement {
     const stepHtml =
       info.phase !== "idle"
         ? `
-          <div class="forge-stepper" role="list" aria-label="Card write progress">
+          <div class="forge-stepper" role="list" aria-label="Shard write progress">
             ${steps
               .map((s) => {
                 let stateCls = "";
@@ -4057,20 +4118,20 @@ class RuneCastPanel extends HTMLElement {
         ? ""
         : `
           <div class="forge-howto-row">
-            <span class="forge-howto-chip">1. Seat card in slot</span>
-            <span class="forge-howto-chip">2. Click <strong>✦ Burn</strong> below</span>
+            <span class="forge-howto-chip">1. Seat shard in slot</span>
+            <span class="forge-howto-chip">2. Click <strong>✦ Forge</strong> below</span>
             <span class="forge-howto-chip">3. Auto-writes &amp; verifies (~0.3s)</span>
           </div>
         `;
 
     let footHtml = "";
     if (info.phase === "done") {
-      footHtml = `<div class="forge-flow-foot is-done">✓ Verified on card! Lift it out and re-tap (or try it on a RuneBox) to test playback.</div>`;
+      footHtml = `<div class="forge-flow-foot is-done">✓ Verified on shard! Lift it out and re-tap (or try it on a RuneBox) to test playback.</div>`;
     } else if (info.phase === "error") {
       const upper = info.raw.toUpperCase();
-      let tip = "Seat the card flat against the back of the slot and click Retry Burn.";
+      let tip = "Seat the shard flat against the back of the slot and click Forge Again.";
       if (upper.includes("READ-ONLY") || upper.includes("WRITE-LOCKED")) {
-        tip = "This tag appears permanently locked and cannot be overwritten. Try a fresh blank card.";
+        tip = "This shard appears permanently locked and cannot be overwritten. Try a fresh blank shard.";
       } else if (upper.includes("TOO LARGE")) {
         tip = "Shorten the title or remove speaker/volume overrides, or use an NTAG215 / NTAG216 tag.";
       } else if (upper.includes("MIFARE")) {
@@ -4119,10 +4180,10 @@ class RuneCastPanel extends HTMLElement {
           const res = await this._hass.callWS({ type: "runecast/link_card", uid: btn.dataset.unlinkUid });
           this._library = res.items || this._library;
           this._syncLibraryUidMap();
-          this._showToast("Card unlinked");
+          this._showToast("Shard unlinked");
           this._renderBody();
         } catch (err) {
-          this._showToast(`Error: ${err?.message || "Could not unlink the card"}`, true);
+          this._showToast(`Error: ${err?.message || "Could not unlink the shard"}`, true);
         }
       });
     });
@@ -4149,12 +4210,12 @@ class RuneCastPanel extends HTMLElement {
             pending.linkProblem
               ? `<strong>⚠ ${escapeHtml(pending.linkProblem)}</strong> Link it anyway?`
               : `<strong>⚠ ${escapeHtml(pending.existingTitle)}</strong> is already on <strong>${escapeHtml(pending.forgeName)}</strong>.
-          Burning now will overwrite it immediately.`
+          Forging now will overwrite it immediately.`
           }
         </div>
         <div class="btn-row">
           <button type="button" class="btn btn-sm" id="cancelOverwriteBurnBtn">Cancel</button>
-          <button type="button" class="btn btn-danger-solid btn-sm" id="confirmOverwriteBurnBtn">${pending.linkProblem ? "Link Anyway" : "Overwrite This Card"}</button>
+          <button type="button" class="btn btn-danger-solid btn-sm" id="confirmOverwriteBurnBtn">${pending.linkProblem ? "Link Anyway" : "Overwrite This Shard"}</button>
         </div>
       </div>
     `;
@@ -4167,7 +4228,7 @@ class RuneCastPanel extends HTMLElement {
       return false;
     }
     if (!item.id) {
-      this._showToast("Save this shard to the Library first, then link the card to it", true);
+      this._showToast("Save this to your Library first, then link the shard to it", true);
       return false;
     }
     this._pendingBurnConfirm = null;
@@ -4183,17 +4244,17 @@ class RuneCastPanel extends HTMLElement {
       if (ok) {
         this._library = res.items || this._library;
         this._syncLibraryUidMap();
-        this._showToast(`Card linked to "${item.title || item.media}"`);
+        this._showToast(`Shard linked to "${item.title || item.media}"`);
       } else {
         this._pendingBurnConfirm = {
           deviceId: dev.device_id,
           item,
           forgeName: dev.name,
-          linkProblem: res?.problem || "This card is already linked.",
+          linkProblem: res?.problem || "This shard is already linked.",
         };
       }
     } catch (err) {
-      this._showToast(`Error: ${err?.message || "Could not link the card"}`, true);
+      this._showToast(`Error: ${err?.message || "Could not link the shard"}`, true);
     }
     if (navigateToForge) {
       this._selectedDeviceId = dev.device_id;
@@ -4263,8 +4324,8 @@ class RuneCastPanel extends HTMLElement {
       await this._hass.callService("runecast", "write_shard", serviceData);
       this._showToast(
         altar.status === "blank" || altar.status === "populated"
-          ? `Card seated on ${dev.name} — starting fast write for "${item.title || media}"…`
-          : `${dev.name} armed for "${item.title || media}" — insert your card fully into the slot`
+          ? `Shard seated on ${dev.name} — starting fast write for "${item.title || media}"…`
+          : `${dev.name} armed for "${item.title || media}" — insert your shard fully into the slot`
       );
       if (navigateToForge) {
         this._selectedDeviceId = dev.device_id;
@@ -4542,16 +4603,16 @@ class RuneCastPanel extends HTMLElement {
     } else if (playerState === "paused") {
       main = `<span class="chip chip-paused">Paused</span>`;
     } else if (cardPresent && isBlankCard) {
-      main = `<span class="chip chip-blank">Blank Tag</span>`;
+      main = `<span class="chip chip-blank">Blank Shard</span>`;
     } else if (cardPresent) {
       main = `<span class="chip chip-shard">Shard In</span>`;
     }
     const stale = shard.outOfDate
-      ? `<span class="chip chip-paused" title="The Library has changed since this card was burned">Out of date, re-burn?</span>`
+      ? `<span class="chip chip-paused" title="The Library has changed since this shard was forged">Out of date, reforge?</span>`
       : "";
     const linkOnly =
       isLinkOnly(shard) && !shard.refusal
-        ? `<span class="chip chip-paused" title="${escapeHtml(MIFARE_WARNING)}">⚠ Link-only card</span>`
+        ? `<span class="chip chip-paused" title="${escapeHtml(MIFARE_WARNING)}">⚠ Link-only shard</span>`
         : "";
     return `<div class="chip-row">${testBadge}${stale}${linkOnly}${main}</div>`;
   }
@@ -4561,7 +4622,7 @@ class RuneCastPanel extends HTMLElement {
       ? escapeHtml(shard.wouldDo)
       : dev.testing_mode
       ? "Testing Mode active — tap any RuneShard to see what it would do without running playback, TV, or scenes."
-      : "Turn on Testing Mode to preview card actions safely before using them in a room.";
+      : "Turn on Testing Mode to preview shard actions safely before using them in a room.";
     const lastLabel = shard.hasShardData
       ? `Last scanned: ${escapeHtml(shard.raw)}`
       : "No scans recorded yet";
@@ -4603,8 +4664,8 @@ class RuneCastPanel extends HTMLElement {
       ? shard.refusal
       : shard.isBlankCard
       ? shard.cardUid
-        ? `Unwritten / unlinked · ${shard.cardUid}`
-        : "Unwritten / unlinked tag"
+        ? `Blank, not linked · ${shard.cardUid}`
+        : "Blank, not linked"
       : shard.hasShardData
       ? shard.title || shard.media || shard.raw
       : "No shard inserted";
@@ -4791,7 +4852,7 @@ class RuneCastPanel extends HTMLElement {
       ? `
         <div class="np-visuals">
           <div class="np-shard-wrap">
-            <div class="np-shard-card tilt-card${shard.blocked ? " is-blocked-card" : ""}" id="npEditShardBtn" style="--shard-card-glow:${hexToGlow(shard.color, 0.34)}" title="Click to edit this RuneShard in Card Studio">
+            <div class="np-shard-card tilt-card${shard.blocked ? " is-blocked-card" : ""}" id="npEditShardBtn" style="--shard-card-glow:${hexToGlow(shard.color, 0.34)}" title="Click to edit this RuneShard in Shard Studio">
               <canvas class="np-shard-canvas" width="256" height="406" data-tile-shard-dev="${escapeHtml(dev.device_id)}"></canvas>
             </div>
             <span class="np-shard-hint">Edit in Studio ↗</span>
@@ -4814,7 +4875,7 @@ class RuneCastPanel extends HTMLElement {
     const blockedBanner = blocked
       ? `
         <div class="blocked-callout" role="status">
-          <div><strong>${blocked.noScreen ? `No screen is chosen for ${escapeHtml(dev.name)}` : `${escapeHtml(blocked.label)} shards are turned off on ${escapeHtml(dev.name)}`}</strong>This card was read, but it won't do anything here.</div>
+          <div><strong>${blocked.noScreen ? `No screen is chosen for ${escapeHtml(dev.name)}` : `${escapeHtml(blocked.label)} shards are turned off on ${escapeHtml(dev.name)}`}</strong>This shard was read, but it won't do anything here.</div>
           <button type="button" class="btn btn-sm" data-open-subtab="${escapeHtml(blocked.subtab)}">Open Settings</button>
         </div>
       `
@@ -4832,13 +4893,13 @@ class RuneCastPanel extends HTMLElement {
       ? `
         <div class="blank-callout">
           <div style="display:flex;flex-direction:column;gap:3px;min-width:0;flex:1">
-            <span class="test-banner-title" style="color:var(--t-slate)">Blank / Unlinked Tag Detected${tagChipHtml}</span>
+            <span class="test-banner-title" style="color:var(--t-slate)">Blank / Unlinked Shard Detected${tagChipHtml}</span>
             ${isLinkOnly(shard) ? `<span class="hint" style="font-size:12px">⚠ ${escapeHtml(MIFARE_WARNING)}</span>` : ""}
-            <span class="hint" style="font-size:12px">This card${shard.cardUid ? ` (UID: <strong>${escapeHtml(shard.cardUid)}</strong>)` : ""} has no RuneShard data and isn't linked in your Library yet.</span>
+            <span class="hint" style="font-size:12px">This shard${shard.cardUid ? ` (UID: <strong>${escapeHtml(shard.cardUid)}</strong>)` : ""} has no RuneShard data and isn't linked in your Library yet.</span>
           </div>
           <div class="btn-row">
-            ${shard.cardUid ? `<button type="button" class="btn btn-sm btn-primary" id="bindBlankUidBtn">Bind UID in Card Studio</button>` : ""}
-            ${dev.has_writer ? `<button type="button" class="btn btn-sm" id="jumpToForgeBtn">${isLinkOnly(shard) ? "Link to a saved shard" : "✦ Write on RuneForge"}</button>` : ""}
+            ${shard.cardUid ? `<button type="button" class="btn btn-sm btn-primary" id="bindBlankUidBtn">Bind UID in Shard Studio</button>` : ""}
+            ${dev.has_writer ? `<button type="button" class="btn btn-sm" id="jumpToForgeBtn">${isLinkOnly(shard) ? "Link to a saved shard" : "✦ Forge on RuneForge"}</button>` : ""}
           </div>
         </div>
       `
@@ -4946,7 +5007,7 @@ class RuneCastPanel extends HTMLElement {
                     <div class="forge-lib-title" title="${escapeHtml(it.title || it.media)}">${escapeHtml(it.title || it.media)}</div>
                     <div class="forge-lib-sub">${escapeHtml(meta.label)}${it.uid ? ` · ${escapeHtml(it.uid)}` : ""}</div>
                     <div class="forge-lib-btns">
-                      <button type="button" class="btn btn-primary btn-sm" data-forge-burn-id="${escapeHtml(it.id)}">${isLinkOnly(altar.shard) ? "Link" : "✦ Burn"}</button>
+                      <button type="button" class="btn btn-primary btn-sm" data-forge-burn-id="${escapeHtml(it.id)}">${isLinkOnly(altar.shard) ? "Link" : "✦ Forge"}</button>
                       <button type="button" class="btn btn-sm" data-forge-edit-id="${escapeHtml(it.id)}" title="Edit in Studio">🎨</button>
                     </div>
                   </div>
@@ -4966,15 +5027,15 @@ class RuneCastPanel extends HTMLElement {
             <div class="hint" style="font-family:ui-monospace,SFMono-Regular,Consolas,monospace;margin-top:2px">${escapeHtml(this._clonePayload.raw || "")}</div>
             <div class="hint" style="margin-top:3px">${
               altar.status === "blank"
-                ? "Blank card detected on altar — ready to burn!"
+                ? "Blank shard detected on altar — ready to forge!"
                 : altar.status === "populated"
-                ? "Remove the source card, place a blank card on the Forge, then burn (or overwrite this card)."
-                : "Place a blank card on the Forge, then click Burn Clone Now."
+                ? "Remove the source shard, place a blank shard on the Forge, then forge (or overwrite this one)."
+                : "Place a blank shard on the Forge, then click Forge Clone Now."
             }</div>
           </div>
           <div class="btn-row">
             <button type="button" class="btn btn-sm" id="forgeCancelCloneBtn">Cancel</button>
-            <button type="button" class="btn btn-primary btn-sm" id="forgeBurnCloneBtn">✦ Burn Clone Now</button>
+            <button type="button" class="btn btn-primary btn-sm" id="forgeBurnCloneBtn">✦ Forge Clone Now</button>
           </div>
         </div>
       `
@@ -4995,7 +5056,7 @@ class RuneCastPanel extends HTMLElement {
       inspectorHtml = `
         <div class="card" style="gap:14px">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
-            <h3 class="settings-heading">Card Inspector</h3>
+            <h3 class="settings-heading">Shard Inspector</h3>
             <div class="btn-row" style="gap:6px">
               ${altar.tagLabel ? `<span class="tag-chip ${escapeHtml(altar.tagTone || "neutral")}" title="${escapeHtml(altar.tagHint || "")}">${escapeHtml(altar.tagLabel)}</span>` : ""}
               ${altar.uid ? `<span class="lib-uid-pill">${escapeHtml(altar.uid)}</span>` : ""}
@@ -5013,17 +5074,17 @@ class RuneCastPanel extends HTMLElement {
                 <div style="font-size:16px;font-weight:800">${escapeHtml(matched?.title || altar.title || altar.shard.media || "RuneShard")}</div>
                 <div class="hint">${escapeHtml(insMeta.label)}${altar.shard.isUidMapped ? " · Linked via NFC UID" : ""}</div>
               </div>
-              ${altar.shard.outOfDate ? `<div class="hint">⚠ This card is out of date. It plays what is written on it, not the changes you have since made in the Library. Re-burn it to update it.</div>` : ""}
+              ${altar.shard.outOfDate ? `<div class="hint">⚠ This shard is out of date. It plays what is written on it, not the changes you have since made in the Library. Reforge it to update it.</div>` : ""}
               <div style="display:${isLinkOnly(altar.shard) ? "none" : "flex"};flex-direction:column;gap:4px">
                 <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--rc-muted)">
-                  <span>Card Data</span>
+                  <span>Shard Data</span>
                   <span><strong>${byteLen}</strong> / ${MAX_ACTION_BYTES} B</span>
                 </div>
                 <div class="ndef-bar"><div class="ndef-bar-fill ${barCls}" style="width:${pct}%"></div></div>
                 <code style="font-size:11px;padding:7px 9px;border-radius:8px;background:var(--rc-inset);border:1px solid var(--rc-border-subtle);word-break:break-all;display:block">${escapeHtml(rawNdef || "(empty)")}</code>
               </div>
               <div class="btn-row">
-                <button type="button" class="btn btn-primary btn-sm" id="forgeCloneCardBtn">✦ Clone to Blank Card</button>
+                <button type="button" class="btn btn-primary btn-sm" id="forgeCloneCardBtn">✦ Clone to Blank Shard</button>
                 ${
                   matched
                     ? `<button type="button" class="btn btn-sm" id="forgeInspectEditBtn" data-forge-edit-id="${escapeHtml(matched.id)}">✎ Edit in Studio</button>`
@@ -5031,7 +5092,7 @@ class RuneCastPanel extends HTMLElement {
                 }
                 ${
                   dev.erase_card_entity && !isLinkOnly(altar.shard)
-                    ? `<button type="button" class="btn btn-sm btn-danger" data-press-button="${escapeHtml(dev.erase_card_entity)}">Wipe Card</button>`
+                    ? `<button type="button" class="btn btn-sm btn-danger" data-press-button="${escapeHtml(dev.erase_card_entity)}">Wipe Shard</button>`
                     : ""
                 }
               </div>
@@ -5052,7 +5113,7 @@ class RuneCastPanel extends HTMLElement {
         <div style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap">
           <div>
             <h3 class="settings-heading">Forge a RuneShard</h3>
-            <span class="hint">Create a new card in the unified Studio, or reflash any saved shard from your Library in one click.</span>
+            <span class="hint">Create a new shard in the unified Studio, or forge any saved shard from your Library in one click.</span>
           </div>
           <button type="button" class="btn btn-primary" id="forgeNewShardBtn">+ Create New Shard</button>
         </div>
@@ -5070,7 +5131,7 @@ class RuneCastPanel extends HTMLElement {
       <div class="test-banner">
         <div class="test-banner-body">
           <span class="test-banner-title">Testing Mode (Dry Run)</span>
-          <span class="test-banner-msg">When enabled, tapping a card on <strong>${escapeHtml(dev.name)}</strong> reports what it would do instead of running playback, TV, or scenes.</span>
+          <span class="test-banner-msg">When enabled, tapping a shard on <strong>${escapeHtml(dev.name)}</strong> reports what it would do instead of running playback, TV, or scenes.</span>
         </div>
         <label class="toggle-switch" title="Toggle Testing Mode">
           <input type="checkbox" data-toggle-testing="${escapeHtml(dev.device_id)}" ${dev.testing_mode ? "checked" : ""} />
@@ -5123,16 +5184,16 @@ class RuneCastPanel extends HTMLElement {
         </div>
         <h3 class="settings-heading">Device Behaviour</h3>
         <label class="toggle-row">
-          <span>Testing Mode (Dry Run) <span style="color:var(--rc-muted);font-size:11px">(report what cards would do without executing)</span></span>
+          <span>Testing Mode (Dry Run) <span style="color:var(--rc-muted);font-size:11px">(report what shards would do without executing)</span></span>
           <span class="toggle-switch"><input type="checkbox" data-draft-bool="testing_mode" ${d.testing_mode ? "checked" : ""} /><span class="toggle-track"></span></span>
         </label>
         <label class="toggle-row">
-          <span>Runebound Mode <span style="color:var(--rc-muted);font-size:11px">(pause playback when card is lifted)</span></span>
+          <span>Runebound Mode <span style="color:var(--rc-muted);font-size:11px">(pause playback when shard is lifted)</span></span>
           <span class="toggle-switch"><input type="checkbox" data-draft-bool="runebound_mode" ${d.runebound_mode ? "checked" : ""} /><span class="toggle-track"></span></span>
         </label>
         <h3 class="settings-heading" style="margin-top:4px">Quiet Hours</h3>
         <label class="toggle-row">
-          <span>Quiet Hours <span style="color:var(--rc-muted);font-size:11px">(keep cards quiet in this room overnight)</span></span>
+          <span>Quiet Hours <span style="color:var(--rc-muted);font-size:11px">(keep shards quiet in this room overnight)</span></span>
           <span class="toggle-switch"><input type="checkbox" data-draft-bool="quiet_hours_enabled" ${d.quiet_hours_enabled ? "checked" : ""} /><span class="toggle-track"></span></span>
         </label>
         ${
@@ -5144,7 +5205,7 @@ class RuneCastPanel extends HTMLElement {
             <div class="field"><label for="quietMax">Maximum volume (%)</label><input id="quietMax" type="number" min="1" max="100" step="1" data-draft-num="quiet_max_volume" value="${escapeHtml(d.quiet_max_volume)}" /></div>
             <div class="field"><label for="quietSleep">Auto sleep (minutes, 0 = off)</label><input id="quietSleep" type="number" min="0" max="120" step="5" data-draft-num="quiet_auto_sleep" value="${escapeHtml(d.quiet_auto_sleep)}" /></div>
           </div>
-          <span class="hint">Applies to anything RuneCast plays in this room, from a card or cast from the Library. Turning the speaker up by hand still works. Auto sleep pauses music and audiobooks, not films or TV.</span>
+          <span class="hint">Applies to anything RuneCast plays in this room, from a shard or cast from the Library. Turning the speaker up by hand still works. Auto sleep pauses music and audiobooks, not films or TV.</span>
         `
             : ""
         }
@@ -5210,7 +5271,7 @@ class RuneCastPanel extends HTMLElement {
             })}
           </div>
         </div>
-        <span class="hint">When Audio shards are disabled, music/audiobook cards tapped on this device are safely ignored.</span>
+        <span class="hint">When Audio shards are disabled, music/audiobook shards tapped on this device are safely ignored.</span>
       `;
     } else if (this._settingsSubTab === "video") {
       const tvPowers = this._data?.tv_power_entities || [];
@@ -5239,7 +5300,7 @@ class RuneCastPanel extends HTMLElement {
                   blankLabel: "No screen (films & TV off)",
                   draftField: "video_player",
                 })}
-                ${noScreen ? `<span class="media-warn" role="status">Choose a screen, or film and TV cards won't play here.</span>` : ""}
+                ${noScreen ? `<span class="media-warn" role="status">Choose a screen, or film and TV shards won't play here.</span>` : ""}
                 <button type="button" class="link-btn" data-open-media-setup="device">Manage speakers &amp; screens</button>
               </div>
               ${
@@ -5283,7 +5344,7 @@ class RuneCastPanel extends HTMLElement {
                 })}
               </div>
               <div class="field">
-                <label>On Film Pause / Card Removed</label>
+                <label>On Film Pause / Shard Removed</label>
                 ${this._renderEntityPicker({
                   pickerId: "on_video_pause_action",
                   items: preActions,
@@ -5332,7 +5393,7 @@ class RuneCastPanel extends HTMLElement {
                 })}
               </div>
               <div class="field">
-                <label>On TV Pause / Card Removed</label>
+                <label>On TV Pause / Shard Removed</label>
                 ${this._renderEntityPicker({
                   pickerId: "on_tv_pause_action",
                   items: preActions,
@@ -5412,7 +5473,7 @@ class RuneCastPanel extends HTMLElement {
             `
                 : `
               <div class="field">
-                <label>When Card is Removed</label>
+                <label>When Shard is Removed</label>
                 <select data-draft-str="led_idle_action">
                   <option value="off"${d.led_idle_action === "off" ? " selected" : ""}>Turn off</option>
                   <option value="dim_amber"${d.led_idle_action === "dim_amber" ? " selected" : ""}>Dim warm amber glow</option>
@@ -5478,7 +5539,7 @@ class RuneCastPanel extends HTMLElement {
           <span class="toggle-switch"><input type="checkbox" data-draft-bool="controls_enabled" ${d.controls_enabled ? "checked" : ""} /><span class="toggle-track"></span></span>
         </label>
         <label class="toggle-row">
-          <span>Enable Scene &amp; Script Shards <span style="color:var(--rc-muted);font-size:11px">(allow scene.* and script.* cards on this device)</span></span>
+          <span>Enable Scene &amp; Script Shards <span style="color:var(--rc-muted);font-size:11px">(allow scene.* and script.* shards on this device)</span></span>
           <span class="toggle-switch"><input type="checkbox" data-draft-bool="scenes_enabled" ${d.scenes_enabled ? "checked" : ""} /><span class="toggle-track"></span></span>
         </label>
         <span class="hint">Turn this off on kids' devices so house scenes and scripts can't be triggered by accident.</span>
@@ -6010,7 +6071,7 @@ class RuneCastPanel extends HTMLElement {
       <div class="hub-scope-card media-link-card" style="--scope-color:#22C55E">
         <div class="media-row-text">
           <strong>Speakers &amp; Screens</strong>
-          <span>${setup.saved ? `${setup.speakers.length} speaker${setup.speakers.length === 1 ? "" : "s"} and ${setup.screens.length} screen${setup.screens.length === 1 ? "" : "s"} set up` : "Choose the speakers and TVs your cards can play on, and test them"}</span>
+          <span>${setup.saved ? `${setup.speakers.length} speaker${setup.speakers.length === 1 ? "" : "s"} and ${setup.screens.length} screen${setup.screens.length === 1 ? "" : "s"} set up` : "Choose the speakers and TVs your shards can play on, and test them"}</span>
         </div>
         <button type="button" class="btn${setup.saved ? "" : " btn-primary"}" data-open-media-setup="hub">${setup.saved ? "Manage" : "Set up"}</button>
       </div>
@@ -6148,7 +6209,7 @@ class RuneCastPanel extends HTMLElement {
                       <button type="button" class="btn fav-btn${item.favorite ? " is-fav" : ""}" data-fav-shard="${escapeHtml(item.id)}" title="${item.favorite ? "Remove from Favourites" : "Add to Favourites"}">${item.favorite ? "★" : "☆"}</button>
                       <button type="button" class="btn btn-primary" data-cast-shard="${escapeHtml(item.id)}" title="Cast to selected room">▶</button>
                       <button type="button" class="btn" data-forge-shard="${escapeHtml(item.id)}" title="Reforge on RuneForge">✦</button>
-                      <button type="button" class="btn" data-edit-shard="${escapeHtml(item.id)}" title="Edit in Card Studio">🎨</button>
+                      <button type="button" class="btn" data-edit-shard="${escapeHtml(item.id)}" title="Edit in Shard Studio">🎨</button>
                       <button type="button" class="btn btn-danger" data-ask-del-shard="${escapeHtml(item.id)}" title="Delete from Library">🗑</button>
                     </div>
                   </div>
@@ -6173,7 +6234,7 @@ class RuneCastPanel extends HTMLElement {
                   ${item.uid ? `<span class="lib-uid-pill" title="Bound read-only NFC UID">${escapeHtml(item.uid)}</span>` : ""}
                 </div>
                 <div class="lib-wf-row">
-                  <button type="button" class="wf-badge ${item.burned_at ? "is-burned" : "is-unburned"}" data-toggle-burned="${escapeHtml(item.id)}" title="${item.burned_at ? `Burned ${item.burned_at} — click to clear` : "Click to mark burned"}">${item.burned_at ? "✓ Burned" : "● Unburned"}</button>
+                  <button type="button" class="wf-badge ${item.burned_at ? "is-burned" : "is-unburned"}" data-toggle-burned="${escapeHtml(item.id)}" title="${item.burned_at ? `Forged ${item.burned_at} — click to clear` : "Click to mark forged"}">${item.burned_at ? "✓ Forged" : "● Not Forged"}</button>
                   <button type="button" class="wf-badge ${item.printed_at ? "is-printed" : ""}" data-toggle-printed="${escapeHtml(item.id)}" title="${item.printed_at ? `Printed ${item.printed_at} — click to clear` : "Click to mark printed"}">${item.printed_at ? "🖨 Printed" : "Print Queue"}</button>
                   ${itemTags.map((t) => `<span class="lib-tag-pill">#${escapeHtml(t)}</span>`).join("")}
                 </div>
@@ -6190,7 +6251,7 @@ class RuneCastPanel extends HTMLElement {
       ? `<div class="empty-card">Loading RuneShard Library…</div>`
       : `
         <div class="empty-card">
-          <span>${this._library.length ? "No shards match your current search or filter." : "Your RuneShard Library is empty. Save cards from RuneForge, scan a tag, or design a printable CR80 card now."}</span>
+          <span>${this._library.length ? "No shards match your current search or filter." : "Your RuneShard Library is empty. Save shards from RuneForge, scan one, or design a printable one now."}</span>
           <button class="btn btn-primary" type="button" id="libEmptyNewBtn">+ Create Your First RuneShard</button>
         </div>
       `;
@@ -6259,7 +6320,7 @@ class RuneCastPanel extends HTMLElement {
           <button type="button" class="btn" id="backOverviewBtn">${TRANSPORT_ICONS.back} All Devices</button>
           <div>
             <h2>RuneShard Library</h2>
-            <p>${this._library.length} saved card${this._library.length === 1 ? "" : "s"} · Ready to cast, reforge, UID-bind &amp; print</p>
+            <p>${this._library.length} saved shard${this._library.length === 1 ? "" : "s"} · Ready to cast, reforge, UID-bind &amp; print</p>
           </div>
         </div>
         <div class="btn-row">
@@ -6277,7 +6338,7 @@ class RuneCastPanel extends HTMLElement {
           <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
             <div>
               <h3 class="settings-heading">Import Library JSON Backup</h3>
-              <span class="hint">Safe Merge is selected by default (adds new shards and updates matching IDs without deleting existing cards).</span>
+              <span class="hint">Safe Merge is selected by default (adds new shards and updates matching IDs without deleting existing shards).</span>
             </div>
             <button type="button" class="btn btn-sm" id="libImportCloseBtn">Close</button>
           </div>
@@ -6313,7 +6374,7 @@ class RuneCastPanel extends HTMLElement {
           </div>
           <div style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap">
             <div class="field" style="gap:6px">
-              <label>Card Sizing Mode</label>
+              <label>Shard Sizing Mode</label>
               <div class="layout-pills">
                 <button type="button" class="subtab-btn${this._printSizingMode === "bleed" ? " active" : ""}" data-print-sizing="bleed">Exact + 1.5 mm Bleed</button>
                 <button type="button" class="subtab-btn${this._printSizingMode === "inset" ? " active" : ""}" data-print-sizing="inset">Anti-Peel Inset (83.6×52 mm)</button>
@@ -6352,7 +6413,7 @@ class RuneCastPanel extends HTMLElement {
           ${[
             { id: "all", label: "All Status" },
             { id: "favorites", label: "★ Favourites" },
-            { id: "unburned", label: "Needs Burning" },
+            { id: "unburned", label: "Needs Forging" },
             { id: "unprinted", label: "Needs Printing" },
           ]
             .map(
@@ -6379,7 +6440,7 @@ class RuneCastPanel extends HTMLElement {
         <div class="detail-bar">
           <div class="detail-head">
             <button type="button" class="btn" id="sdBackLibraryBtn">${TRANSPORT_ICONS.back} Library</button>
-            <div><h2>Shard Info</h2><p>Card not found in Library</p></div>
+            <div><h2>Shard Info</h2><p>Shard not found in Library</p></div>
           </div>
         </div>
         <div class="empty-card">
@@ -6427,7 +6488,7 @@ class RuneCastPanel extends HTMLElement {
         </div>
         <div class="btn-row">
           <button type="button" class="btn fav-btn${item.favorite ? " is-fav" : ""}" data-fav-shard="${escapeHtml(item.id)}">${item.favorite ? "★ Favourite" : "☆ Favourite"}</button>
-          <button type="button" class="btn btn-primary" id="sdEditStudioBtn">✎ Edit in Card Studio</button>
+          <button type="button" class="btn btn-primary" id="sdEditStudioBtn">✎ Edit in Shard Studio</button>
         </div>
       </div>
       <div class="shard-detail-grid">
@@ -6443,7 +6504,7 @@ class RuneCastPanel extends HTMLElement {
             <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
               <h3 class="settings-heading">Workflow &amp; Quick Actions</h3>
               <div class="lib-wf-row">
-                <button type="button" class="wf-badge ${item.burned_at ? "is-burned" : "is-unburned"}" data-toggle-burned="${escapeHtml(item.id)}">${item.burned_at ? "✓ Burned" : "● Unburned"}</button>
+                <button type="button" class="wf-badge ${item.burned_at ? "is-burned" : "is-unburned"}" data-toggle-burned="${escapeHtml(item.id)}">${item.burned_at ? "✓ Forged" : "● Not Forged"}</button>
                 <button type="button" class="wf-badge ${item.printed_at ? "is-printed" : ""}" data-toggle-printed="${escapeHtml(item.id)}">${item.printed_at ? "🖨 Printed" : "Print Queue"}</button>
               </div>
             </div>
@@ -6455,7 +6516,7 @@ class RuneCastPanel extends HTMLElement {
               <select class="lib-cast-select" id="sdCastTarget" title="Cast target room or player">${castOpts}</select>
               <button type="button" class="btn btn-primary btn-sm" data-cast-shard="${escapeHtml(item.id)}">▶ Cast Now</button>
               <button type="button" class="btn btn-sm" data-forge-shard="${escapeHtml(item.id)}">✦ Reforge on RuneForge</button>
-              <button type="button" class="btn btn-sm" id="sdEditStudioBtn2">✎ Edit in Card Studio</button>
+              <button type="button" class="btn btn-sm" id="sdEditStudioBtn2">✎ Edit in Shard Studio</button>
             </div>
           </div>
 
@@ -6473,11 +6534,11 @@ class RuneCastPanel extends HTMLElement {
               <div class="sd-kv"><span class="sd-k">Bound NFC UID</span><span class="sd-v" style="font-family:ui-monospace,SFMono-Regular,Consolas,monospace">${escapeHtml(item.uid || "Not bound")}</span></div>
               <div class="sd-kv"><span class="sd-k">Created</span><span class="sd-v">${escapeHtml(item.created_at ? this._formatRelativeTime(item.created_at) : "—")}</span></div>
               <div class="sd-kv"><span class="sd-k">Updated</span><span class="sd-v">${escapeHtml(item.updated_at ? this._formatRelativeTime(item.updated_at) : "—")}</span></div>
-              <div class="sd-kv"><span class="sd-k">Burned</span><span class="sd-v">${escapeHtml(item.burned_at ? this._formatRelativeTime(item.burned_at) : "Not burned")}</span></div>
+              <div class="sd-kv"><span class="sd-k">Forged</span><span class="sd-v">${escapeHtml(item.burned_at ? this._formatRelativeTime(item.burned_at) : "Not forged")}</span></div>
               <div class="sd-kv"><span class="sd-k">Printed</span><span class="sd-v">${escapeHtml(item.printed_at ? this._formatRelativeTime(item.printed_at) : "Not printed")}</span></div>
             </div>
             <div class="sd-kv">
-              <span class="sd-k">Card Data (${byteLabel(byteLen)})</span>
+              <span class="sd-k">Shard Data (${byteLabel(byteLen)})</span>
               <code style="font-size:11px;word-break:break-all;margin-top:2px">${escapeHtml(rawNdef)}</code>
             </div>
             ${
@@ -6558,7 +6619,7 @@ class RuneCastPanel extends HTMLElement {
               <select data-studio-field="speaker_override">${this._buildOptions(players, d.speaker_override, "Portable (use each room's player)")}</select>
             </div>
             <div class="field">
-              <label>Read-Only NFC Tag UID (optional)</label>
+              <label>Read-Only Shard UID (optional)</label>
               <div class="uid-row">
                 <input type="text" data-studio-field="uid" value="${escapeHtml(d.uid)}" placeholder="e.g. A9E7A2E6" />
                 <button type="button" class="btn btn-sm" id="captureUidBtn" title="Capture latest UID from any RuneBox or RuneForge">📡 Capture</button>
@@ -6588,7 +6649,7 @@ class RuneCastPanel extends HTMLElement {
               <input type="text" data-studio-field="subtitle" value="${escapeHtml(d.subtitle)}" placeholder="e.g. ${isScript ? "House Script" : "Lounge Scene"}" />
             </div>
             <div class="field">
-              <label>Read-Only NFC Tag UID (optional)</label>
+              <label>Read-Only Shard UID (optional)</label>
               <div class="uid-row">
                 <input type="text" data-studio-field="uid" value="${escapeHtml(d.uid)}" placeholder="e.g. A9E7A2E6" />
                 <button type="button" class="btn btn-sm" id="captureUidBtn" title="Capture latest UID from any RuneBox or RuneForge">📡 Capture</button>
@@ -6630,7 +6691,7 @@ class RuneCastPanel extends HTMLElement {
             `
             }
             <div class="field">
-              <label>Display Title (Card Label)</label>
+              <label>Display Title (Shard Label)</label>
               <input type="text" data-studio-field="title" value="${escapeHtml(d.title)}" placeholder="Defaults to media title" />
             </div>
             <div class="field">
@@ -6650,7 +6711,7 @@ class RuneCastPanel extends HTMLElement {
               <input type="number" min="0" max="120" step="5" data-studio-field="sleep_minutes" value="${escapeHtml(d.sleep_minutes)}" />
             </div>
             <div class="field">
-              <label>Read-Only NFC Tag UID (optional)</label>
+              <label>Read-Only Shard UID (optional)</label>
               <div class="uid-row">
                 <input type="text" data-studio-field="uid" value="${escapeHtml(d.uid)}" placeholder="e.g. A9E7A2E6" />
                 <button type="button" class="btn btn-sm" id="captureUidBtn" title="Capture latest UID from any RuneBox or RuneForge">📡 Capture</button>
@@ -6665,7 +6726,7 @@ class RuneCastPanel extends HTMLElement {
           <button type="button" class="btn" id="studioBackBtn">${TRANSPORT_ICONS.back} Back</button>
           <div>
             <h2>RuneShard Studio</h2>
-            <p>Create, design &amp; burn CR80 cards (54 × 85.6 mm · ${CR80_WIDTH} × ${CR80_HEIGHT} px)</p>
+            <p>Create, design &amp; forge shards (54 × 85.6 mm · ${CR80_WIDTH} × ${CR80_HEIGHT} px)</p>
           </div>
         </div>
         <span class="shard-pv-bytes${ndefBytes > MAX_ACTION_BYTES ? " over" : ""}" id="studioByteBadge">${byteLabel(ndefBytes)}</span>
@@ -6812,7 +6873,7 @@ class RuneCastPanel extends HTMLElement {
 
           <div class="studio-section">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
-              <h3 class="settings-heading">3. Card Style &amp; Framing</h3>
+              <h3 class="settings-heading">3. Shard Style &amp; Framing</h3>
               <button type="button" class="btn btn-sm" id="studioSetDefaultBtn">★ Set as Default for ${escapeHtml((STYLE_CATEGORY_META.find((c) => c.id === libraryCategoryForType(d.action_type)) || { label: "Category" }).label)}</button>
             </div>
             <div class="layout-pills">
@@ -6879,7 +6940,7 @@ class RuneCastPanel extends HTMLElement {
               <button type="button" class="btn" id="studioSaveBtn">Save to Library</button>
               ${
                 forgeDev
-                  ? `<button type="button" class="btn btn-primary" id="studioSaveForgeBtn">✦ Save &amp; Burn on ${escapeHtml(forgeDev.name)}</button>`
+                  ? `<button type="button" class="btn btn-primary" id="studioSaveForgeBtn">✦ Save &amp; Forge on ${escapeHtml(forgeDev.name)}</button>`
                   : ""
               }
             </div>
@@ -7229,7 +7290,7 @@ class RuneCastPanel extends HTMLElement {
             this._settingsDraft.testing_mode = enabled;
           }
           this._showToast(
-            enabled ? "Testing Mode ON — cards will dry-run" : "Testing Mode OFF — live actions restored"
+            enabled ? "Testing Mode ON — shards will dry-run" : "Testing Mode OFF — live actions restored"
           );
           await this._loadOverview();
         } catch (err) {
@@ -7494,7 +7555,7 @@ class RuneCastPanel extends HTMLElement {
         raw: String(altar.shard.raw || "").trim(),
       };
       this._clonePayload = clonedItem;
-      this._showToast("Card captured! Remove it, place a blank card on the Forge, and click Burn Clone Now.");
+      this._showToast("Shard captured! Remove it, place a blank shard on the Forge, and click Forge Clone Now.");
       this._renderBody();
     });
     this.shadowRoot.getElementById("forgeCancelCloneBtn")?.addEventListener("click", () => {

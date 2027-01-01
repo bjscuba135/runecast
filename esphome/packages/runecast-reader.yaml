@@ -25,7 +25,7 @@ substitutions:
   nfc_i2c_address: "0x24"
   nfc_blank_retries: "4"
   # Bump with LATEST_FIRMWARE_VERSION in custom_components/runecast/const.py
-  runecast_firmware_version: "0.3.0"
+  runecast_firmware_version: "0.3.1"
 
 esphome:
   min_version: 2026.11.0  # first release that reads cards holding 255 bytes or more

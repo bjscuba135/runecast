@@ -279,7 +279,7 @@ class TestRuneShardLibrary(unittest.TestCase):
         self.assertEqual(lib_mod.link_problem(items, "a", "A9-E7-A2-E6"), "")
         self.assertEqual(lib_mod.link_problem(items, "b", "11223344"), "")
         self.assertIn("already linked to Blue", lib_mod.link_problem(items, "b", "A9:E7:A2:E6"))
-        self.assertIn("another card", lib_mod.link_problem(items, "a", "11223344"))
+        self.assertIn("another shard", lib_mod.link_problem(items, "a", "11223344"))
 
     def test_classify_nfc_tag(self) -> None:
         mc_hw = classify_nfc_tag("A9-26-9B-E6", "Mifare Classic")

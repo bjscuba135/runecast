@@ -120,7 +120,7 @@ def choose(
         return Match(
             AMBIGUOUS,
             detail=f"More than one match for {_describe(shard, title)}: {options}. "
-            "Pick the right one in the Studio and re-burn the card.",
+            "Pick the right one in the Studio and reforge the shard.",
         )
     return Match(FOUND, named[0])
 

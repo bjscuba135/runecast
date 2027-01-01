@@ -143,12 +143,12 @@
       }
     },
     "write_shard": {
-      "name": "Write RuneShard",
-      "description": "Arm a RuneForge ESPHome writer device to write a RuneShard payload to the next tapped card.",
+      "name": "Forge RuneShard",
+      "description": "Arm a RuneForge ESPHome writer device to write a RuneShard payload to the next shard you insert.",
       "fields": {
         "shard_id": {
           "name": "Library shard",
-          "description": "The ID of a saved Library shard to burn. The other details then come from the Library."
+          "description": "The ID of a saved Library shard to forge. The other details then come from the Library."
         },
         "device_id": {
           "name": "RuneForge",
@@ -160,7 +160,7 @@
         },
         "media": {
           "name": "Media / title / command",
-          "description": "Title, URI, or command value to write to the card."
+          "description": "Title, URI, or command value to write to the shard."
         },
         "by": {
           "name": "Artist or author",

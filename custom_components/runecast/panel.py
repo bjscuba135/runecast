@@ -1870,7 +1870,7 @@ async def ws_runecast_library_save(
         connection.send_error(
             msg["id"],
             "invalid_format",
-            f"That card is already linked to {linked['title'] or linked['media']}. "
+            f"That shard is already linked to {linked['title'] or linked['media']}. "
             "Unlink it there first.",
         )
         return
@@ -1942,7 +1942,7 @@ async def ws_runecast_library_mark_status(
 
 
 RANDOM_UID = (
-    "This card changes its number every time it is read, so it can't be linked."
+    "This shard changes its number every time it is read, so it can't be linked."
 )
 
 
@@ -1971,7 +1971,7 @@ async def ws_runecast_link_card(
     library = await async_get_library(hass)
     uid, shard_id = normalize_uid(msg["uid"]), msg["shard_id"]
     if not uid or (shard_id and library.get_by_id(shard_id) is None):
-        connection.send_error(msg["id"], "not_found", "That card or shard wasn't found")
+        connection.send_error(msg["id"], "not_found", "That shard wasn't found")
         return
     if shard_id and _random_uid(uid):
         connection.send_error(msg["id"], "invalid_format", RANDOM_UID)

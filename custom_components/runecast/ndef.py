@@ -209,7 +209,7 @@ def _from_mapping(data: Mapping[Any, Any], raw: Any) -> ShardPayload | None:
 def parse_shard_payload(raw_value: Any) -> ShardPayload | None:
     """Parse text given to a service, or an HA Tag name, into a ``ShardPayload``.
 
-    Cards themselves are read with ``decode_card``.
+    Shards themselves are read with ``decode_card``.
 
     Accepts:
     - A Python ``dict`` (Home Assistant Native Types auto-deserialises JSON text
@@ -298,7 +298,7 @@ def encode_action(shard: ShardPayload) -> str:
 
     text = _json(action)
     if (size := len(text.encode("utf-8"))) > MAX_ACTION_BYTES:
-        raise ValueError(f"This card needs {size} bytes (max {MAX_ACTION_BYTES})")
+        raise ValueError(f"This shard needs {size} bytes (max {MAX_ACTION_BYTES})")
     return text
 
 
@@ -337,10 +337,10 @@ CARD_OLD = "old_format"
 CARD_MIFARE_OFF = "mifare_off"
 # A refused card must never play anything, whatever else is known about it
 REFUSED_CARDS: dict[str, str] = {
-    CARD_NEWER: "This card was made by a newer RuneCast. Update RuneCast to use it.",
-    CARD_DAMAGED: "This card's data is damaged. Re-burn this card.",
-    CARD_UNKNOWN_TYPE: "This card type needs a newer RuneCast. Update RuneCast to use it.",
-    CARD_OLD: "Old card format. Re-burn this card.",
+    CARD_NEWER: "This shard was made by a newer RuneCast. Update RuneCast to use it.",
+    CARD_DAMAGED: "This shard's data is damaged. Reforge this shard.",
+    CARD_UNKNOWN_TYPE: "This shard type needs a newer RuneCast. Update RuneCast to use it.",
+    CARD_OLD: "Old shard format. Reforge this shard.",
     CARD_MIFARE_OFF: "MIFARE Classic cards are turned off in Hub Settings. "
     "Use an NTAG215 card instead.",
 }

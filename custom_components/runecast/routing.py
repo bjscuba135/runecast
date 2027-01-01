@@ -646,7 +646,7 @@ def resolve_effective_volume(
 ) -> int:
     """Resolve the volume percentage to apply for a scan.
 
-    Priority order: explicit service override -> card `v` (>0) -> reader default (>0) -> 0.
+    Priority order: explicit service override -> shard `v` (>0) -> reader default (>0) -> 0.
     """
     if explicit_override is not None:
         return _coerce_volume(explicit_override)

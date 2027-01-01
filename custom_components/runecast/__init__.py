@@ -1106,7 +1106,7 @@ class RuneCastRuntime:
                     self._record_burn(
                         job,
                         "burn_failed",
-                        detail="The RuneForge didn't report back. Check this card "
+                        detail="The RuneForge didn't report back. Check this shard "
                         "before using it.",
                     )
                 )
@@ -1147,7 +1147,7 @@ class RuneCastRuntime:
                 job,
                 "burn_failed",
                 uid=uid,
-                detail="Written, but this type of card couldn't be checked. Tap it on "
+                detail="Written, but this type of shard couldn't be checked. Tap it on "
                 "a reader to make sure it works.",
             )
         else:
@@ -1281,11 +1281,11 @@ class RuneCastRuntime:
         if card.refusal:
             if self._forget_repeat(f"refused|{device_id}|{uid}", 8.0):
                 return
-            _LOGGER.warning("RuneCast refused card %s: %s", uid, card.status)
+            _LOGGER.warning("RuneCast refused shard %s: %s", uid, card.status)
             await self._flash_error(self.resolve_device_route(device_id))
             await self._record_problem(
                 device_id,
-                title=(item or {}).get("title") or f"Card {uid}",
+                title=(item or {}).get("title") or f"Shard {uid}",
                 status="refused",
                 detail=card.refusal,
                 uid=uid,
@@ -1300,7 +1300,7 @@ class RuneCastRuntime:
                 device_id,
                 title=f"MIFARE Classic card not linked ({uid})"
                 if mifare
-                else f"Blank or unreadable card ({uid})"
+                else f"Blank or unreadable shard ({uid})"
                 if card.status == CARD_BLANK
                 else f"Not a RuneShard ({uid})",
                 status="unmapped",
@@ -1858,7 +1858,7 @@ class RuneCastRuntime:
         found = await self._wait_for_plex(screen, lambda: False)
         if found is None and self._plex_on_show(screen):
             return True, (
-                "Plex opened, but this TV's app can't be told to play. Film cards "
+                "Plex opened, but this TV's app can't be told to play. Film shards "
                 "will open the film's page, then you press OK on the TV remote."
             )
         if found is None:
@@ -1935,7 +1935,7 @@ class RuneCastRuntime:
             if _stopped():
                 if device_id and self._video_sessions.get(device_id) is session:
                     await self._end_video_session(device_id)
-                return "cancelled", "Card lifted or replaced before Plex was ready", remember
+                return "cancelled", "Shard lifted or replaced before Plex was ready", remember
             if player is None and android and self._plex_on_show(screen):
                 self._watch_page_session(
                     session,
@@ -1986,7 +1986,7 @@ class RuneCastRuntime:
         persistent_notification.async_create(
             self.hass,
             f"**{title}** didn't start on `{target}`.\n\n{error}",
-            title="RuneCast couldn't play a card",
+            title="RuneCast couldn't play a shard",
             notification_id=f"runecast_play_{device_id or 'cast'}",
         )
         if device_id:
@@ -2019,12 +2019,12 @@ class RuneCastRuntime:
                     raise HomeAssistantError(found.detail)
                 media, remember = found.play_id, found.remember
                 if self._latest_play[device_id or target] is not this_play:
-                    return "cancelled", "Another card was read first", remember
+                    return "cancelled", "Another shard was read first", remember
                 if session is not None and session["lifted"] is not None:
                     # Nothing has started, so putting it back starts from scratch
                     if self._audio_sessions.get(device_id or "") is session:
                         self._audio_sessions.pop(device_id or "")
-                    return "cancelled", "Card lifted before it started", remember
+                    return "cancelled", "Shard lifted before it started", remember
             await self._play_audio(shard, target, media)
         except Exception as err:  # noqa: BLE001 - other integrations raise many types
             error = str(err) or type(err).__name__
@@ -2081,7 +2081,7 @@ class RuneCastRuntime:
     ) -> asyncio.Task[tuple[str, str, dict[str, Any]]] | None:
         """Execute a parsed RuneShard payload.
 
-        ``carry_on`` resumes what an audio card was already playing. ``link`` is the
+        ``carry_on`` resumes what an audio shard was already playing. ``link`` is the
         exact item the Library remembers for this shard.
 
         Media starts in the background. The returned task gives ``(status, detail,

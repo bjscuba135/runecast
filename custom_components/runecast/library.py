@@ -85,7 +85,7 @@ def normalize_uid(raw: str | None) -> str:
 
 MIFARE_WARNING = (
     "MIFARE Classic cards can only be linked, not written. The link is kept in your "
-    "Library, so the card stops working if it is lost. NTAG215 cards are recommended."
+    "Library, so the shard stops working if it is lost. NTAG215 cards are recommended."
 )
 
 
@@ -536,7 +536,7 @@ def normalize_shard_item(
     """Validate and normalize a RuneShard Library item dictionary.
 
     A ``stored`` item was accepted by an earlier version, so it is kept even if it
-    couldn't be burned as it is (such as a season card with no season number).
+    couldn't be forged as it is (such as a season shard with no season number).
     """
     if not isinstance(raw, dict):
         raise ValueError("Shard item must be a dictionary")
@@ -697,13 +697,13 @@ def link_problem(
     uid = normalize_uid(raw_uid)
     for it in items:
         if it.get("id") != shard_id and normalize_uid(it.get("uid")) == uid:
-            return f"This card is already linked to {it.get('title') or it.get('media')}."
+            return f"This shard is already linked to {it.get('title') or it.get('media')}."
     shard = next((it for it in items if it.get("id") == shard_id), {})
     old = normalize_uid(shard.get("uid"))
     if old and old != uid:
         return (
             f"{shard.get('title') or shard.get('media')} is already linked to another "
-            f"card ({old}), which will stop working."
+            f"shard ({old}), which will stop working."
         )
     return ""
 
