@@ -2,7 +2,7 @@
 # Pair with `packages/runecast-reader.yaml` on your chosen desk board.
 #
 # Requires `nfc_i2c`, `nfc_pn532`, `nfc_card_present`, `nfc_current_card`,
-# `nfc_card_ndef`, `nfc_card_tag_type`, and `nfc_onboard_led` from
+# `nfc_card_ndef`, `nfc_send_scan`, `nfc_card_tag_type`, and `nfc_onboard_led` from
 # `runecast-reader.yaml`.
 #
 # Features (Seat-First + Fast NTAG21x):
@@ -11,11 +11,15 @@
 #   - Writes only the NDEF TLV pages (+ terminator) on NTAG21x with per-page
 #     retry and byte-for-byte read-back verification (~0.3s vs 3-5s full wipe)
 #   - Automatically pauses BLE proxy scanning during writes when present
-#   - Falls back cleanly to stock PN532 routines for MIFARE Classic cards
+#   - Refuses MIFARE Classic cards, which can only be linked in the Library
+#
+# Home Assistant builds the card data and sends it with the `runecast_write` action.
+# Every job ends with exactly one `esphome.runecast_write_result` event, sent by
+# `nfc_writer_cleanup`, so every way out of a job must go through that script.
 #
 # LED feedback:
-#   - Solid ON  = Active guided write/erase/format session
-#   - 3 blinks  = Card written, erased, or formatted cleanly (Read Mode)
+#   - Solid ON  = Active guided write/erase session
+#   - 3 blinks  = Card written or erased cleanly (Read Mode)
 #   - 2 blinks  = Normal card read
 
 substitutions:
@@ -42,15 +46,34 @@ globals:
     restore_value: no
     initial_value: 'false'
 
+  # 0 = idle, 1 = write, 2 = erase
   - id: nfc_pending_op
     type: int
     restore_value: no
     initial_value: '0'
 
-  - id: nfc_pending_payload
+  # The exact NDEF message to write
+  - id: nfc_pending_ndef
+    type: std::vector<uint8_t>
+    restore_value: no
+
+  # Home Assistant's ID for this job; empty when started from a button
+  - id: nfc_job
     type: std::string
     restore_value: no
     initial_value: '""'
+
+  # Why the job failed, from the list in the card format spec
+  - id: nfc_job_code
+    type: std::string
+    restore_value: no
+    initial_value: '""'
+
+  # The card was read back and matched
+  - id: nfc_job_verified
+    type: bool
+    restore_value: no
+    initial_value: 'false'
 
   - id: nfc_wait_ticks
     type: int
@@ -82,11 +105,6 @@ globals:
     restore_value: no
     initial_value: 'false'
 
-  - id: nfc_handoff_mifare
-    type: bool
-    restore_value: no
-    initial_value: 'false'
-
   - id: nfc_phase_failed
     type: bool
     restore_value: no
@@ -97,7 +115,92 @@ globals:
     restore_value: no
     initial_value: 'false'
 
+api:
+  actions:
+    - action: runecast_write
+      variables:
+        job: string
+        ndef: string
+      then:
+        - lambda: |-
+            const std::string job_id(job.c_str(), job.size());
+            const std::string data(ndef.c_str(), ndef.size());
+            if (id(nfc_pending_op) != 0) {
+              id(nfc_send_result).execute(job_id, "failed", "0", "busy", "", "The RuneForge is already busy with another card");
+              return;
+            }
+            // base64_decode stops quietly at the first bad character, so compare lengths too
+            size_t chars = data.size();
+            while (chars > 0 && data[chars - 1] == '=') chars--;
+            std::vector<uint8_t> message = base64_decode(data);
+            if (message.empty() || message.size() != chars * 3 / 4) {
+              id(nfc_send_result).execute(job_id, "failed", "0", "bad_request", "", "The card data was empty or damaged");
+              return;
+            }
+            id(nfc_pending_ndef) = message;
+            id(nfc_pending_op) = 1;
+            id(nfc_job) = job_id;
+            id(nfc_fast_session).execute();
+
+    - action: runecast_erase
+      variables:
+        job: string
+      then:
+        - lambda: |-
+            const std::string job_id(job.c_str(), job.size());
+            if (id(nfc_pending_op) != 0) {
+              id(nfc_send_result).execute(job_id, "failed", "0", "busy", "", "The RuneForge is already busy with another card");
+              return;
+            }
+            id(nfc_pending_ndef).clear();
+            id(nfc_pending_op) = 2;
+            id(nfc_job) = job_id;
+            id(nfc_fast_session).execute();
+
+    - action: runecast_cancel
+      variables:
+        job: string
+      then:
+        - lambda: |-
+            // A job that has already ended has already sent its result
+            if (id(nfc_pending_op) != 0 && id(nfc_job) == std::string(job.c_str(), job.size())) {
+              id(nfc_cancel_session).execute();
+            }
+
 script:
+  - id: nfc_send_result
+    mode: queued
+    parameters:
+      job: string
+      result: string
+      verified: string
+      code: string
+      uid: string
+      message: string
+    then:
+      - homeassistant.event:
+          event: esphome.runecast_write_result
+          data:
+            proto: "1"
+            job: !lambda 'return job;'
+            result: !lambda 'return result;'
+            verified: !lambda 'return verified;'
+            code: !lambda 'return code;'
+            uid: !lambda 'return uid;'
+            message: !lambda 'return message;'
+
+  # End whatever is running, as cancelled
+  - id: nfc_cancel_session
+    mode: restart
+    then:
+      - lambda: 'id(nfc_writer_cancelled) = true;'
+      - script.stop: nfc_fast_session
+      - text_sensor.template.publish:
+          id: nfc_writer_status
+          state: "Cancelled (Read Mode)"
+      - script.execute: nfc_writer_cleanup
+      - output.turn_off: nfc_onboard_led
+
   - id: nfc_blink_write_ok
     mode: restart
     then:
@@ -117,6 +220,21 @@ script:
     mode: restart
     then:
       - lambda: |-
+          if (id(nfc_pending_op) != 0 && !id(nfc_job).empty()) {
+            const bool ok = id(nfc_write_succeeded);
+            const bool cancelled = !ok && id(nfc_writer_cancelled);
+            // The status reads "FAILED — what happened"; only the last part is useful here
+            std::string message = id(nfc_writer_status).state;
+            const std::string dash = " — ";
+            const size_t at = message.find(dash);
+            if (at != std::string::npos) {
+              message = message.substr(at + dash.size());
+            }
+            id(nfc_send_result).execute(id(nfc_job), ok ? "ok" : cancelled ? "cancelled" : "failed",
+                                        id(nfc_job_verified) ? "1" : "0", (ok || cancelled) ? "" : id(nfc_job_code),
+                                        id(nfc_seen_uid_hex), message);
+          }
+          id(nfc_job).clear();
           id(nfc_pending_op) = 0;
           if (!id(nfc_write_succeeded)) {
             id(nfc_onboard_led).turn_off();
@@ -141,59 +259,6 @@ script:
           }
           #endif
 
-  - id: nfc_wait_write_done
-    mode: restart
-    then:
-      - wait_until:
-          condition:
-            lambda: 'return !id(nfc_pn532).is_writing();'
-      - delay: 150ms
-      - if:
-          condition:
-            lambda: 'return !id(nfc_writer_cancelled) && !id(nfc_write_succeeded);'
-          then:
-            - output.turn_off: nfc_onboard_led
-            - text_sensor.template.publish:
-                id: nfc_writer_status
-                state: "FAILED — Card not written (try Format Card for MIFARE Classic)"
-      - script.execute: nfc_writer_cleanup
-
-  - id: nfc_wait_erase_done
-    mode: restart
-    then:
-      - wait_until:
-          condition:
-            lambda: 'return !id(nfc_pn532).is_writing();'
-      - if:
-          condition:
-            lambda: 'return !id(nfc_writer_cancelled);'
-          then:
-            - lambda: 'id(nfc_write_succeeded) = true;'
-            - output.turn_off: nfc_onboard_led
-            - script.execute: nfc_blink_write_ok
-            - text_sensor.template.publish:
-                id: nfc_writer_status
-                state: "DONE — Card erased (Read Mode)"
-      - script.execute: nfc_writer_cleanup
-
-  - id: nfc_wait_format_done
-    mode: restart
-    then:
-      - wait_until:
-          condition:
-            lambda: 'return !id(nfc_pn532).is_writing();'
-      - if:
-          condition:
-            lambda: 'return !id(nfc_writer_cancelled);'
-          then:
-            - lambda: 'id(nfc_write_succeeded) = true;'
-            - output.turn_off: nfc_onboard_led
-            - script.execute: nfc_blink_write_ok
-            - text_sensor.template.publish:
-                id: nfc_writer_status
-                state: "DONE — Card formatted for NDEF (ready to write)"
-      - script.execute: nfc_writer_cleanup
-
   - id: nfc_fast_session
     mode: restart
     then:
@@ -207,9 +272,10 @@ script:
           id(nfc_detected_sel_res) = -1;
           id(nfc_tag_settled) = false;
           id(nfc_card_was_preseated) = id(nfc_card_present).state;
-          id(nfc_handoff_mifare) = false;
           id(nfc_phase_failed) = false;
           id(nfc_announced_waiting) = false;
+          id(nfc_job_code).clear();
+          id(nfc_job_verified) = false;
 
           // Drop any blank-card retry the reader had in progress
           id(nfc_report_unread).stop();
@@ -235,7 +301,7 @@ script:
       # Phase 1 & 2: Detect card and wait for steady seating (max 45s)
       - while:
           condition:
-            lambda: 'return !id(nfc_writer_cancelled) && !id(nfc_tag_settled) && id(nfc_wait_ticks) < 180;'
+            lambda: 'return !id(nfc_writer_cancelled) && !id(nfc_tag_settled) && id(nfc_wait_ticks) < 120;'
           then:
             - lambda: |-
                 const uint8_t addr = ${nfc_i2c_address};
@@ -408,6 +474,7 @@ script:
           condition:
             lambda: 'return !id(nfc_tag_settled);'
           then:
+            - lambda: 'id(nfc_job_code) = "timeout";'
             - text_sensor.template.publish:
                 id: nfc_writer_status
                 state: "FAILED — Timed out waiting for a card (try again)"
@@ -418,12 +485,12 @@ script:
       - lambda: |-
           const int sel_res = id(nfc_detected_sel_res);
           const int op = id(nfc_pending_op);
-          if (sel_res == 0x00) {
+          // The reader treats every card with a 4-byte UID as MIFARE Classic
+          const bool short_uid = id(nfc_seen_uid_hex).size() == 11;
+          if (sel_res == 0x00 && !short_uid) {
             size_t page_count = 2;
             if (op == 1) {
-              nfc::NdefMessage msg;
-              msg.add_text_record(id(nfc_pending_payload));
-              const auto enc = msg.encode();
+              const auto &enc = id(nfc_pending_ndef);
               size_t tlv_len = (enc.size() < 255 ? 2 : 4) + enc.size() + 1;
               if (tlv_len % 4 != 0) tlv_len += 4 - (tlv_len % 4);
               page_count = tlv_len / 4;
@@ -432,43 +499,14 @@ script:
             } else {
               id(nfc_writer_status).publish_state("STEP 3/4 · WRITING — Erasing NTAG21x...");
             }
-          } else if ((sel_res & 0x08) || sel_res == 0x01) {
-            id(nfc_handoff_mifare) = true;
-            id(nfc_poller_paused) = false;
-            id(nfc_pn532).start_poller();
-            if (op == 1) {
-              auto *msg = new nfc::NdefMessage();
-              msg->add_text_record(id(nfc_pending_payload));
-              id(nfc_pn532).write_mode(msg);
-              id(nfc_writer_status).publish_state(
-                  id(nfc_card_was_preseated)
-                      ? "ARMED — Lift & re-tap MIFARE Classic card to finish"
-                      : "STEP 3/4 · WRITING — Writing MIFARE Classic card...");
-            } else {
-              id(nfc_pn532).clean_mode();
-              id(nfc_writer_status).publish_state(
-                  id(nfc_card_was_preseated)
-                      ? "ARMED — Lift & re-tap MIFARE Classic card to erase"
-                      : "STEP 3/4 · WRITING — Erasing MIFARE Classic card...");
-            }
           } else {
+            id(nfc_job_code) = "unsupported";
             id(nfc_phase_failed) = true;
             id(nfc_writer_status).publish_state(
-                "FAILED — Unsupported tag type (expected NTAG21x or MIFARE Classic)");
+                (sel_res & 0x08) || sel_res == 0x01 || short_uid
+                    ? "FAILED — MIFARE Classic cards can't be written, only linked in the Library"
+                    : "FAILED — Unsupported card type (use an NTAG21x card)");
           }
-
-      - if:
-          condition:
-            lambda: 'return id(nfc_handoff_mifare);'
-          then:
-            - if:
-                condition:
-                  lambda: 'return id(nfc_pending_op) == 1;'
-                then:
-                  - script.execute: nfc_wait_write_done
-                else:
-                  - script.execute: nfc_wait_erase_done
-            - script.stop: nfc_fast_session
 
       - if:
           condition:
@@ -607,6 +645,7 @@ script:
 
           if (!select_type2()) {
             rf_off();
+            id(nfc_job_code) = "moved";
             id(nfc_phase_failed) = true;
             id(nfc_writer_status).publish_state("FAILED — Card moved before writing (keep card seated still and retry)");
             return;
@@ -625,6 +664,7 @@ script:
           }
           if (!got_cc) {
             rf_off();
+            id(nfc_job_code) = "moved";
             id(nfc_phase_failed) = true;
             id(nfc_writer_status).publish_state("FAILED — Could not read card header (keep card seated still and retry)");
             return;
@@ -639,6 +679,7 @@ script:
           if (cc0 == 0xE1 && cc2 > 0) {
             if ((cc3 & 0x0F) == 0x0F) {
               rf_off();
+              id(nfc_job_code) = "read_only";
               id(nfc_phase_failed) = true;
               id(nfc_writer_status).publish_state("FAILED — Card is read-only / write-locked");
               return;
@@ -649,6 +690,7 @@ script:
             std::vector<uint8_t> ver;
             if (!in_data_exchange(GET_VER, sizeof(GET_VER), ver, 120) || ver.size() < 7) {
               rf_off();
+              id(nfc_job_code) = "unsupported";
               id(nfc_phase_failed) = true;
               id(nfc_writer_status).publish_state("FAILED — Tag has blank Capability Container (not NDEF formatted)");
               return;
@@ -663,6 +705,7 @@ script:
               cc_size = 0x6D;  // NTAG216 (872 B)
             } else {
               rf_off();
+              id(nfc_job_code) = "unsupported";
               id(nfc_phase_failed) = true;
               id(nfc_writer_status).publish_state("FAILED — Unknown blank NTAG21x storage size");
               return;
@@ -671,6 +714,7 @@ script:
             std::vector<uint8_t> wcc_resp;
             if (!in_data_exchange(write_cc_cmd, sizeof(write_cc_cmd), wcc_resp, 150)) {
               rf_off();
+              id(nfc_job_code) = "write_error";
               id(nfc_phase_failed) = true;
               id(nfc_writer_status).publish_state("FAILED — Write error initializing Capability Container (Page 3)");
               return;
@@ -678,6 +722,7 @@ script:
             capacity = static_cast<uint32_t>(cc_size) * 8U;
           } else {
             rf_off();
+            id(nfc_job_code) = "unsupported";
             id(nfc_phase_failed) = true;
             id(nfc_writer_status).publish_state("FAILED — Unexpected tag header (not a standard NTAG21x)");
             return;
@@ -686,9 +731,7 @@ script:
           // Build minimal NDEF TLV buffer
           std::vector<uint8_t> tlv;
           if (op == 1) {
-            nfc::NdefMessage msg;
-            msg.add_text_record(id(nfc_pending_payload));
-            const auto enc = msg.encode();
+            const auto &enc = id(nfc_pending_ndef);
             tlv.reserve(enc.size() + 8);
             tlv.push_back(0x03);
             if (enc.size() < 255) {
@@ -707,12 +750,16 @@ script:
 
           if (tlv.size() > capacity) {
             rf_off();
+            id(nfc_job_code) = "too_small";
             id(nfc_phase_failed) = true;
             id(nfc_writer_status).publish_state(
                 "FAILED — Payload too large for this tag (" + std::to_string(tlv.size()) +
                 " / " + std::to_string(capacity) + " B)");
             return;
           }
+
+          // From here the card no longer holds what we last read from it
+          id(nfc_card_ndef).clear();
 
           // Write only the required 4-byte pages starting at Page 4
           const size_t page_count = tlv.size() / 4;
@@ -741,6 +788,7 @@ script:
             }
             if (!ok) {
               rf_off();
+              id(nfc_job_code) = "write_error";
               id(nfc_phase_failed) = true;
               id(nfc_writer_status).publish_state(
                   "FAILED — Write error on page " + std::to_string(page_num) +
@@ -889,9 +937,7 @@ script:
           // Reconstruct expected TLV bytes
           std::vector<uint8_t> expected;
           if (op == 1) {
-            nfc::NdefMessage msg;
-            msg.add_text_record(id(nfc_pending_payload));
-            const auto enc = msg.encode();
+            const auto &enc = id(nfc_pending_ndef);
             expected.reserve(enc.size() + 8);
             expected.push_back(0x03);
             if (enc.size() < 255) {
@@ -940,6 +986,7 @@ script:
           rf_off();
 
           if (!verified) {
+            id(nfc_job_code) = "verify_failed";
             id(nfc_phase_failed) = true;
             id(nfc_writer_status).publish_state(
                 "FAILED — Verification mismatch (keep card seated still and retry)");
@@ -951,13 +998,15 @@ script:
           id(nfc_card_present).publish_state(true);
           id(nfc_current_card).publish_state(id(nfc_seen_uid_hex));
           id(nfc_card_tag_type).publish_state("NFC Forum Type 2");
-          id(nfc_card_ndef).publish_state(op == 1 ? id(nfc_pending_payload) : std::string(""));
+          id(nfc_card_ndef) = op == 1 ? base64_encode(id(nfc_pending_ndef)) : std::string("");
+          id(nfc_send_scan).execute("write");
 
+          id(nfc_job_verified) = true;
           id(nfc_write_succeeded) = true;
           if (op == 1) {
             id(nfc_writer_status).publish_state(
                 "DONE — Card written & verified (NTAG21x, " +
-                std::to_string(id(nfc_pending_payload).size()) + " B)");
+                std::to_string(id(nfc_pending_ndef).size()) + " B)");
           } else {
             id(nfc_writer_status).publish_state("DONE — Card erased & verified (NTAG21x)");
           }
@@ -971,88 +1020,6 @@ script:
 
       - script.execute: nfc_writer_cleanup
 
-select:
-  - platform: template
-    name: "Card Action"
-    id: nfc_writer_action
-    icon: mdi:playlist-edit
-    optimistic: true
-    initial_option: "Play Album"
-    options:
-      - "Play Album"
-      - "Play Playlist"
-      - "Play Playlist (Shuffle)"
-      - "Play Audiobook"
-      - "Play Artist"
-      - "Play Track"
-      - "Play Podcast"
-      - "Play Podcast (Most Recent)"
-      - "Play Radio"
-      - "Play Exact URI"
-      - "Plex: Play Film"
-      - "Plex: Next Episode"
-      - "Plex: Random Episode"
-      - "Plex: Play Season"
-      - "Plex: Play Episode"
-      - "Smart Scene"
-      - "Smart Script"
-      - "Control: Pause"
-      - "Control: Stop"
-      - "Control: Play / Pause"
-      - "Control: Next Track"
-      - "Control: Previous Track"
-      - "Control: Volume Up"
-      - "Control: Volume Down"
-      - "Control: Sleep 15 min"
-      - "Control: Sleep 30 min"
-      - "Control: Bring Music Here"
-
-text:
-  - platform: template
-    name: "Card Media Title"
-    id: nfc_writer_media
-    icon: mdi:music-note-plus
-    mode: text
-    optimistic: true
-    min_length: 0
-    max_length: 200
-    initial_value: ""
-
-  - platform: template
-    name: "Card Speaker Override"
-    id: nfc_writer_speaker
-    icon: mdi:speaker-multiple
-    mode: text
-    optimistic: true
-    min_length: 0
-    max_length: 120
-    initial_value: ""
-
-number:
-  - platform: template
-    name: "Card Volume"
-    id: nfc_writer_volume
-    icon: mdi:volume-high
-    optimistic: true
-    initial_value: 0
-    min_value: 0
-    max_value: 100
-    step: 5
-    unit_of_measurement: "%"
-    mode: slider
-
-  - platform: template
-    name: "Card Sleep Timer"
-    id: nfc_writer_sleep
-    icon: mdi:timer-music-outline
-    optimistic: true
-    initial_value: 0
-    min_value: 0
-    max_value: 120
-    step: 5
-    unit_of_measurement: "min"
-    mode: slider
-
 text_sensor:
   - platform: template
     name: "Writer Status"
@@ -1061,166 +1028,20 @@ text_sensor:
 
 button:
   - platform: template
-    name: "Write Next Card"
-    id: nfc_write_card_btn
-    icon: mdi:content-save-edit
-    on_press:
-      - script.stop: nfc_fast_session
-      - script.stop: nfc_wait_write_done
-      - script.stop: nfc_wait_erase_done
-      - script.stop: nfc_wait_format_done
-      - lambda: |-
-          auto json_escape = [](const std::string &in) -> std::string {
-            std::string out;
-            out.reserve(in.size() + 4);
-            for (char c : in) {
-              if (c == '\\' || c == '"') {
-                out.push_back('\\');
-                out.push_back(c);
-              } else if (c == '\n') {
-                out += "\\n";
-              } else if (c == '\r') {
-                out += "\\r";
-              } else if (c == '\t') {
-                out += "\\t";
-              } else {
-                out.push_back(c);
-              }
-            }
-            return out;
-          };
-
-          auto trim_str = [](const std::string &s) -> std::string {
-            size_t start = s.find_first_not_of(" \t\r\n");
-            if (start == std::string::npos) return "";
-            size_t end = s.find_last_not_of(" \t\r\n");
-            return s.substr(start, end - start + 1);
-          };
-
-          std::string action = id(nfc_writer_action).current_option().str();
-          std::string type;
-          std::string fixed_cmd;
-
-          if (action == "Play Album") type = "album";
-          else if (action == "Play Playlist") type = "playlist";
-          else if (action == "Play Playlist (Shuffle)") type = "playlist_shuffle";
-          else if (action == "Play Audiobook") type = "audiobook";
-          else if (action == "Play Artist") type = "artist";
-          else if (action == "Play Track") type = "track";
-          else if (action == "Play Podcast") type = "podcast";
-          else if (action == "Play Podcast (Most Recent)") type = "podcast_latest";
-          else if (action == "Play Radio") type = "radio";
-          else if (action == "Play Exact URI") type = "uri";
-          else if (action == "Plex: Play Film") type = "plex_film";
-          else if (action == "Plex: Next Episode") type = "plex_show";
-          else if (action == "Plex: Random Episode") type = "plex_shuffle";
-          else if (action == "Plex: Play Season") type = "plex_season";
-          else if (action == "Plex: Play Episode") type = "plex_episode";
-          else if (action == "Smart Scene") type = "scene";
-          else if (action == "Smart Script") type = "script";
-          else if (action == "Control: Pause") { type = "cmd"; fixed_cmd = "pause"; }
-          else if (action == "Control: Stop") { type = "cmd"; fixed_cmd = "stop"; }
-          else if (action == "Control: Play / Pause") { type = "cmd"; fixed_cmd = "play_pause"; }
-          else if (action == "Control: Next Track") { type = "cmd"; fixed_cmd = "next"; }
-          else if (action == "Control: Previous Track") { type = "cmd"; fixed_cmd = "previous"; }
-          else if (action == "Control: Volume Up") { type = "cmd"; fixed_cmd = "vol_up"; }
-          else if (action == "Control: Volume Down") { type = "cmd"; fixed_cmd = "vol_down"; }
-          else if (action == "Control: Sleep 15 min") { type = "cmd"; fixed_cmd = "sleep_15"; }
-          else if (action == "Control: Sleep 30 min") { type = "cmd"; fixed_cmd = "sleep_30"; }
-          else if (action == "Control: Bring Music Here") { type = "cmd"; fixed_cmd = "transfer"; }
-          else {
-            id(nfc_writer_status).publish_state("ERROR: Unknown Card Action");
-            return;
-          }
-
-          std::string media = fixed_cmd.empty() ? trim_str(id(nfc_writer_media).state) : fixed_cmd;
-          if (media.empty()) {
-            id(nfc_writer_status).publish_state("ERROR: Enter Card Media Title first");
-            return;
-          }
-
-          int vol = (int) id(nfc_writer_volume).state;
-          int sleep_min = (int) id(nfc_writer_sleep).state;
-          std::string spk = trim_str(id(nfc_writer_speaker).state);
-          bool has_overrides = (vol > 0) || (sleep_min > 0) || (!spk.empty());
-
-          std::string payload;
-          if (!has_overrides) {
-            payload = type + ": " + media;
-          } else {
-            payload = "{\"t\":\"" + json_escape(type) + "\",\"m\":\"" + json_escape(media) + "\"";
-            if (vol > 0) payload += ",\"v\":" + std::to_string(vol);
-            if (sleep_min > 0) payload += ",\"sl\":" + std::to_string(sleep_min);
-            if (!spk.empty()) payload += ",\"sp\":\"" + json_escape(spk) + "\"";
-            payload += "}";
-          }
-
-          if (payload.size() > 220) {
-            id(nfc_writer_status).publish_state("ERROR: Payload too long (" + std::to_string(payload.size()) + " bytes, max 220)");
-            return;
-          }
-
-          id(nfc_pending_op) = 1;
-          id(nfc_pending_payload) = payload;
-          id(nfc_fast_session).execute();
-
-  - platform: template
     name: "Cancel Write"
     id: nfc_cancel_write_btn
     icon: mdi:cancel
     on_press:
-      - lambda: 'id(nfc_writer_cancelled) = true;'
-      - script.stop: nfc_fast_session
-      - script.stop: nfc_wait_write_done
-      - script.stop: nfc_wait_erase_done
-      - script.stop: nfc_wait_format_done
-      - lambda: 'id(nfc_pn532).read_mode();'
-      - script.execute: nfc_writer_cleanup
-      - output.turn_off: nfc_onboard_led
-      - text_sensor.template.publish:
-          id: nfc_writer_status
-          state: "Cancelled (Read Mode)"
-
-  - platform: template
-    name: "Format Card (NDEF)"
-    id: nfc_format_card_btn
-    icon: mdi:card-bulleted-settings-outline
-    on_press:
-      - script.stop: nfc_fast_session
-      - script.stop: nfc_wait_write_done
-      - script.stop: nfc_wait_erase_done
-      - script.execute: nfc_writer_cleanup
-      - lambda: |-
-          id(nfc_writer_cancelled) = false;
-          id(nfc_write_succeeded) = false;
-      - output.turn_on: nfc_onboard_led
-      - text_sensor.template.publish:
-          id: nfc_writer_status
-          state: "ARMED — Tap card to format for NDEF"
-      - lambda: 'id(nfc_pn532).format_mode();'
-      - script.execute: nfc_wait_format_done
+      - script.execute: nfc_cancel_session
 
   - platform: template
     name: "Erase & Wipe Card"
     id: nfc_erase_card_btn
     icon: mdi:eraser
     on_press:
-      - script.stop: nfc_fast_session
-      - script.stop: nfc_wait_write_done
-      - script.stop: nfc_wait_format_done
+      # This starts again from scratch, so end any job that is running first
+      - script.execute: nfc_cancel_session
       - lambda: |-
           id(nfc_pending_op) = 2;
-          id(nfc_pending_payload).clear();
+          id(nfc_pending_ndef).clear();
           id(nfc_fast_session).execute();
-
-pn532_i2c:
-  - id: !extend nfc_pn532
-    on_finished_write:
-      then:
-        - lambda: 'id(nfc_write_succeeded) = true;'
-        - output.turn_off: nfc_onboard_led
-        - script.execute: nfc_blink_write_ok
-        - text_sensor.template.publish:
-            id: nfc_writer_status
-            state: "DONE — Card written (Read Mode)"
-        - script.execute: nfc_writer_cleanup

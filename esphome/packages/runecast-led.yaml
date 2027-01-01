@@ -9,7 +9,7 @@
 # <= ~150 mA alongside the ESP32 + Wi-Fi + Bluetooth Proxy over USB-C.
 
 esphome:
-  min_version: 2026.8.0  # first release with channel_colors
+  min_version: 2026.11.0  # needed by runecast-reader.yaml
 
 substitutions:
   led_pin: GPIO16

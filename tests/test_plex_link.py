@@ -14,13 +14,13 @@ from plex_link import plex_page_link, same_film  # noqa: E402
 class PlexPageLinkTests(unittest.TestCase):
     def test_film(self) -> None:
         self.assertEqual(
-            plex_page_link("abc123", 42, is_show=False),
+            plex_page_link("plex://abc123/42", is_show=False),
             "plex://libraries/abc123/unmatched/%2Flibrary%2Fmetadata%2F42",
         )
 
     def test_show(self) -> None:
         self.assertEqual(
-            plex_page_link("abc123", "42", is_show=True),
+            plex_page_link("plex://abc123/42", is_show=True),
             "plex://libraries/abc123/unmatched/tv/%2Flibrary%2Fmetadata%2F42",
         )
 

@@ -14,14 +14,17 @@ from .library import (
     MAX_ACTIVITY_LOG,
     append_activity_entry,
     delete_shard_item,
-    find_shard_by_payload,
     find_shard_by_uid,
+    find_shard_for_card,
+    link_problem,
     merge_library_import,
     normalize_activity_entry,
     normalize_default_styles,
     normalize_shard_item,
+    normalize_uid,
     upsert_shard_item,
 )
+from .ndef import ShardPayload
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -72,7 +75,7 @@ class RuneShardLibrary:
         if isinstance(raw_items, list):
             for entry in raw_items:
                 try:
-                    cleaned.append(normalize_shard_item(entry))
+                    cleaned.append(normalize_shard_item(entry, stored=True))
                 except ValueError as err:
                     _LOGGER.warning("Skipping invalid stored RuneShard item: %s", err)
         cleaned_activity: list[dict[str, Any]] = []
@@ -129,12 +132,32 @@ class RuneShardLibrary:
         match = find_shard_by_uid(self._items, raw_uid)
         return dict(match) if match is not None else None
 
-    def find_by_payload(
-        self, action_type: str | None, media: str | None
+    def find_for_card(
+        self, card: ShardPayload, *, shard_id: str = "", uid: str | None = None
     ) -> dict[str, Any] | None:
-        """Find a shard matching ``(action_type, media)``."""
-        match = find_shard_by_payload(self._items, action_type, media)
+        """Find the shard a card belongs to."""
+        match = find_shard_for_card(self._items, card, shard_id=shard_id, uid=uid)
         return dict(match) if match is not None else None
+
+    def remember_media(self, shard_id: str, details: dict[str, Any]) -> bool:
+        """Fill in what was learnt about a shard's media. Returns True if it changed.
+
+        The link always follows the item that was found. Other details are only
+        filled in, so they never contradict cards that have already been burned.
+        """
+        for index, item in enumerate(self._items):
+            if item.get("id") != shard_id:
+                continue
+            updated = dict(item)
+            for key, value in details.items():
+                if key == "link" or not updated.get(key):
+                    updated[key] = value
+            if updated == item:
+                return False
+            self._items = [*self._items[:index], updated, *self._items[index + 1 :]]
+            self._save_soon()
+            return True
+        return False
 
     async def async_upsert(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Insert or update a shard and persist immediately."""
@@ -144,6 +167,22 @@ class RuneShardLibrary:
         self._items = new_items
         await self._store.async_save(self._serialize())
         return dict(saved)
+
+    def link_problem(self, shard_id: str, raw_uid: str) -> str:
+        """Return what linking this card would undo, or ``""`` if nothing."""
+        return link_problem(self._items, shard_id, raw_uid)
+
+    async def async_link_card(self, shard_id: str, raw_uid: str) -> None:
+        """Link a card to one shard only. An empty ``shard_id`` just unlinks it."""
+        if not self._loaded:
+            await self.async_load()
+        uid = normalize_uid(raw_uid)
+        for item in self._items:
+            if item["id"] == shard_id:
+                item["uid"] = uid
+            elif uid and normalize_uid(item.get("uid")) == uid:
+                item["uid"] = ""
+        await self._store.async_save(self._serialize())
 
     async def async_delete(self, shard_id: str) -> bool:
         """Delete a shard by ID and persist if removed."""
@@ -176,26 +215,15 @@ class RuneShardLibrary:
 
     async def async_record_seen(
         self,
-        shard_id: str | None = None,
+        shard_id: str,
         *,
-        uid: str = "",
-        action_type: str = "",
-        media: str = "",
         room: str = "",
         device_id: str = "",
     ) -> dict[str, Any] | None:
         """Stamp ``last_seen_at/room/device_id`` on the matching Library shard."""
         if not self._loaded:
             await self.async_load()
-        match = (
-            self.get_by_id(shard_id)
-            if shard_id
-            else None
-        )
-        if match is None and uid:
-            match = self.find_by_uid(uid)
-        if match is None and action_type and media:
-            match = self.find_by_payload(action_type, media)
+        match = self.get_by_id(shard_id)
         if match is None:
             return None
 

@@ -1,6 +1,7 @@
 # Generic RuneCast NFC Reader package (PN532 over I2C).
-# Handles pure hardware only (`Card Present`, `Current Card`, `Card NDEF`,
-# and onboard `Scan LED`). Room routing (`Target Speaker`, `Runebound Mode`,
+# Handles pure hardware only: it sends whatever is on the card to Home Assistant
+# as an `esphome.runecast_scan` event and never interprets it, so new card types
+# don't need new firmware. Room routing (`Target Speaker`, `Runebound Mode`,
 # `Default Volume`) is managed directly on the unified device by the RuneCast
 # Home Assistant integration — no duplicate config entities in firmware.
 #
@@ -24,7 +25,19 @@ substitutions:
   nfc_i2c_address: "0x24"
   nfc_blank_retries: "4"
   # Bump with LATEST_FIRMWARE_VERSION in custom_components/runecast/const.py
-  runecast_firmware_version: "0.2.0"
+  runecast_firmware_version: "0.3.0"
+
+esphome:
+  min_version: 2026.11.0  # first release that reads cards holding 255 bytes or more
+
+api:
+  # Tell Home Assistant which card is seated after it (re)connects. This never plays it.
+  on_client_connected:
+    - script.execute: nfc_send_state
+  actions:
+    - action: runecast_state
+      then:
+        - script.execute: nfc_send_state
 
 i2c:
   id: nfc_i2c
@@ -43,6 +56,34 @@ output:
       ignore_strapping_warning: true
 
 script:
+  # Send the card to Home Assistant. Only the reason "scan" may play anything.
+  - id: nfc_send_scan
+    mode: queued
+    parameters:
+      reason: string
+    then:
+      - homeassistant.event:
+          event: esphome.runecast_scan
+          data:
+            proto: "1"
+            reason: !lambda 'return reason;'
+            uid: !lambda 'return id(nfc_current_card).state;'
+            tag_type: !lambda 'return id(nfc_card_tag_type).state;'
+            ndef: !lambda 'return id(nfc_card_ndef);'
+
+  - id: nfc_send_state
+    mode: restart
+    then:
+      # Give Home Assistant time to start listening
+      - delay: 3s
+      - if:
+          condition:
+            lambda: 'return id(nfc_card_present).state && !id(nfc_current_card).state.empty();'
+          then:
+            - script.execute:
+                id: nfc_send_scan
+                reason: state
+
   - id: nfc_blink_scan
     mode: restart
     then:
@@ -72,7 +113,7 @@ script:
           id(nfc_card_present).publish_state(true);
           id(nfc_current_card).publish_state(uid);
           id(nfc_card_tag_type).publish_state(id(nfc_blank_tag_type));
-          id(nfc_card_ndef).publish_state("");
+          id(nfc_card_ndef).clear();
           id(nfc_card_present).publish_state(false);
           if (id(nfc_scan_led_enabled).state) {
             id(nfc_blink_scan).execute();
@@ -82,9 +123,17 @@ script:
             lambda: 'return id(nfc_should_fire_scan);'
           then:
             - delay: 50ms
+            - script.execute:
+                id: nfc_send_scan
+                reason: scan
             - homeassistant.tag_scanned: !lambda 'return id(nfc_current_card).state;'
 
 globals:
+  # The whole NDEF message on the seated card, in base64
+  - id: nfc_card_ndef
+    type: std::string
+    restore_value: no
+    initial_value: '""'
   # Card whose blank read is being retried, and how many retries it has had
   - id: nfc_blank_uid
     type: std::string
@@ -129,9 +178,7 @@ binary_sensor:
         - text_sensor.template.publish:
             id: nfc_current_card
             state: ""
-        - text_sensor.template.publish:
-            id: nfc_card_ndef
-            state: ""
+        - lambda: 'id(nfc_card_ndef).clear();'
         - text_sensor.template.publish:
             id: nfc_card_tag_type
             state: ""
@@ -141,11 +188,6 @@ text_sensor:
     name: "Current Card"
     id: nfc_current_card
     icon: mdi:card-text-outline
-
-  - platform: template
-    name: "Card NDEF"
-    id: nfc_card_ndef
-    icon: mdi:nfc-variant-outline
 
   - platform: template
     name: "Card Tag Type"
@@ -159,6 +201,13 @@ text_sensor:
     entity_category: diagnostic
     lambda: 'return std::string("${runecast_firmware_version}");'
 
+  # Version of the messages this reader exchanges with Home Assistant
+  - platform: template
+    name: "RuneCast Protocol"
+    icon: mdi:swap-horizontal
+    entity_category: diagnostic
+    lambda: 'return std::string("1");'
+
 pn532_i2c:
   - id: nfc_pn532
     i2c_id: nfc_i2c
@@ -168,18 +217,11 @@ pn532_i2c:
       then:
         - lambda: |-
             bool same_card = id(nfc_card_present).state && (x == id(nfc_current_card).state);
-            std::string prev_ndef = id(nfc_card_ndef).state;
+            std::string prev_ndef = id(nfc_card_ndef);
             std::string tag_type = tag.get_tag_type();
             std::string new_ndef = "";
             if (tag.has_ndef_message()) {
-              auto message = tag.get_ndef_message();
-              for (const auto &record : message->get_records()) {
-                std::string payload = record->get_payload();
-                if (!payload.empty()) {
-                  new_ndef = payload;
-                  break;
-                }
-              }
+              new_ndef = base64_encode(tag.get_ndef_message()->encode());
             }
 
             // The PN532 component reads a card once, when its UID first appears, which
@@ -234,11 +276,9 @@ pn532_i2c:
               id(nfc_card_tag_type).publish_state("");
             }
             if (!new_ndef.empty()) {
-              if (new_ndef != prev_ndef) {
-                id(nfc_card_ndef).publish_state(new_ndef);
-              }
+              id(nfc_card_ndef) = new_ndef;
             } else if (!same_card) {
-              id(nfc_card_ndef).publish_state("");
+              id(nfc_card_ndef).clear();
             }
             id(nfc_should_fire_scan) = (!same_card || got_new_ndef);
             if (id(nfc_should_fire_scan) && id(nfc_scan_led_enabled).state) {
@@ -249,6 +289,9 @@ pn532_i2c:
               lambda: 'return id(nfc_should_fire_scan);'
             then:
               - delay: 50ms
+              - script.execute:
+                  id: nfc_send_scan
+                  reason: scan
               - homeassistant.tag_scanned: !lambda 'return x;'
     on_tag_removed:
       then:

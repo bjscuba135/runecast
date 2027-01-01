@@ -23,6 +23,7 @@ from .const import (
     CONF_NAME,
     CONF_PLEX_FILMS_LIBRARY,
     CONF_PLEX_SCAN_BUTTON,
+    CONF_REFUSE_MIFARE,
     CONF_PLEX_TV_LIBRARY,
     CONF_READER_AREA,
     CONF_READER_AUDIO_ENABLED,
@@ -312,7 +313,7 @@ class RuneCastConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             updated: dict[str, Any] = dict(user_input)
             updated.setdefault(CONF_ALLOWED_PLAYERS, [])
-            for key in (CONF_READERS, CONF_SPEAKERS, CONF_SCREENS):
+            for key in (CONF_READERS, CONF_SPEAKERS, CONF_SCREENS, CONF_REFUSE_MIFARE):
                 if key in entry.options:
                     updated[key] = entry.options[key]
             return self.async_update_reload_and_abort(entry, options=updated)
@@ -486,7 +487,7 @@ class RuneCastOptionsFlow(OptionsFlow):
         if user_input is not None:
             updated: dict[str, Any] = dict(user_input)
             updated.setdefault(CONF_ALLOWED_PLAYERS, [])
-            for key in (CONF_READERS, CONF_SPEAKERS, CONF_SCREENS):
+            for key in (CONF_READERS, CONF_SPEAKERS, CONF_SCREENS, CONF_REFUSE_MIFARE):
                 if key in self.config_entry.options:
                     updated[key] = self.config_entry.options[key]
             return self.async_create_entry(title="", data=updated)

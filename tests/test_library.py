@@ -164,7 +164,7 @@ class TestRuneShardLibrary(unittest.TestCase):
         with self.assertRaises(ValueError):
             normalize_shard_item({"action_type": "album", "media": "   "})
         with self.assertRaises(ValueError):
-            normalize_shard_item({"action_type": "album", "media": "x" * 230})
+            normalize_shard_item({"action_type": "album", "media": "x" * 440})
         with self.assertRaises(ValueError):
             normalize_shard_item(
                 {
@@ -271,6 +271,16 @@ class TestRuneShardLibrary(unittest.TestCase):
         self.assertFalse(deleted2)
         self.assertEqual(len(remaining2), 2)
 
+    def test_link_problem(self) -> None:
+        items = [
+            {"id": "a", "title": "Blue", "uid": "A9E7A2E6"},
+            {"id": "b", "title": "Dune", "uid": ""},
+        ]
+        self.assertEqual(lib_mod.link_problem(items, "a", "A9-E7-A2-E6"), "")
+        self.assertEqual(lib_mod.link_problem(items, "b", "11223344"), "")
+        self.assertIn("already linked to Blue", lib_mod.link_problem(items, "b", "A9:E7:A2:E6"))
+        self.assertIn("another card", lib_mod.link_problem(items, "a", "11223344"))
+
     def test_classify_nfc_tag(self) -> None:
         mc_hw = classify_nfc_tag("A9-26-9B-E6", "Mifare Classic")
         self.assertEqual(mc_hw["label"], "MIFARE Classic")
@@ -294,6 +304,11 @@ class TestRuneShardLibrary(unittest.TestCase):
         self.assertEqual(classify_nfc_tag("12:34:56:78:9A:BC:DE")["label"], "NFC Type 2 (7B)")
         self.assertEqual(classify_nfc_tag("A9-E7-A2-E6")["label"], "MIFARE Classic (4B)")
         self.assertEqual(classify_nfc_tag("A9-E7-A2-E6")["tone"], "warn")
+        # The readers call every 4-byte card MIFARE Classic, even if they say otherwise
+        self.assertEqual(classify_nfc_tag("A9E7A2E6", "Error")["label"], "MIFARE Classic")
+        self.assertTrue(lib_mod.is_mifare_classic("A9E7A2E6"))
+        self.assertTrue(lib_mod.is_mifare_classic("04AABBCCDDEEFF", "Mifare Classic"))
+        self.assertFalse(lib_mod.is_mifare_classic("04AABBCCDDEEFF", "NFC Forum Type 2"))
         self.assertEqual(classify_nfc_tag("0102030405060708090A")["label"], "ISO-14443A (10B)")
         self.assertEqual(classify_nfc_tag("unknown")["label"], "")
         self.assertEqual(classify_nfc_tag("")["label"], "")
@@ -611,28 +626,60 @@ class TestRuneShardLibrary(unittest.TestCase):
         for current in ("0.2.0", "0.3.0", "unavailable", "", None):
             self.assertFalse(check(current, "0.2.0")["update_available"], current)
 
-    def test_uid_cache_action_for_writer_status(self) -> None:
-        action = lib_mod.uid_cache_action_for_writer_status
-        self.assertEqual(
-            action("DONE \u2014 Card written & verified (NTAG21x, 52 B)"), "store"
+    def test_stored_items_are_never_dropped_for_new_rules(self) -> None:
+        # Saved by an earlier version, which didn't need a season number
+        season = {"id": "old", "action_type": "plex_season", "media": "Stargate SG-1"}
+        with self.assertRaises(ValueError):
+            normalize_shard_item(season)
+        self.assertEqual(normalize_shard_item(season, stored=True)["id"], "old")
+
+    def test_media_details_last_only_as_long_as_the_media(self) -> None:
+        items, film = upsert_shard_item(
+            [],
+            {
+                "id": "f",
+                "action_type": "plex_film",
+                "media": "Dune",
+                "year": 2021,
+                "media_id": "IMDB:TT1160419",
+                "link": "plex://server/12",
+            },
         )
-        # Erased, formatted, or written without read-back: never replay old content
-        for status in (
-            "DONE \u2014 Card erased & verified (NTAG21x)",
-            "DONE \u2014 Card erased (Read Mode)",
-            "DONE \u2014 Card formatted for NDEF (ready to write)",
-            "DONE \u2014 Card written (Read Mode)",
+        self.assertEqual((film["year"], film["media_id"]), (2021, "imdb:tt1160419"))
+        items, film = upsert_shard_item(
+            items, {"id": "f", "action_type": "plex_film", "media": "Dune", "volume": 20}
+        )
+        self.assertEqual((film["year"], film["link"]), (2021, "plex://server/12"))
+        items, film = upsert_shard_item(
+            items, {"id": "f", "action_type": "plex_film", "media": "Arrival"}
+        )
+        self.assertEqual((film["year"], film["media_id"], film["link"]), (0, "", ""))
+
+    def test_find_shard_for_card(self) -> None:
+        items: list = []
+        for raw in (
+            {"id": "old", "action_type": "plex_film", "media": "Dune", "year": 1984},
+            {"id": "new", "action_type": "plex_film", "media": "Dune", "year": 2021, "uid": "AABB"},
+            {"id": "tv", "action_type": "plex_episode", "media": "TV | Firefly :: S01E02"},
         ):
-            self.assertEqual(action(status), "clear", status)
-        for status in (
-            None,
-            "",
-            "unavailable",
-            "STEP 3/4 \u00b7 WRITING \u2014 Erasing NTAG21x...",
-            "FAILED \u2014 Verification mismatch (keep card seated still and retry)",
-            "Cancelled (Read Mode)",
-        ):
-            self.assertEqual(action(status), "", status)
+            items, _ = upsert_shard_item(items, raw)
+
+        def find(card, **kwargs):
+            hit = lib_mod.find_shard_for_card(items, card, **kwargs)
+            return hit and hit["id"]
+
+        payload = lib_mod.ShardPayload
+        dune = payload("plex_film", "Dune")
+        # The ID on the card wins, even over a UID link
+        self.assertEqual(find(dune, shard_id="old", uid="AABB"), "old")
+        self.assertEqual(find(dune, uid="AABB"), "new")
+        self.assertEqual(find(payload("plex_film", "Dune", year=2021)), "new")
+        self.assertIsNone(find(payload("plex_film", "Dune", year=1999)))
+        # A UID link to something else must not relabel what the card plays
+        self.assertIsNone(find(payload("album", "Blue"), uid="AABB"))
+        self.assertEqual(
+            find(payload("plex_episode", "x", plex=("TV", "Firefly", 1, 2))), "tv"
+        )
 
 
 if __name__ == "__main__":

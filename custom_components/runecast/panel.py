@@ -40,6 +40,7 @@ from .const import (
     CONF_LED_LIGHT,
     CONF_PLEX_FILMS_LIBRARY,
     CONF_PLEX_SCAN_BUTTON,
+    CONF_REFUSE_MIFARE,
     CONF_PLEX_TV_LIBRARY,
     CONF_READER_AREA,
     CONF_READER_AUDIO_ENABLED,
@@ -94,16 +95,19 @@ from .const import (
     PANEL_URL_PATH,
     PANEL_VERSION,
     SPEAKER_TEST_SECONDS,
+    SIGNAL_CARDS_CHANGED,
     SIGNAL_LIBRARY_CHANGED,
     SIGNAL_READERS_CHANGED,
 )
 from .discovery import group_discovered_devices
+from .finder import collect_live_plex_apis
 from .library import (
     check_firmware_update,
     extract_google_books_cover_candidates,
     extract_openlibrary_cover_candidates,
     extract_plex_search_candidates,
     extract_plex_section_keys,
+    normalize_uid,
     shard_item_to_payload,
     simplify_artwork_query,
 )
@@ -124,6 +128,7 @@ from .registry import (
     find_wled_selects,
     get_filtered_media_players,
 )
+from .resolver import main_title
 from .routing import (
     light_supports_rgb,
     normalize_quiet_and_preset_settings,
@@ -149,18 +154,6 @@ def _reader_entries_by_device(hass: HomeAssistant) -> dict[str, ConfigEntry]:
             if dev_id:
                 mapping[str(dev_id)] = entry
     return mapping
-
-
-def _find_writer_prefix(hass: HomeAssistant, device_id: str) -> str | None:
-    ent_reg = er.async_get(hass)
-    for ent in er.async_entries_for_device(ent_reg, device_id):
-        if ent.entity_id.startswith("button.") and ent.entity_id.endswith(
-            "_write_next_card"
-        ):
-            return ent.entity_id.removeprefix("button.").removesuffix(
-                "_write_next_card"
-            )
-    return None
 
 
 def _read_last_shard_for_device(
@@ -189,12 +182,6 @@ def _read_last_shard_for_device(
                     if not stype and (parsed := parse_shard_payload(st.state)):
                         stype = parsed.type
                     return st.state, str(stype) if stype else None
-    for ent in er.async_entries_for_device(ent_reg, device_id):
-        if ent.entity_id.startswith("sensor.") and ent.entity_id.endswith("_card_ndef"):
-            st = hass.states.get(ent.entity_id)
-            if st and st.state not in {"unknown", "unavailable", ""}:
-                parsed = parse_shard_payload(st.state)
-                return st.state, parsed.type if parsed else None
     return None, None
 
 
@@ -370,6 +357,8 @@ async def ws_runecast_overview(
             return False
         return not target or platforms.get(target) in AUDIO_ONLY_PLATFORMS
 
+    live_cards = hass.data.get(DOMAIN, {}).get("live_cards", {})
+
     def _serialize_device(dev: Any) -> dict[str, Any]:
         cfg = all_readers.get(dev.device_id) if isinstance(all_readers, dict) else {}
         if not isinstance(cfg, dict):
@@ -407,15 +396,18 @@ async def ws_runecast_overview(
             "firmware_version": fw_check["installed"],
             "firmware_latest": fw_check["latest"],
             "firmware_update_available": bool(fw_check["update_available"]),
+            # Firmware from before card format v1 can't send or burn cards any more
+            "needs_reflash": _find_device_entity(
+                hass, dev.device_id, "sensor", "_runecast_protocol"
+            )
+            is None,
             "name": dev.name,
             "role": dev.role,
             "role_label": dev.role_label,
             "area": dev.area_name or "Unassigned",
             "area_id": dev.area_id or "",
             "has_writer": dev.has_writer,
-            "writer_prefix": _find_writer_prefix(hass, dev.device_id)
-            if dev.has_writer
-            else None,
+            "live_card": live_cards.get(dev.device_id),
             "configured": dev.is_configured,
             "target_player": target_player,
             "suggested_player": dev.suggested_player or "",
@@ -466,9 +458,6 @@ async def ws_runecast_overview(
             "card_present_entity": _find_device_entity(
                 hass, dev.device_id, "binary_sensor", "_card_present"
             ),
-            "card_ndef_entity": _find_device_entity(
-                hass, dev.device_id, "sensor", "_card_ndef"
-            ),
             "card_uid_entity": _find_device_entity(
                 hass, dev.device_id, "sensor", "_current_card"
             ),
@@ -483,9 +472,6 @@ async def ws_runecast_overview(
             ),
             "erase_card_entity": _find_device_entity(
                 hass, dev.device_id, "button", "_erase_wipe_card"
-            ),
-            "format_card_entity": _find_device_entity(
-                hass, dev.device_id, "button", "_format_card"
             ),
             "last_shard_entity": _find_last_shard_entity(hass, reader_entry),
         }
@@ -521,7 +507,7 @@ async def ws_runecast_overview(
                 if reader_entry
                 else "Unassigned",
                 "has_writer": False,
-                "writer_prefix": None,
+                "live_card": live_cards.get(dev_id),
                 "configured": True,
                 "target_player": cfg.get(CONF_READER_PLAYER) or "",
                 "suggested_player": "",
@@ -577,9 +563,6 @@ async def ws_runecast_overview(
                 "card_present_entity": _find_device_entity(
                     hass, dev_id, "binary_sensor", "_card_present"
                 ),
-                "card_ndef_entity": _find_device_entity(
-                    hass, dev_id, "sensor", "_card_ndef"
-                ),
                 "card_uid_entity": _find_device_entity(
                     hass, dev_id, "sensor", "_current_card"
                 ),
@@ -595,9 +578,6 @@ async def ws_runecast_overview(
                 "erase_card_entity": _find_device_entity(
                     hass, dev_id, "button", "_erase_wipe_card"
                 ),
-                "format_card_entity": _find_device_entity(
-                    hass, dev_id, "button", "_format_card"
-                ),
                 "last_shard_entity": _find_last_shard_entity(hass, reader_entry),
             }
         )
@@ -605,18 +585,6 @@ async def ws_runecast_overview(
     library = await async_get_library(hass)
     library_items = library.list_items()
     library_uid_map: dict[str, dict[str, str]] = {}
-    # Seed with runtime UID->shard fallback cache first so explicit Library bindings win
-    uid_cache = hass.data.get(DOMAIN, {}).get("uid_cache")
-    if isinstance(uid_cache, dict):
-        for uid_key, cached in uid_cache.items():
-            if not uid_key or not isinstance(cached, dict):
-                continue
-            library_uid_map[str(uid_key)] = {
-                "id": "",
-                "title": str(cached.get("title") or cached.get("media") or ""),
-                "action_type": str(cached.get("action_type") or ""),
-                "media": str(cached.get("media") or ""),
-            }
     for item in library_items:
         if item.get("uid"):
             library_uid_map[str(item["uid"])] = {
@@ -641,6 +609,7 @@ async def ws_runecast_overview(
                 "runebound_mode": bool(
                     hub_merged.get(CONF_RUNEBOUND_MODE, DEFAULT_RUNEBOUND_MODE)
                 ),
+                "refuse_mifare_classic": bool(hub_merged.get(CONF_REFUSE_MIFARE, False)),
                 "debounce_seconds": int(
                     hub_merged.get(CONF_DEBOUNCE_SECONDS, DEFAULT_DEBOUNCE_SECONDS)
                 ),
@@ -873,6 +842,7 @@ async def ws_runecast_save_reader(
         vol.Optional("led_effect"): vol.Any(str, None),
         vol.Optional("led_idle_action"): str,
         vol.Required("runebound_mode"): bool,
+        vol.Optional("refuse_mifare_classic"): bool,
         vol.Required("debounce_seconds"): vol.All(
             vol.Coerce(int), vol.Range(min=0, max=30)
         ),
@@ -903,6 +873,8 @@ async def ws_runecast_save_hub(
     led_val = msg.get("led_light")
     updated_options[CONF_LED_LIGHT] = led_val.strip() if isinstance(led_val, str) else ""
     updated_options[CONF_RUNEBOUND_MODE] = bool(msg["runebound_mode"])
+    if "refuse_mifare_classic" in msg:
+        updated_options[CONF_REFUSE_MIFARE] = msg["refuse_mifare_classic"]
     updated_options[CONF_DEBOUNCE_SECONDS] = int(msg["debounce_seconds"])
     updated_options[CONF_PLEX_FILMS_LIBRARY] = (
         msg["plex_films_library"].strip() or DEFAULT_PLEX_FILMS_LIBRARY
@@ -1353,36 +1325,6 @@ def _collect_plex_server_configs(hass: HomeAssistant) -> list[tuple[str, str]]:
     return configs
 
 
-def _collect_live_plex_apis(hass: HomeAssistant) -> list[Any]:
-    """Collect deduplicated live ``plexapi.server.PlexServer`` instances from HA."""
-    apis: list[Any] = []
-    seen: set[int] = set()
-
-    def _add(obj: Any) -> None:
-        if obj is None:
-            return
-        api = getattr(obj, "_plex_server", None) or obj
-        if not hasattr(api, "library") or id(api) in seen:
-            return
-        seen.add(id(api))
-        apis.append(api)
-
-    for entry in hass.config_entries.async_entries("plex"):
-        _add(getattr(entry, "runtime_data", None))
-
-    plex_data = hass.data.get("plex")
-    servers = (
-        plex_data.get("servers")
-        if isinstance(plex_data, Mapping)
-        else getattr(plex_data, "servers", None)
-    )
-    if isinstance(servers, Mapping):
-        for plex_server in servers.values():
-            _add(plex_server)
-
-    return apis
-
-
 async def _plex_get_json(
     session: aiohttp.ClientSession,
     url: str,
@@ -1494,6 +1436,7 @@ def _sync_plexapi_search_and_fetch(
                         "subtitle": subtitle,
                         "source": "Plex",
                         "media_title": title,
+                        "year": year or 0,
                         "data_url": f"data:{ctype};base64,{b64}",
                     }
                 )
@@ -1510,7 +1453,7 @@ async def _search_plex_artwork(
 ) -> tuple[list[dict[str, str]], list[str]]:
     diagnostics: list[str] = []
     configs = _collect_plex_server_configs(hass)
-    apis = _collect_live_plex_apis(hass)
+    apis = collect_live_plex_apis(hass)
     if not configs and not apis:
         return [], ["No Plex server configured in Home Assistant"]
     variants = simplify_artwork_query(query)
@@ -1625,6 +1568,7 @@ async def _search_plex_artwork(
                     "subtitle": cand["subtitle"],
                     "source": cand["source"],
                     "media_title": cand["media_title"],
+                    "year": cand["year"],
                     "data_url": data_url,
                 }
 
@@ -1886,6 +1830,10 @@ async def ws_runecast_library_save_defaults(
         vol.Optional("subtitle"): vol.Any(str, None),
         vol.Optional("action_type"): str,
         vol.Optional("media"): str,
+        vol.Optional("by"): vol.Any(str, None),
+        vol.Optional("year"): vol.Any(int, None),
+        vol.Optional("media_id"): vol.Any(str, None),
+        vol.Optional("link"): vol.Any(str, None),
         vol.Optional("volume"): vol.Coerce(int),
         vol.Optional("sleep_minutes"): vol.Coerce(int),
         vol.Optional("speaker_override"): vol.Any(str, None),
@@ -1913,8 +1861,28 @@ async def ws_runecast_library_save(
             raw_item["id"] = str(msg["shard_id"])
 
     library = await async_get_library(hass)
+    uid = normalize_uid(raw_item.get("uid"))
+    linked = library.find_by_uid(uid)
+    if uid and _random_uid(uid):
+        connection.send_error(msg["id"], "invalid_format", RANDOM_UID)
+        return
+    if linked is not None and linked["id"] != raw_item.get("id"):
+        connection.send_error(
+            msg["id"],
+            "invalid_format",
+            f"That card is already linked to {linked['title'] or linked['media']}. "
+            "Unlink it there first.",
+        )
+        return
     try:
         saved = await library.async_upsert(raw_item)
+        runtime = next(iter(hass.data.get(DOMAIN, {}).get("runtimes", {}).values()), None)
+        if runtime is not None and not (saved["link"] and saved["media_id"]):
+            details = await runtime.async_find_details(
+                shard_item_to_payload(saved), saved["link"]
+            )
+            if library.remember_media(saved["id"], details):
+                saved = library.get_by_id(saved["id"]) or saved
     except ValueError as err:
         connection.send_error(msg["id"], "invalid_format", str(err))
         return
@@ -1971,6 +1939,52 @@ async def ws_runecast_library_mark_status(
         favorite=msg.get("favorite"),
     )
     connection.send_result(msg["id"], {"ok": True, "items": items})
+
+
+RANDOM_UID = (
+    "This card changes its number every time it is read, so it can't be linked."
+)
+
+
+def _random_uid(uid: str) -> bool:
+    """Whether a card makes up a new UID each time, as phones and bank cards do."""
+    return len(uid) == 8 and uid.startswith("08")
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "runecast/link_card",
+        vol.Required("uid"): str,
+        # Empty to unlink the card
+        vol.Optional("shard_id", default=""): str,
+        vol.Optional("replace", default=False): bool,
+    }
+)
+@websocket_api.async_response
+async def ws_runecast_link_card(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Link a card to a Library shard by its UID, or unlink it."""
+    library = await async_get_library(hass)
+    uid, shard_id = normalize_uid(msg["uid"]), msg["shard_id"]
+    if not uid or (shard_id and library.get_by_id(shard_id) is None):
+        connection.send_error(msg["id"], "not_found", "That card or shard wasn't found")
+        return
+    if shard_id and _random_uid(uid):
+        connection.send_error(msg["id"], "invalid_format", RANDOM_UID)
+        return
+    if shard_id and not msg["replace"] and (problem := library.link_problem(shard_id, uid)):
+        # Nothing has changed yet: the panel asks first
+        connection.send_result(msg["id"], {"ok": False, "problem": problem})
+        return
+    await library.async_link_card(shard_id, uid)
+    for runtime in hass.data.get(DOMAIN, {}).get("runtimes", {}).values():
+        await runtime.async_refresh_cards()
+    async_dispatcher_send(hass, SIGNAL_LIBRARY_CHANGED)
+    connection.send_result(msg["id"], {"ok": True, "items": library.list_items()})
 
 
 @websocket_api.websocket_command({vol.Required("type"): "runecast/library_export"})
@@ -2064,6 +2078,7 @@ async def ws_runecast_cast_shard(
         return
 
     shard: ShardPayload | None = None
+    link = ""
     shard_id = msg.get("shard_id")
     if shard_id:
         library = await async_get_library(hass)
@@ -2072,6 +2087,7 @@ async def ws_runecast_cast_shard(
             connection.send_error(msg["id"], "not_found", "Saved RuneShard not found")
             return
         shard = shard_item_to_payload(item)
+        link = item["link"]
     else:
         action_type = str(msg.get("action_type") or "").strip().lower()
         media = str(msg.get("media") or "").strip()
@@ -2109,6 +2125,8 @@ async def ws_runecast_cast_shard(
         shard,
         device_id=device_id,
         target_player=target_player,
+        link=link,
+        library_id=str(shard_id or ""),
     )
     connection.send_result(msg["id"], {"ok": True})
 
@@ -2380,7 +2398,12 @@ async def _search_music_assistant_media(
                         "title": name,
                         "subtitle": subtitle,
                         "source": "Music Assistant",
-                        "media_value": name,
+                        # The part after " | " is a subtitle, which may change
+                        "media_value": main_title(name, action_hint),
+                        "by": sub_parts[0]
+                        if sub_parts and action_hint in {"album", "track", "audiobook"}
+                        else "",
+                        "year": row.get("year") or 0,
                         "uri": uri,
                         "action_type_hint": action_hint,
                         "raw_url": img_url,
@@ -2403,6 +2426,8 @@ async def _search_music_assistant_media(
             "subtitle": cand["subtitle"],
             "source": cand["source"],
             "media_value": cand["media_value"],
+            "by": cand["by"],
+            "year": cand["year"],
             "uri": cand["uri"],
             "action_type_hint": cand["action_type_hint"],
             "artwork_data_url": data_url,
@@ -2467,6 +2492,8 @@ async def ws_runecast_search_media(
                     "subtitle": str(it.get("subtitle") or "Plex"),
                     "source": "Plex",
                     "media_value": str(it.get("media_title") or t),
+                    "by": "",
+                    "year": it.get("year") or 0,
                     "uri": "",
                     "action_type_hint": action_type,
                     "artwork_data_url": str(it.get("data_url") or ""),
@@ -2557,6 +2584,29 @@ def ws_runecast_subscribe_library(
     connection.send_result(msg["id"])
 
 
+@websocket_api.websocket_command({vol.Required("type"): "runecast/subscribe_cards"})
+@callback
+def ws_runecast_subscribe_cards(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Send the card on each reader now, and again whenever one changes."""
+
+    @callback
+    def _send() -> None:
+        cards = hass.data.get(DOMAIN, {}).get("live_cards", {})
+        connection.send_message(
+            websocket_api.event_message(msg["id"], {"cards": dict(cards)})
+        )
+
+    connection.subscriptions[msg["id"]] = async_dispatcher_connect(
+        hass, SIGNAL_CARDS_CHANGED, _send
+    )
+    connection.send_result(msg["id"])
+    _send()
+
+
 async def async_register_panel_and_ws(hass: HomeAssistant) -> None:
     """Register static panel assets, WebSocket commands, and sidebar panel once."""
     store = hass.data.setdefault(DOMAIN, {})
@@ -2573,6 +2623,7 @@ async def async_register_panel_and_ws(hass: HomeAssistant) -> None:
         websocket_api.async_register_command(hass, ws_runecast_library_save_defaults)
         websocket_api.async_register_command(hass, ws_runecast_library_delete)
         websocket_api.async_register_command(hass, ws_runecast_library_mark_status)
+        websocket_api.async_register_command(hass, ws_runecast_link_card)
         websocket_api.async_register_command(hass, ws_runecast_library_export)
         websocket_api.async_register_command(hass, ws_runecast_library_import)
         websocket_api.async_register_command(hass, ws_runecast_activity_log)
@@ -2582,6 +2633,7 @@ async def async_register_panel_and_ws(hass: HomeAssistant) -> None:
         websocket_api.async_register_command(hass, ws_runecast_search_media)
         websocket_api.async_register_command(hass, ws_runecast_fetch_artwork_data_url)
         websocket_api.async_register_command(hass, ws_runecast_subscribe_library)
+        websocket_api.async_register_command(hass, ws_runecast_subscribe_cards)
         websocket_api.async_register_command(hass, ws_runecast_save_media_setup)
         websocket_api.async_register_command(hass, ws_runecast_test_media)
         store["ws_registered"] = True

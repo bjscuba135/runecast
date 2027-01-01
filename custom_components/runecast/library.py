@@ -11,7 +11,15 @@ import re
 from typing import Any
 import uuid
 
-from .ndef import ShardPayload, encode_shard_payload
+from .ndef import (
+    ShardPayload,
+    clean_media_id,
+    encode_action,
+    encode_shard_payload,
+    fit_details,
+    parse_shard_payload,
+    same_media,
+)
 
 MAX_ARTWORK_DATA_URL_CHARS = 350_000
 MAX_ACTIVITY_LOG = 30
@@ -75,20 +83,20 @@ def normalize_uid(raw: str | None) -> str:
     return _UID_SEP_RE.sub("", text).upper()
 
 
-def uid_cache_action_for_writer_status(status: str | None) -> str:
-    """Return how a finished RuneForge session affects the UID->shard cache.
+MIFARE_WARNING = (
+    "MIFARE Classic cards can only be linked, not written. The link is kept in your "
+    "Library, so the card stops working if it is lost. NTAG215 cards are recommended."
+)
 
-    ``"store"``: the card was written and read back, so ``card_ndef`` is current.
-    ``"clear"``: the card changed (erase, format, or unverified write), so
-    whatever was cached for its UID is no longer true.
-    ``""``: nothing on the card changed.
+
+def is_mifare_classic(raw_uid: str | None, hardware_tag_type: str | None = None) -> bool:
+    """Whether a card can only be linked.
+
+    The readers treat every card with a 4-byte UID as MIFARE Classic.
     """
-    text = str(status or "").strip().upper()
-    if not text.startswith("DONE"):
-        return ""
-    if "WRITTEN" in text and "VERIFIED" in text:
-        return "store"
-    return "clear"
+    return "mifare classic" in str(hardware_tag_type or "").lower() or (
+        len(normalize_uid(raw_uid)) == 8
+    )
 
 
 def classify_nfc_tag(
@@ -101,12 +109,8 @@ def classify_nfc_tag(
 
     if hw:
         hw_low = hw.lower()
-        if "mifare classic" in hw_low:
-            return {
-                "label": "MIFARE Classic",
-                "tone": "warn",
-                "hint": "4-byte MIFARE Classic — may need Format Card (NDEF); NTAG215 recommended",
-            }
+        if is_mifare_classic(uid, hw):
+            return {"label": "MIFARE Classic", "tone": "warn", "hint": MIFARE_WARNING}
         if "type 2" in hw_low or "ntag" in hw_low or "ultralight" in hw_low:
             if "ntag" in hw_low:
                 label = hw
@@ -139,7 +143,7 @@ def classify_nfc_tag(
         return {
             "label": "MIFARE Classic (4B)",
             "tone": "warn",
-            "hint": "4-byte UID — may need Format Card (NDEF); NTAG215 recommended",
+            "hint": MIFARE_WARNING,
         }
     if len(uid) == 20:
         return {"label": "ISO-14443A (10B)", "tone": "neutral", "hint": ""}
@@ -323,7 +327,7 @@ def extract_plex_search_candidates(
             _collect(hub, hub_type)
     _collect(mc, "")
 
-    candidates: list[dict[str, str]] = []
+    candidates: list[dict[str, Any]] = []
     seen_keys: set[tuple[str, str]] = set()
     for item, fallback_type in raw_items:
         item_type = str(item.get("type") or fallback_type or "").strip().lower()
@@ -355,6 +359,7 @@ def extract_plex_search_candidates(
                 "subtitle": subtitle,
                 "source": "Plex",
                 "media_title": title,
+                "year": year or 0,
                 "thumb_path": thumb_path,
             }
         )
@@ -526,9 +531,13 @@ def normalize_tags(raw: Any) -> list[str]:
 
 
 def normalize_shard_item(
-    raw: dict[str, Any], *, now_iso: str | None = None
+    raw: dict[str, Any], *, now_iso: str | None = None, stored: bool = False
 ) -> dict[str, Any]:
-    """Validate and normalize a RuneShard Library item dictionary."""
+    """Validate and normalize a RuneShard Library item dictionary.
+
+    A ``stored`` item was accepted by an earlier version, so it is kept even if it
+    couldn't be burned as it is (such as a season card with no season number).
+    """
     if not isinstance(raw, dict):
         raise ValueError("Shard item must be a dictionary")
 
@@ -538,18 +547,23 @@ def normalize_shard_item(
     sleep_minutes = _clamp_int(raw.get("sleep_minutes", 0), 0, 120, 0)
     speaker_override = str(raw.get("speaker_override") or "").strip()
 
-    # Validate payload type, non-empty media, and 220-byte NDEF limit
-    encode_shard_payload(
-        action_type,
-        media,
-        volume=volume,
-        sleep_minutes=sleep_minutes,
-        speaker=speaker_override or None,
-    )
+    if stored:
+        if parse_shard_payload({"t": action_type, "m": media}) is None:
+            raise ValueError(f"Unsupported shard: {action_type!r}, {media!r}")
+    else:
+        # Check the type, the media, and that it fits a standard card
+        encode_shard_payload(
+            action_type,
+            media,
+            volume=volume,
+            sleep_minutes=sleep_minutes,
+            speaker=speaker_override or None,
+        )
 
     raw_id = str(raw.get("id") or "").strip()
     shard_id = raw_id if raw_id else uuid.uuid4().hex[:12]
 
+    link = str(raw.get("link") or "").strip()
     title = str(raw.get("title") or "").strip() or media
     subtitle = str(raw.get("subtitle") or "").strip()
     uid = normalize_uid(raw.get("uid"))
@@ -568,6 +582,10 @@ def normalize_shard_item(
         "subtitle": subtitle,
         "action_type": action_type,
         "media": media,
+        "by": str(raw.get("by") or "").strip(),
+        "year": _clamp_int(raw.get("year", 0), 0, 9999, 0),
+        "media_id": clean_media_id(action_type, raw.get("media_id")),
+        "link": link if "://" in link else "",
         "volume": volume,
         "sleep_minutes": sleep_minutes,
         "speaker_override": speaker_override,
@@ -615,6 +633,15 @@ def upsert_shard_item(
         ):
             if keep_key not in merged_input and keep_key in existing_item:
                 merged_input[keep_key] = existing_item[keep_key]
+        # These describe the media, so they only last as long as it is unchanged
+        if all(
+            str(merged_input.get(key) or "").strip().casefold()
+            == str(existing_item.get(key) or "").strip().casefold()
+            for key in ("action_type", "media")
+        ):
+            for keep_key in ("by", "year", "media_id", "link"):
+                if keep_key not in merged_input:
+                    merged_input[keep_key] = existing_item.get(keep_key)
 
     saved = normalize_shard_item(merged_input, now_iso=stamp)
     saved_id = saved["id"]
@@ -663,21 +690,40 @@ def find_shard_by_uid(
     return None
 
 
-def find_shard_by_payload(
-    items: list[dict[str, Any]], action_type: str | None, media: str | None
-) -> dict[str, Any] | None:
-    """Find a saved RuneShard matching ``(action_type, media)`` case-insensitively."""
-    t = str(action_type or "").strip().lower()
-    m = str(media or "").strip().lower()
-    if not t or not m:
-        return None
+def link_problem(
+    items: list[dict[str, Any]], shard_id: str, raw_uid: str | None
+) -> str:
+    """Return what linking this card would undo, or ``""`` if nothing."""
+    uid = normalize_uid(raw_uid)
     for it in items:
-        if (
-            str(it.get("action_type") or "").strip().lower() == t
-            and str(it.get("media") or "").strip().lower() == m
-        ):
-            return it
-    return None
+        if it.get("id") != shard_id and normalize_uid(it.get("uid")) == uid:
+            return f"This card is already linked to {it.get('title') or it.get('media')}."
+    shard = next((it for it in items if it.get("id") == shard_id), {})
+    old = normalize_uid(shard.get("uid"))
+    if old and old != uid:
+        return (
+            f"{shard.get('title') or shard.get('media')} is already linked to another "
+            f"card ({old}), which will stop working."
+        )
+    return ""
+
+
+def find_shard_for_card(
+    items: list[dict[str, Any]],
+    card: ShardPayload,
+    *,
+    shard_id: str = "",
+    uid: str | None = None,
+) -> dict[str, Any] | None:
+    """Find the Library shard a card belongs to: by its ID, then what it plays."""
+    if shard_id and (hit := next((it for it in items if it.get("id") == shard_id), None)):
+        return hit
+    norm = normalize_uid(uid)
+    matches = [it for it in items if same_media(card, shard_item_to_payload(it))]
+    return next(
+        (it for it in matches if norm and normalize_uid(it.get("uid")) == norm),
+        matches[0] if matches else None,
+    )
 
 
 def merge_library_import(
@@ -807,24 +853,18 @@ def filter_shard_items(
 
 def shard_item_to_payload(item: dict[str, Any]) -> ShardPayload:
     """Convert a saved Library item into an executable ``ShardPayload``."""
-    speaker = str(item.get("speaker_override") or "").strip() or None
     return ShardPayload(
         type=str(item["action_type"]).strip().lower(),
         media=str(item["media"]).strip(),
         volume=_clamp_int(item.get("volume", 0), 0, 100, 0),
         sleep_minutes=_clamp_int(item.get("sleep_minutes", 0), 0, 120, 0),
-        speaker=speaker,
-        raw=shard_item_to_ndef_string(item),
+        speaker=str(item.get("speaker_override") or "").strip() or None,
+        by=str(item.get("by") or ""),
+        year=_clamp_int(item.get("year", 0), 0, 9999, 0),
+        media_id=str(item.get("media_id") or ""),
     )
 
 
 def shard_item_to_ndef_string(item: dict[str, Any]) -> str:
-    """Encode a saved Library item into its compact NDEF string payload."""
-    speaker = str(item.get("speaker_override") or "").strip() or None
-    return encode_shard_payload(
-        item["action_type"],
-        item["media"],
-        volume=_clamp_int(item.get("volume", 0), 0, 100, 0),
-        sleep_minutes=_clamp_int(item.get("sleep_minutes", 0), 0, 120, 0),
-        speaker=speaker,
-    )
+    """Return the action record that would be written to this shard's card."""
+    return encode_action(fit_details(shard_item_to_payload(item)))

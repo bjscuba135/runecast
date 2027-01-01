@@ -23,7 +23,7 @@
 - **Runebound mode:** lift a card to pause, put the same card back within 10 minutes to carry on where it stopped.
 - **RuneCast Sidebar Panel &amp; Unified Merged Devices:** Each ESPHome board merges automatically with its RuneCast reader via MAC address into **one unified device** with native interactive **`Target speaker`**, **`Runebound mode`**, **`Default volume`**, and **`Last RuneShard`** entities (keeping ESPHome firmware pure hardware only). Open **RuneCast** in the sidebar for every device on one page, with filter pills for RuneForges, RuneBoxes, RuneTaps and Now Playing, an inline **Forge a RuneShard** writer, and a **+ Flash Rune Device** button.
 - **One-Click Web Flasher (Zero YAML):** Flash ready-to-use **RuneBox**, **RuneTap**, or **RuneForge** firmware straight from Chrome/Edge at [**bjscuba135.github.io/runecast**](https://bjscuba135.github.io/runecast/) with Improv Wi-Fi setup — no ESPHome YAML editing required.
-- **Self-Contained NDEF Cards (`RuneShards`):** Store the action directly on blank NTAG215 cards — either plain human-readable text or compact JSON with optional one-off volume, sleep timer, and speaker overrides.
+- **Self-Contained NDEF Cards (`RuneShards`):** Store the action directly on blank NTAG215 cards — in a small, versioned format with optional one-off volume, sleep timer, and speaker overrides.
 - **Music Assistant + Audiobookshelf + Plex:** Plays albums, shuffled playlists, audiobooks, podcasts, radio, films, next unwatched TV episodes (including Apple TV profile/PIN login-wait), playback commands, and HA scenes and scripts.
 - **Films on Android / Google TV:** Plex's 2026 TV app can't be told to play, so a film card opens the film's page and you press OK on the remote. Lifting the card pauses the TV and putting it back carries on. TV show cards open the show's page. To skip Plex's user menu, turn on its automatic sign-in on that TV.
 - **Quiet Hours:** Give a room a quiet window (it can run past midnight) with a volume limit and an optional auto sleep timer. It applies to anything RuneCast plays there; turning the speaker up by hand still works.
@@ -34,29 +34,37 @@
 
 ## RuneShard NDEF Format
 
-Plain format (no overrides):
-```text
-album: Kind of Blue
-audiobook: The Hobbit
-plex_film: Spirited Away
-plex_show: Bluey
-cmd: sleep_30
+A card holds two small JSON records: a header with the format version and Library ID, then what to play.
+```json
+{"rc":1,"id":"a1b2c3d4e5f6"}
+{"t":"plex_film","m":"Dune","y":2021,"x":"imdb:tt1160419","v":35}
 ```
 
-Compact JSON format (with optional one-off overrides, max `220` bytes):
-```json
-{"t":"playlist_shuffle","m":"Morning Mix","v":35,"sl":15,"sp":"media_player.kitchen"}
-```
+RuneCast finds the exact film, album or book, using its permanent ID where it has one, and never plays a near match. A card made by a newer version of RuneCast is refused with a message, not misread. Each action can be up to `446` bytes, which fits an NTAG215.
 
 | Field | Meaning |
 |---|---|
 | `t` | Shard type (`album`, `playlist`, `playlist_shuffle`, `audiobook`, `artist`, `track`, `podcast`, `radio`, `folder`, `uri`, `plex_film`, `plex_show`, `plex_shuffle`, `plex_season`, `plex_episode`, `scene`, `script`, `cmd`) |
 | `m` | Media title, URI, scene or script entity ID, or command (`pause`, `stop`, `play_pause`, `next`, `previous`, `vol_up`, `vol_down`, `sleep_15`, `sleep_30`, `transfer`) |
+| `by` | Optional artist or author |
+| `y` | Optional release year |
+| `x` | Optional permanent media ID, such as `imdb:tt1160419` |
+| `lib`, `s`, `e` | Plex library, season and episode |
 | `v` | Optional volume override (`1–100%`) |
 | `sl` | Optional sleep timer (`1–120 min`) |
 | `sp` | Optional one-off `media_player` entity ID or friendly name |
 
-*(RuneCast safely handles both raw JSON strings and Home Assistant's auto-deserialised dict values.)*
+Cards from before this format (plain text such as `album: Kind of Blue`) need to be burned again, and readers need the matching firmware, which requires ESPHome 2026.11.0 or newer.
+
+### Which cards to buy
+
+| Card | Works? | Notes |
+|---|---|---|
+| **NTAG215** | **Recommended** | Written and checked. Keeps working even if your Library is lost. |
+| NTAG216 | Yes | Same as NTAG215, but costs more. |
+| NTAG213 | Short titles only | Often too small once the artist, year and media ID are added. |
+| MIFARE Classic | Link only | Nothing is written. RuneCast links the card's UID to a saved shard, so it stops working if the Library is lost. You can refuse these cards in Hub Settings. |
+| Phones, bank cards | No | Many change their UID every time they are read. |
 
 ## Installation (HACS — Beta Channel)
 

@@ -60,8 +60,8 @@ def classify_rune_device(
     """Classify a device as RuneForge, RuneBox, RuneTap, or None.
 
     Checks explicit ``runecast.*`` metadata first (from ``esphome.project``),
-    then falls back to ESPHome entity fingerprints so existing devices are
-    identified automatically without reflashing.
+    then falls back to ESPHome entity fingerprints for boards that define their
+    own ``esphome.project``.
 
     Home Assistant splits ``runecast.runetap`` into manufacturer ``runecast``
     and model ``runetap``, so the two are joined again here.
@@ -74,11 +74,11 @@ def classify_rune_device(
     ):
         project_name = f"runecast.{model_name}"
     ents = [str(e).lower() for e in entity_ids if e]
-    has_card_ndef = any(e.endswith("_card_ndef") for e in ents)
     has_card_present = any(e.endswith("_card_present") for e in ents)
-    has_writer = any(
-        e.endswith("_write_next_card") or e.endswith("_writer_status") for e in ents
+    has_firmware = any(
+        e.endswith("_runecast_protocol") or e.endswith("_runecast_firmware") for e in ents
     )
+    has_writer = any(e.endswith("_writer_status") for e in ents)
 
     meta = " ".join(
         part.strip().lower()
@@ -94,8 +94,10 @@ def classify_rune_device(
     if "runecast." in meta:
         return ROLE_RUNEFORGE if has_writer else ROLE_RUNEBOX
 
-    # Zero-reflash fallback based on ESPHome entity signatures
-    if has_card_ndef or (has_card_present and has_writer):
+    # Otherwise go by RuneCast's own entities. Boards from before the firmware entity
+    # still count, so that the panel can ask for them to be reflashed.
+    has_current_card = any(e.endswith("_current_card") for e in ents)
+    if has_firmware or (has_card_present and (has_writer or has_current_card)):
         return ROLE_RUNEFORGE if has_writer else ROLE_RUNEBOX
 
     return None

@@ -61,7 +61,7 @@ class TestRuneShardNdef(unittest.TestCase):
 
     def test_round_trip_encode_plain_and_json(self) -> None:
         plain = encode_shard_payload("audiobook", "The Hobbit")
-        self.assertEqual(plain, "audiobook: The Hobbit")
+        self.assertEqual(plain, '{"t":"audiobook","m":"The Hobbit"}')
         self.assertEqual(parse_shard_payload(plain).media, "The Hobbit")
 
         rich = encode_shard_payload(
@@ -80,7 +80,7 @@ class TestRuneShardNdef(unittest.TestCase):
         self.assertIsNone(parse_shard_payload("bogus_type: hello"))
         self.assertIsNone(parse_shard_payload("{not-json"))
         with self.assertRaises(ValueError):
-            encode_shard_payload("album", "x" * 230)
+            encode_shard_payload("album", "x" * 440)
         with self.assertRaises(ValueError):
             encode_shard_payload("invalid", "Test")
         with self.assertRaises(ValueError):
@@ -136,7 +136,8 @@ class TestRuneShardNdef(unittest.TestCase):
         shard = parse_shard_payload("script: script.goodnight")
         self.assertEqual((shard.type, shard.media), ("script", "script.goodnight"))
         self.assertEqual(
-            encode_shard_payload("script", "script.goodnight"), "script: script.goodnight"
+            encode_shard_payload("script", "script.goodnight"),
+            '{"t":"script","m":"script.goodnight"}',
         )
         for bad in ("lock.front_door", "goodnight", "script.a, lock.b", "script."):
             self.assertIsNone(parse_shard_payload(f"script: {bad}"), bad)

@@ -61,6 +61,12 @@ class TestRuneCastDiscovery(unittest.TestCase):
             ROLE_RUNEBOX,
         )
 
+    def test_v1_firmware_recognised_by_its_own_entities(self) -> None:
+        self.assertEqual(
+            classify_rune_device(["sensor.den_reader_runecast_protocol"], model="esp32"),
+            ROLE_RUNEBOX,
+        )
+
     def test_explicit_project_metadata_takes_priority(self) -> None:
         self.assertEqual(
             classify_rune_device([], project_name="runecast.runetap"),
@@ -76,21 +82,21 @@ class TestRuneCastDiscovery(unittest.TestCase):
         )
         self.assertEqual(
             classify_rune_device(
-                ["sensor.desk_card_ndef", "button.desk_write_next_card"],
+                ["sensor.desk_current_card", "sensor.desk_writer_status"],
                 project_name="runecast.custom",
             ),
             ROLE_RUNEFORGE,
         )
         self.assertEqual(
             classify_rune_device(
-                ["sensor.hall_card_ndef"],
+                ["sensor.hall_current_card"],
                 project_name="runecast.custom",
             ),
             ROLE_RUNEBOX,
         )
 
     def test_home_assistant_split_project_metadata(self) -> None:
-        entities = ["sensor.kitchen_card_ndef"]
+        entities = ["sensor.kitchen_current_card"]
         for model, role in (
             ("runetap", ROLE_RUNETAP),
             ("runebox", ROLE_RUNEBOX),

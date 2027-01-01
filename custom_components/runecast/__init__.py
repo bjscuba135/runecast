@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import timedelta
-from functools import partial
-import json
 import logging
 import time
 from typing import Any
+import uuid
 
 import voluptuous as vol
 
@@ -18,6 +18,7 @@ from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntry, SOURCE_INTEGRATION_DISCOVERY
 from homeassistant.const import EVENT_STATE_CHANGED, Platform
 from homeassistant.core import Event, HomeAssistant, ServiceCall, callback
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import (
     area_registry as ar,
     device_registry as dr,
@@ -29,20 +30,24 @@ from homeassistant.helpers.event import async_call_later
 from homeassistant.util import dt as dt_util
 
 from .const import (
-    ACTION_LABELS,
     APPLE_TV_POLL_SECONDS,
     APPLE_TV_WAIT_SECONDS,
     PLEX_ANDROID_APP,
     PLEX_ANDROID_LINK,
     PLEX_CONNECT_SECONDS,
+    CONF_REFUSE_MIFARE,
     ATTR_ACTION_TYPE,
-    ATTR_DEVICE_PREFIX,
+    ATTR_BY,
+    ATTR_DEVICE_ID,
+    ATTR_MEDIA_ID,
     ATTR_MEDIA,
     ATTR_PAYLOAD,
+    ATTR_SHARD_ID,
     ATTR_SLEEP_MINUTES,
     ATTR_SPEAKER_OVERRIDE,
     ATTR_TARGET_PLAYER,
     ATTR_VOLUME,
+    ATTR_YEAR,
     CONF_ALLOWED_PLAYERS,
     CONF_APPLE_TV_REMOTE,
     AUDIO_START_SECONDS,
@@ -101,31 +106,45 @@ from .const import (
     DOMAIN,
     ENTRY_TYPE_HUB,
     ENTRY_TYPE_READER,
+    EVENT_CARD_SCAN,
     EVENT_SHARD_SCANNED,
+    EVENT_WRITE_RESULT,
     LED_IDLE_DIM_AMBER,
     LED_IDLE_OFF,
     LED_MODE_FLASH_RESTORE,
     LED_MODE_PERSISTENT,
+    READER_PROTOCOL,
     SERVICE_PLAY_SHARD,
     SERVICE_WRITE_SHARD,
+    SIGNAL_CARDS_CHANGED,
     SIGNAL_LIBRARY_CHANGED,
     SIGNAL_READERS_CHANGED,
     SIGNAL_SHARD_SCANNED,
+    WRITE_RESULT_SECONDS,
 )
 from .library import (
+    MIFARE_WARNING,
     classify_nfc_tag,
+    is_mifare_classic,
     library_category_for_type,
     normalize_uid,
     shard_item_to_payload,
-    uid_cache_action_for_writer_status,
 )
 from .library_store import async_get_library
+from .finder import Found, async_find, can_find
 from .ndef import (
+    CARD_BLANK,
+    CARD_MIFARE_OFF,
+    CARD_OK,
+    PLEX_TYPES,
+    CardRead,
     ShardPayload,
     category_rgb,
-    encode_shard_payload,
-    parse_plex_media_spec,
+    decode_card,
+    encode_card,
     parse_shard_payload,
+    same_action,
+    same_media,
 )
 from .panel import async_register_panel_and_ws, async_unregister_panel
 from .discovery import DiscoveredRuneDevice, format_reader_title
@@ -139,11 +158,11 @@ from .media_setup import (
     normalize_speakers,
     starting_media,
 )
-from .plex_link import find_plex_page, same_film
+from .plex_link import plex_page_link, same_film
 from .registry import (
     describe_media_players,
+    device_action,
     discover_rune_devices,
-    find_device_entity,
     find_wled_selects,
 )
 from .routing import (
@@ -163,12 +182,21 @@ from .routing import (
     resolve_reader_route,
     shard_group_for_type,
 )
+from .resolver import FOUND
 
 _LOGGER = logging.getLogger(__name__)
 
 EVENT_TAG_SCANNED = "tag_scanned"
-# Let the Forge's UID / NDEF entities settle after it reports DONE
-WRITER_CACHE_SYNC_SECONDS = 1.0
+# Finding a shard's details must not hold up saving or burning it for long
+DETAILS_TIMEOUT_SECONDS = 6
+# Red blinks shown when a card can't be used, as (colour or None for off, seconds)
+ERROR_BLINKS: tuple[tuple[tuple[int, int, int] | None, float], ...] = (
+    ((255, 0, 0), 0.35),
+    (None, 0.25),
+    ((255, 0, 0), 0.35),
+    (None, 0.25),
+    ((255, 0, 0), 0.7),
+)
 HUB_PLATFORMS: list[Platform] = [Platform.SENSOR]
 READER_PLATFORMS: list[Platform] = [
     Platform.SENSOR,
@@ -186,7 +214,7 @@ def _domain_store(hass: HomeAssistant) -> dict[str, dict[str, Any]]:
     store = hass.data.setdefault(DOMAIN, {})
     store.setdefault("runtimes", {})
     store.setdefault("readers", {})
-    store.setdefault("uid_cache", {})
+    store.setdefault("live_cards", {})
     return store
 
 
@@ -404,17 +432,17 @@ class RuneCastRuntime:
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         self.hass = hass
         self.entry = entry
+        # Changes with every card played, so a slow lookup can tell it is outdated
+        self._latest_play: dict[str, object] = {}
         self._last_scan_key: str = ""
         self._last_scan_ts: float = 0.0
         self._sleep_cancels: dict[str, Any] = {}
-        self._pending_burns: dict[str, dict[str, str]] = {}
+        self._jobs: dict[str, dict[str, Any]] = {}
         self._video_sessions: dict[str, dict[str, Any]] = {}
         # What each Runebound reader's card is playing, so it can carry on
         self._audio_sessions: dict[str, dict[str, Any]] = {}
         self._led_restore_cancels: dict[str, Any] = {}
         self._led_snapshots: dict[str, dict[str, Any]] = {}
-        self._uid_shard_cache: dict[str, ShardPayload] = {}
-        self._uid_sync_cancels: dict[str, Any] = {}
         self._unsubs: list[Any] = []
 
     @property
@@ -501,9 +529,12 @@ class RuneCastRuntime:
         self._trigger_reader_discoveries()
 
     async def async_start(self) -> None:
-        self._unsubs.append(
-            self.hass.bus.async_listen(EVENT_TAG_SCANNED, self._handle_tag_scanned)
-        )
+        for event_type, handler in (
+            (EVENT_CARD_SCAN, self._handle_card_scan),
+            (EVENT_WRITE_RESULT, self._handle_write_result),
+            (EVENT_TAG_SCANNED, self._handle_tag_scanned),
+        ):
+            self._unsubs.append(self.hass.bus.async_listen(event_type, handler))
         self._unsubs.append(
             self.hass.bus.async_listen(EVENT_STATE_CHANGED, self._handle_state_changed)
         )
@@ -518,6 +549,8 @@ class RuneCastRuntime:
             )
         )
         self._trigger_reader_discoveries()
+        # Ask what is already seated. Readers that connect later tell us themselves.
+        await self.async_refresh_cards()
 
     async def async_stop(self) -> None:
         for unsub in self._unsubs:
@@ -525,7 +558,9 @@ class RuneCastRuntime:
         self._unsubs.clear()
         for player in list(self._sleep_cancels):
             self._cancel_sleep_timer(player)
-        self._pending_burns.clear()
+        for job in self._jobs.values():
+            job["cancel"]()
+        self._jobs.clear()
         for dev_id in list(self._video_sessions):
             self._cancel_video_end_timer(dev_id)
         self._video_sessions.clear()
@@ -536,9 +571,16 @@ class RuneCastRuntime:
         self._led_restore_cancels.clear()
         for light in list(self._led_snapshots):
             await self._restore_light(light)
-        for cancel in list(self._uid_sync_cancels.values()):
-            cancel()
-        self._uid_sync_cancels.clear()
+
+    async def _call_reader(
+        self, device_id: str | None, name: str, data: dict[str, Any] | None = None
+    ) -> bool:
+        """Call one of a reader's own actions. Returns False if it doesn't have it."""
+        action = device_action(self.hass, device_id, name)
+        if action is None:
+            return False
+        await self.hass.services.async_call("esphome", action, data or {}, blocking=False)
+        return True
 
     async def _invoke_entity_action(
         self,
@@ -853,6 +895,58 @@ class RuneCastRuntime:
             return None
         return select_entity, st.state
 
+    def _snapshot_light(self, light_entity: str) -> None:
+        """Remember how a light looks, unless it is already showing a flash."""
+        if light_entity in self._led_snapshots:
+            return
+        st = self.hass.states.get(light_entity)
+        attrs = st.attributes if st is not None else {}
+        self._led_snapshots[light_entity] = {
+            "state": st.state if st is not None else "off",
+            **{
+                key: attrs.get(key)
+                for key in (
+                    "brightness",
+                    "rgb_color",
+                    "rgbw_color",
+                    "rgbww_color",
+                    "hs_color",
+                    "xy_color",
+                    "color_temp_kelvin",
+                    "color_mode",
+                    "effect",
+                )
+            },
+        }
+
+    async def _flash_error(self, route: ReaderRoute) -> None:
+        """Blink a reader's light red, then put it back as it was."""
+        light = route.led_light
+        st = self.hass.states.get(light) if light else None
+        if st is None or st.state == "unavailable":
+            return
+        self._snapshot_light(light)
+        if (cancel := self._led_restore_cancels.pop(light, None)) is not None:
+            cancel()
+
+        async def _blink() -> None:
+            for colour, seconds in ERROR_BLINKS:
+                service, data = "turn_off", {"entity_id": light}
+                if colour is not None:
+                    service = "turn_on"
+                    data = build_light_turn_on_data(
+                        light,
+                        colour,
+                        supported_color_modes=st.attributes.get("supported_color_modes"),
+                    )
+                await self.hass.services.async_call("light", service, data, blocking=False)
+                await asyncio.sleep(seconds)
+            self._led_restore_cancels.pop(light, None)
+            await self._restore_light(light)
+
+        task = self.hass.async_create_background_task(_blink(), "runecast_flash_error")
+        self._led_restore_cancels[light] = task.cancel
+
     async def _set_led_for_shard(
         self,
         shard_type: str,
@@ -901,19 +995,7 @@ class RuneCastRuntime:
         used_preset = flash_call[0] == "select"
 
         if mode == LED_MODE_FLASH_RESTORE:
-            if light_entity not in self._led_snapshots:
-                self._led_snapshots[light_entity] = {
-                    "state": st.state if st is not None else "off",
-                    "brightness": attrs.get("brightness"),
-                    "rgb_color": attrs.get("rgb_color"),
-                    "rgbw_color": attrs.get("rgbw_color"),
-                    "rgbww_color": attrs.get("rgbww_color"),
-                    "hs_color": attrs.get("hs_color"),
-                    "xy_color": attrs.get("xy_color"),
-                    "color_temp_kelvin": attrs.get("color_temp_kelvin"),
-                    "color_mode": attrs.get("color_mode"),
-                    "effect": attrs.get("effect"),
-                }
+            self._snapshot_light(light_entity)
             if used_preset and not self._led_snapshots[light_entity].get("used_preset"):
                 self._led_snapshots[light_entity].update(
                     used_preset=True,
@@ -961,187 +1043,363 @@ class RuneCastRuntime:
             ) else fallback
         return self.config.get(CONF_DEFAULT_PLAYER)
 
-    def _remember_uid_shard(self, norm_uid: str, shard: ShardPayload | None) -> None:
-        """Cache a UID's current shard, or forget the UID when shard is None."""
-        panel_cache = _domain_store(self.hass)["uid_cache"]
-        if shard is None:
-            self._uid_shard_cache.pop(norm_uid, None)
-            panel_cache.pop(norm_uid, None)
-            return
-        self._uid_shard_cache[norm_uid] = shard
-        panel_cache[norm_uid] = {
-            "action_type": shard.type,
-            "media": shard.media,
-            "title": shard.media,
-        }
+    # --- Burning cards ---------------------------------------------------------
 
-    @callback
-    def _schedule_uid_cache_sync(self, entity_id: str, status: str) -> None:
-        """After a RuneForge write/erase, stop the UID cache replaying old content."""
-        action = uid_cache_action_for_writer_status(status)
-        ent = er.async_get(self.hass).async_get(entity_id) if action else None
-        device_id = ent.device_id if ent is not None else None
+    async def async_find_details(
+        self, shard: ShardPayload, link: str = ""
+    ) -> dict[str, Any]:
+        """Look up the artist, year, ID and exact link for a shard, if possible."""
+        if not can_find(self.hass, shard):
+            return {}
+        try:
+            async with asyncio.timeout(DETAILS_TIMEOUT_SECONDS):
+                found = await async_find(
+                    self.hass, shard, library=self._plex_library(shard, None), link=link
+                )
+        except TimeoutError:
+            return {}
+        return found.remember
+
+    async def _remember_media(self, shard_id: str, details: dict[str, Any]) -> None:
+        """Keep what was learnt about a shard's media in the Library."""
+        library = await async_get_library(self.hass)
+        if details and library.remember_media(shard_id, details):
+            async_dispatcher_send(self.hass, SIGNAL_LIBRARY_CHANGED)
+
+    async def async_write_card(
+        self, shard: ShardPayload, shard_id: str = "", device_id: str = ""
+    ) -> str:
+        """Send a shard to a RuneForge to burn. Returns the job ID."""
         if not device_id:
-            return
+            device_id = next(
+                (d.device_id for d in discover_rune_devices(self.hass) if d.has_writer), ""
+            )
+        if not device_id:
+            raise ServiceValidationError("No RuneForge writer device found")
+        if device_action(self.hass, device_id, "runecast_write") is None:
+            raise ServiceValidationError(
+                "This RuneForge is offline, or needs to be reflashed with newer firmware"
+            )
+
+        if not shard.media_id:
+            details = await self.async_find_details(shard)
+            shard = replace(
+                shard,
+                by=shard.by or details.get("by", ""),
+                year=shard.year or details.get("year", 0),
+                media_id=details.get("media_id", ""),
+            )
+            if shard_id:
+                await self._remember_media(shard_id, details)
+        try:
+            message = encode_card(shard, shard_id)
+        except ValueError as err:
+            raise ServiceValidationError(str(err)) from err
+
+        job_id = uuid.uuid4().hex[:12]
 
         @callback
-        def _sync(_now: Any) -> None:
-            self._uid_sync_cancels.pop(device_id, None)
+        def _no_result(_now: Any) -> None:
+            job = self._jobs.pop(job_id, None)
+            if job is not None:
+                self.hass.async_create_task(
+                    self._record_burn(
+                        job,
+                        "burn_failed",
+                        detail="The RuneForge didn't report back. Check this card "
+                        "before using it.",
+                    )
+                )
 
-            def _sibling_state(suffix: str) -> Any:
-                eid = self._find_sibling_entity(device_id, suffix)
-                st = self.hass.states.get(eid) if eid else None
-                return st.state if st is not None else None
+        self._jobs[job_id] = {
+            "shard": shard,
+            "shard_id": shard_id,
+            "device_id": device_id,
+            "cancel": async_call_later(self.hass, WRITE_RESULT_SECONDS, _no_result),
+        }
+        await self._call_reader(
+            device_id,
+            "runecast_write",
+            {"job": job_id, "ndef": base64.b64encode(message).decode()},
+        )
+        return job_id
 
-            norm_uid = normalize_uid(_sibling_state("_current_card"))
-            if not norm_uid:
-                return
-            shard = (
-                parse_shard_payload(_sibling_state("_card_ndef"))
-                if action == "store"
-                else None
+    async def async_refresh_cards(self) -> None:
+        """Ask every reader what is seated on it."""
+        for dev in discover_rune_devices(self.hass):
+            await self._call_reader(dev.device_id, "runecast_state")
+
+    async def _handle_write_result(self, event: Event) -> None:
+        """Finish a burn once its RuneForge says how it went."""
+        job = self._jobs.pop(str(event.data.get("job") or ""), None)
+        if job is None:
+            return
+        job["cancel"]()
+        result = event.data.get("result")
+        message = str(event.data.get("message") or "")
+        uid = normalize_uid(event.data.get("uid"))
+        if result == "cancelled":
+            return
+        if result != "ok":
+            await self._record_burn(job, "burn_failed", uid=uid, detail=message)
+        elif str(event.data.get("verified")) != "1":
+            await self._record_burn(
+                job,
+                "burn_failed",
+                uid=uid,
+                detail="Written, but this type of card couldn't be checked. Tap it on "
+                "a reader to make sure it works.",
             )
-            self._remember_uid_shard(norm_uid, shard)
+        else:
+            if job["shard_id"]:
+                library = await async_get_library(self.hass)
+                await library.async_mark_workflow([job["shard_id"]], burned=True)
+            await self._record_burn(job, "burned", uid=uid)
 
-        if (old := self._uid_sync_cancels.pop(device_id, None)) is not None:
-            old()
-        self._uid_sync_cancels[device_id] = async_call_later(
-            self.hass, WRITER_CACHE_SYNC_SECONDS, _sync
-        )
-
-    def note_burn_started(self, prefix: str, burn: dict[str, str]) -> None:
-        """Remember what a RuneForge was asked to write until it reports back."""
-        ent = er.async_get(self.hass).async_get(f"button.{prefix}_write_next_card")
-        if ent is not None and ent.device_id:
-            self._pending_burns[ent.device_id] = burn
-
-    async def _finish_burn(self, entity_id: str, status: str) -> None:
-        """Mark a shard burned once the RuneForge confirms the card was written."""
-        text = str(status or "").strip().upper()
-        if not text.startswith(("DONE", "FAILED", "ERROR", "CANCEL")):
-            return
-        ent = er.async_get(self.hass).async_get(entity_id)
-        device_id = ent.device_id if ent is not None else None
-        burn = self._pending_burns.pop(device_id, None) if device_id else None
-        if burn is None or not (text.startswith("DONE") and "WRITTEN" in text):
-            return
-
+    async def _record_burn(
+        self, job: dict[str, Any], status: str, *, uid: str = "", detail: str = ""
+    ) -> None:
         library = await async_get_library(self.hass)
-        matched = library.find_by_payload(burn["action_type"], burn["media"])
-        if matched is not None:
-            await library.async_mark_workflow([str(matched["id"])], burned=True)
-        dev = dr.async_get(self.hass).async_get(device_id)
-        dev_name = (dev.name_by_user or dev.name or "") if dev is not None else ""
-        area = (
-            ar.async_get(self.hass).async_get_area(dev.area_id)
-            if dev is not None and dev.area_id
-            else None
-        )
+        item = library.get_by_id(job["shard_id"])
+        shard: ShardPayload = job["shard"]
+        name, room = self._device_place(job["device_id"])
         await library.async_record_activity(
             {
-                "device_id": device_id,
-                "device_name": dev_name,
-                "room": area.name if area is not None else dev_name or "RuneForge",
-                "action_type": burn["action_type"],
-                "media": burn["media"],
-                "title": (matched.get("title") if matched else None) or burn["media"],
-                "status": "burned",
-                "library_id": str(matched["id"]) if matched else "",
+                "device_id": job["device_id"],
+                "device_name": name,
+                "room": room or name or "RuneForge",
+                "action_type": shard.type,
+                "media": shard.media,
+                "title": (item or {}).get("title") or shard.media,
+                "uid": uid,
+                "status": status,
+                "library_id": job["shard_id"],
+                "detail": detail,
             }
         )
         async_dispatcher_send(self.hass, SIGNAL_LIBRARY_CHANGED)
 
-    async def _handle_tag_scanned(self, event: Event) -> None:
+    # --- Reading cards ---------------------------------------------------------
+
+    def _device_place(self, device_id: str | None) -> tuple[str, str]:
+        """Return a device's name and the room it is in."""
+        dev = dr.async_get(self.hass).async_get(device_id) if device_id else None
+        if dev is None:
+            return "", ""
+        area = ar.async_get(self.hass).async_get_area(dev.area_id) if dev.area_id else None
+        return dev.name_by_user or dev.name or "", area.name if area is not None else ""
+
+    def _tag_name(self, tag_id: str) -> str:
+        """Return the name given to a tag on Home Assistant's own Tags page."""
+        ent_reg = er.async_get(self.hass)
+        entity_id = ent_reg.async_get_entity_id("tag", "tag", tag_id)
+        ent = ent_reg.async_get(entity_id) if entity_id else None
+        return str(ent.name or ent.original_name or "") if ent is not None else ""
+
+    def _forget_repeat(self, key: str, seconds: float) -> bool:
+        """Return True if this is the scan we have only just handled."""
+        now = time.monotonic()
+        if key == self._last_scan_key and now - self._last_scan_ts < seconds:
+            return True
+        self._last_scan_key, self._last_scan_ts = key, now
+        return False
+
+    async def _record_problem(
+        self,
+        device_id: str | None,
+        *,
+        title: str,
+        status: str,
+        detail: str = "",
+        uid: str = "",
+        tag_type: str = "",
+        library_id: str = "",
+    ) -> None:
+        name, room = self._device_place(device_id)
+        library = await async_get_library(self.hass)
+        await library.async_record_activity(
+            {
+                "device_id": str(device_id or ""),
+                "device_name": name,
+                "room": room or name or str(device_id or "Unknown"),
+                "title": title,
+                "uid": uid,
+                "tag_type": tag_type,
+                "status": status,
+                "library_id": library_id,
+                "detail": detail,
+            }
+        )
+        async_dispatcher_send(self.hass, SIGNAL_LIBRARY_CHANGED)
+
+    async def _handle_card_scan(self, event: Event) -> None:
+        """Handle a card reported by a RuneCast reader."""
         device_id = event.data.get("device_id")
-        raw_payload: Any = None
-
-        ndef_entity = self._find_sibling_entity(device_id, "_card_ndef")
-        if ndef_entity and (st := self.hass.states.get(ndef_entity)):
-            raw_payload = st.state
-
-        if not parse_shard_payload(raw_payload):
-            raw_payload = event.data.get("name") or event.data.get("tag_id")
-
-        raw_uid = event.data.get("tag_id")
-        if not normalize_uid(raw_uid):
-            uid_entity = self._find_sibling_entity(device_id, "_current_card")
-            if uid_entity and (st := self.hass.states.get(uid_entity)):
-                raw_uid = st.state
-
-        shard = parse_shard_payload(raw_payload)
-        norm_uid = normalize_uid(raw_uid)
-        store = _domain_store(self.hass)
-        matched_library_id: str | None = None
-        if shard is not None and norm_uid:
-            # Cache valid NDEF reads keyed by UID so partial RF polls still resolve cleanly
-            self._remember_uid_shard(norm_uid, shard)
-        elif shard is None and norm_uid:
-            library = store.get("library")
-            if library is not None and (lib_item := library.find_by_uid(norm_uid)):
-                shard = shard_item_to_payload(lib_item)
-                matched_library_id = str(lib_item["id"])
-                _LOGGER.debug(
-                    "Resolved read-only NFC UID %s via RuneShard Library (%s)",
-                    norm_uid,
-                    lib_item.get("title"),
+        raw_uid = str(event.data.get("uid") or "")
+        uid = normalize_uid(raw_uid)
+        reason = event.data.get("reason")
+        tag_type = classify_nfc_tag(raw_uid, event.data.get("tag_type"))["label"]
+        proto = str(event.data.get("proto") or "")
+        if not proto.isdigit() or int(proto) > READER_PROTOCOL:
+            if reason == "scan" and not self._forget_repeat(f"proto|{device_id}", 8.0):
+                await self._record_problem(
+                    device_id,
+                    title="This reader needs a newer RuneCast",
+                    status="refused",
+                    detail="Update RuneCast to use this reader's firmware.",
+                    uid=uid,
+                    tag_type=tag_type,
                 )
-            elif (cached := self._uid_shard_cache.get(norm_uid)) is not None:
-                shard = cached
-                _LOGGER.debug(
-                    "Resolved partial RF read for NFC UID %s via UID cache (%s: %s)",
-                    norm_uid,
-                    cached.type,
-                    cached.media,
-                )
-
-        if shard is None:
-            _LOGGER.debug(
-                "Ignoring unrecognised tag payload: %r (uid=%r)", raw_payload, raw_uid
-            )
-            if norm_uid:
-                unmap_key = f"unmapped|{device_id}|{norm_uid}"
-                now_u = time.monotonic()
-                if unmap_key != self._last_scan_key or (now_u - self._last_scan_ts) >= 8.0:
-                    self._last_scan_key = unmap_key
-                    self._last_scan_ts = now_u
-                    lib_obj = store.get("library")
-                    if lib_obj is None:
-                        lib_obj = await async_get_library(self.hass)
-                    u_dev_name = ""
-                    u_room = ""
-                    if device_id:
-                        u_dev = dr.async_get(self.hass).async_get(device_id)
-                        if u_dev is not None:
-                            u_dev_name = u_dev.name_by_user or u_dev.name or ""
-                            if u_dev.area_id:
-                                area_obj = ar.async_get(self.hass).async_get_area(u_dev.area_id)
-                                if area_obj is not None:
-                                    u_room = area_obj.name
-                    tag_type_entity = self._find_sibling_entity(device_id, "_card_tag_type")
-                    hw_tt = (
-                        self.hass.states.get(tag_type_entity).state
-                        if tag_type_entity and self.hass.states.get(tag_type_entity)
-                        else None
-                    )
-                    await lib_obj.async_record_activity(
-                        {
-                            "device_id": str(device_id or ""),
-                            "device_name": u_dev_name,
-                            "room": u_room or u_dev_name or str(device_id or "Unknown"),
-                            "action_type": "",
-                            "media": "",
-                            "title": f"Blank / Unmapped Tag ({norm_uid})",
-                            "uid": norm_uid,
-                            "tag_type": classify_nfc_tag(raw_uid, hw_tt)["label"],
-                            "status": "unmapped",
-                        }
-                    )
             return
 
+        mifare = is_mifare_classic(uid, event.data.get("tag_type"))
+        if not mifare:
+            card = decode_card(str(event.data.get("ndef") or ""))
+        elif self.config.get(CONF_REFUSE_MIFARE, False):
+            card = CardRead(CARD_MIFARE_OFF)
+        else:
+            # Only the link counts, whatever is written on the card
+            card = CardRead(CARD_BLANK)
+        library = await async_get_library(self.hass)
+        item: dict[str, Any] | None = None
+        shard = card.shard
+        if shard is not None:
+            item = library.find_for_card(shard, shard_id=card.shard_id, uid=uid)
+        elif card.refusal:
+            item = library.get_by_id(card.shard_id)
+        else:
+            item = library.find_by_uid(uid)
+            if item is not None:
+                shard = shard_item_to_payload(item)
+            else:
+                shard = parse_shard_payload(self._tag_name(raw_uid))
+        self._show_card(device_id, uid, tag_type, card, shard, item, link_only=mifare)
+
+        # A reason we don't know must not play anything either
+        if reason != "scan":
+            return
+        if card.refusal:
+            if self._forget_repeat(f"refused|{device_id}|{uid}", 8.0):
+                return
+            _LOGGER.warning("RuneCast refused card %s: %s", uid, card.status)
+            await self._flash_error(self.resolve_device_route(device_id))
+            await self._record_problem(
+                device_id,
+                title=(item or {}).get("title") or f"Card {uid}",
+                status="refused",
+                detail=card.refusal,
+                uid=uid,
+                tag_type=tag_type,
+                library_id=card.shard_id if item else "",
+            )
+            return
+        if shard is None:
+            if self._forget_repeat(f"unmapped|{device_id}|{uid}", 8.0):
+                return
+            await self._record_problem(
+                device_id,
+                title=f"MIFARE Classic card not linked ({uid})"
+                if mifare
+                else f"Blank or unreadable card ({uid})"
+                if card.status == CARD_BLANK
+                else f"Not a RuneShard ({uid})",
+                status="unmapped",
+                detail=MIFARE_WARNING if mifare else "",
+                uid=uid,
+                tag_type=tag_type,
+            )
+            return
+        await self._play_scanned(device_id, shard, uid, tag_type, item)
+
+    def _show_card(
+        self,
+        device_id: str | None,
+        uid: str,
+        tag_type: str,
+        card: CardRead,
+        shard: ShardPayload | None,
+        item: dict[str, Any] | None,
+        *,
+        link_only: bool,
+    ) -> None:
+        """Tell the panel what is on a reader."""
+        if not device_id:
+            return
+        out_of_date = (
+            card.status == CARD_OK
+            and item is not None
+            and item["id"] == card.shard_id
+            and not same_action(card.shard, shard_item_to_payload(item))
+        )
+        same = (
+            item is not None
+            and shard is not None
+            and same_media(shard, shard_item_to_payload(item))
+        )
+        _domain_store(self.hass)["live_cards"][device_id] = {
+            "uid": uid,
+            "tag_type": tag_type,
+            "status": card.status,
+            "refusal": card.refusal,
+            "action_type": shard.type if shard else "",
+            "media": shard.media if shard else "",
+            "title": item["title"] if same else shard.media if shard else "",
+            "library_id": item["id"] if item else "",
+            "raw": shard.raw if shard and isinstance(shard.raw, str) else "",
+            "volume": shard.volume if shard else 0,
+            "sleep_minutes": shard.sleep_minutes if shard else 0,
+            "speaker_override": (shard.speaker or "") if shard else "",
+            "by": shard.by if shard else "",
+            "year": shard.year if shard else 0,
+            "media_id": shard.media_id if shard else "",
+            "uid_mapped": card.status != CARD_OK and shard is not None,
+            "out_of_date": out_of_date,
+            "link_only": link_only,
+        }
+        async_dispatcher_send(self.hass, SIGNAL_CARDS_CHANGED)
+
+    async def _handle_tag_scanned(self, event: Event) -> None:
+        """Handle Home Assistant's own tag event, for scans that aren't from our readers."""
+        device_id = event.data.get("device_id")
+        if self._find_sibling_entity(device_id, "_runecast_protocol"):
+            # This reader sends the whole card itself
+            return
+        uid = normalize_uid(event.data.get("tag_id"))
+        if self._find_sibling_entity(
+            device_id, "_runecast_firmware"
+        ) or self._find_sibling_entity(device_id, "_card_present"):
+            if not self._forget_repeat(f"reflash|{device_id}", 8.0):
+                await self._record_problem(
+                    device_id,
+                    title="Reflash this reader",
+                    status="refused",
+                    detail="Its firmware is too old for this version of RuneCast.",
+                    uid=uid,
+                )
+            return
+
+        shard = parse_shard_payload(event.data.get("name") or event.data.get("tag_id"))
+        item: dict[str, Any] | None = None
+        if shard is None:
+            library = await async_get_library(self.hass)
+            if (item := library.find_by_uid(uid)) is not None:
+                shard = shard_item_to_payload(item)
+        if shard is not None:
+            await self._play_scanned(
+                device_id, shard, uid, classify_nfc_tag(event.data.get("tag_id"))["label"], item
+            )
+
+    async def _play_scanned(
+        self,
+        device_id: str | None,
+        shard: ShardPayload,
+        uid: str,
+        tag_type: str,
+        item: dict[str, Any] | None,
+    ) -> None:
+        """Play a scanned shard, unless it is a repeat or not allowed here."""
         debounce = float(self.config.get(CONF_DEBOUNCE_SECONDS, DEFAULT_DEBOUNCE_SECONDS))
-        scan_key = f"{device_id}|{shard.type}|{shard.media}"
-        now = time.monotonic()
-        audio_key = f"{shard.type}|{shard.media}"
+        audio_key = shard.key
         audio_session = self._audio_sessions.get(str(device_id or ""))
         # A card put back after being lifted is not a duplicate read
         put_back = (
@@ -1149,16 +1407,9 @@ class RuneCastRuntime:
             and audio_session["lifted"] is not None
             and audio_session["key"] == audio_key
         )
-        if (
-            debounce > 0
-            and not put_back
-            and scan_key == self._last_scan_key
-            and (now - self._last_scan_ts) < debounce
-        ):
-            _LOGGER.debug("Debounced duplicate RuneShard scan: %s", scan_key)
+        if self._forget_repeat(f"{device_id}|{shard.key}", 0 if put_back else debounce):
+            _LOGGER.debug("Debounced duplicate RuneShard scan: %s", shard.key)
             return
-        self._last_scan_key = scan_key
-        self._last_scan_ts = now
 
         route = self.resolve_device_route(device_id)
         group = shard_group_for_type(shard.type)
@@ -1199,20 +1450,13 @@ class RuneCastRuntime:
             films_library=films_lib,
             tv_library=tv_lib,
         )
-        dev_name: str | None = None
-        area_name: str = ""
-        if device_id:
-            dev = dr.async_get(self.hass).async_get(device_id)
-            if dev is not None:
-                dev_name = dev.name_by_user or dev.name
-                if dev.area_id:
-                    area_obj = ar.async_get(self.hass).async_get_area(dev.area_id)
-                    if area_obj is not None:
-                        area_name = area_obj.name
+        dev_name, area_name = self._device_place(device_id)
         room_label = area_name or dev_name or str(device_id or "Unknown")
 
         dry_run = bool(route.testing_mode)
-        starting: asyncio.Task[tuple[str, str]] | None = None
+        starting: asyncio.Task[tuple[str, str, dict[str, Any]]] | None = None
+        library_id = str(item["id"]) if item else ""
+        same = item is not None and same_media(shard, shard_item_to_payload(item))
         if dry_run:
             _LOGGER.info("RuneCast [TEST MODE] on %s: %s", dev_name or device_id, would_do)
         elif not allowed:
@@ -1243,29 +1487,18 @@ class RuneCastRuntime:
                 # A Play or Next card may start the music again after a lift
                 audio_session["started"] = True
             starting = await self.async_execute_shard(
-                shard, route=route, device_id=device_id, carry_on=carry_on
+                shard,
+                route=route,
+                device_id=device_id,
+                carry_on=carry_on,
+                link=item["link"] if same else "",
             )
 
-        tag_type_entity = self._find_sibling_entity(device_id, "_card_tag_type")
-        hw_tag_type: str | None = None
-        if tag_type_entity and (st := self.hass.states.get(tag_type_entity)):
-            hw_tag_type = st.state
-        tag_info = classify_nfc_tag(raw_uid, hw_tag_type)
-
-        # Record Last Seen & persistent Scan Activity Log entry
-        lib_obj = store.get("library")
-        if lib_obj is None:
-            lib_obj = await async_get_library(self.hass)
-        seen_item = await lib_obj.async_record_seen(
-            matched_library_id,
-            uid=norm_uid,
-            action_type=shard.type,
-            media=shard.media,
-            room=room_label,
-            device_id=str(device_id or ""),
-        )
-        if seen_item is not None and not matched_library_id:
-            matched_library_id = str(seen_item.get("id") or "")
+        lib_obj = await async_get_library(self.hass)
+        if library_id:
+            await lib_obj.async_record_seen(
+                library_id, room=room_label, device_id=str(device_id or "")
+            )
         act_status = "dry_run" if dry_run else ("blocked" if not allowed else "played")
         activity = {
             "device_id": str(device_id or ""),
@@ -1273,11 +1506,11 @@ class RuneCastRuntime:
             "room": room_label,
             "action_type": shard.type,
             "media": shard.media,
-            "title": (seen_item.get("title") if seen_item else None) or shard.media,
-            "uid": norm_uid,
-            "tag_type": tag_info["label"],
+            "title": item["title"] if same else shard.media,
+            "uid": uid,
+            "tag_type": tag_type,
             "status": act_status,
-            "library_id": matched_library_id or "",
+            "library_id": library_id,
             "detail": "No screen chosen for this room"
             if no_screen and act_status == "blocked"
             else "",
@@ -1285,15 +1518,17 @@ class RuneCastRuntime:
         if starting is None:
             await lib_obj.async_record_activity(activity)
         else:
-            # Plex can take a while to open, so log what actually happened
+            # Media can take a while to start, so log what actually happened
             async def _record_when_started() -> None:
-                status, detail = await starting
+                status, detail, remember = await starting
+                if same:
+                    await self._remember_media(library_id, remember)
                 await lib_obj.async_record_activity(
                     {**activity, "status": status, "detail": detail}
                 )
 
             self.hass.async_create_background_task(
-                _record_when_started(), "runecast_record_plex_start"
+                _record_when_started(), "runecast_record_start"
             )
 
         event_payload = {
@@ -1309,9 +1544,9 @@ class RuneCastRuntime:
             "volume": effective_vol,
             "sleep_minutes": effective_sleep,
             "quiet_hours": quiet,
-            "library_id": matched_library_id,
-            "tag_uid": normalize_uid(raw_uid),
-            "tag_type": tag_info["label"],
+            "library_id": library_id or None,
+            "tag_uid": uid,
+            "tag_type": tag_type,
         }
         self.hass.bus.async_fire(EVENT_SHARD_SCANNED, event_payload)
         if device_id:
@@ -1358,18 +1593,6 @@ class RuneCastRuntime:
                         and session.get("has_played")
                     ):
                         await self._end_video_session(dev_id)
-            return
-
-        if entity_id.endswith("_writer_status"):
-            # Ignore the old status being restored when a Forge reconnects
-            if (
-                old_state is not None
-                and new_state is not None
-                and old_state.state not in {"unavailable", "unknown"}
-                and old_state.state != new_state.state
-            ):
-                self._schedule_uid_cache_sync(entity_id, new_state.state)
-                await self._finish_burn(entity_id, new_state.state)
             return
 
         if not entity_id.endswith("_card_present"):
@@ -1496,6 +1719,17 @@ class RuneCastRuntime:
         if st is None:
             return "", ""
         return st.state, str(st.attributes.get("media_title") or "")
+
+    def _film_is_on(self, screen: dict[str, str], found: Found) -> bool:
+        """Whether this exact film is already playing or paused on a screen."""
+        state, playing = self._plex_app_state(screen)
+        if state not in {"paused", "playing"}:
+            return False
+        st = self.hass.states.get(self._watched_plex_app(screen) or "")
+        key = str(st.attributes.get("media_content_id") or "") if st else ""
+        if key.isdigit():
+            return key == found.link.rsplit("/", 1)[-1]
+        return same_film(playing, found.title)
 
     def _plex_on_show(self, screen: dict[str, str]) -> bool:
         """Whether an Android TV has Plex in front."""
@@ -1648,15 +1882,15 @@ class RuneCastRuntime:
 
     async def _start_plex(
         self,
+        shard: ShardPayload,
+        route: ReaderRoute | None,
         target: str,
-        content_type: str,
-        content_id: str,
         title: str,
         device_id: str | None,
         session: dict[str, Any] | None,
-        library: str = "",
-    ) -> tuple[str, str]:
-        """Start a Plex film or episode and return ``(status, detail)``."""
+        link: str,
+    ) -> tuple[str, str, dict[str, Any]]:
+        """Find and start a film or episode."""
 
         def _stopped() -> bool:
             # A newer card took over, or this one was lifted out
@@ -1667,18 +1901,24 @@ class RuneCastRuntime:
 
         error = ""
         detail = ""
+        remember: dict[str, Any] = {}
         try:
+            # Look for it first, so a missing film doesn't switch the TV on
+            found = await async_find(
+                self.hass, shard, library=self._plex_library(shard, route), link=link
+            )
+            if found.status != FOUND:
+                raise HomeAssistantError(found.detail)
+            remember = found.remember
             player: str | None = target
             screen = self._screen_for(target)
             android = screen["kind"] == KIND_ANDROID_TV
-            is_film = content_type == "movie"
+            is_film = shard.type == "plex_film"
             if android:
-                app_state, playing = self._plex_app_state(screen)
                 if (
                     is_film
-                    and app_state in {"paused", "playing"}
                     and self._find_plex_player(screen) is None
-                    and same_film(playing, title)
+                    and self._film_is_on(screen, found)
                 ):
                     # The same film is already on this TV, so carry on. Plex can be
                     # slow to report a pause, so ask it to play either way.
@@ -1686,20 +1926,16 @@ class RuneCastRuntime:
                     await self.hass.services.async_call(
                         "media_player", "media_play", {"entity_id": target}, blocking=True
                     )
-                    return "played", ""
+                    return "played", "", remember
             if android and self._find_plex_player(screen) is None:
-                link = await self.hass.async_add_executor_job(
-                    partial(
-                        find_plex_page, self.hass, library, title, is_show=not is_film
-                    )
-                )
-                player = await self._wait_for_plex(screen, _stopped, link)
+                page = plex_page_link(found.link, is_show=not is_film)
+                player = await self._wait_for_plex(screen, _stopped, page)
             elif screen["kind"] != KIND_DIRECT:
                 player = await self._wait_for_plex(screen, _stopped)
             if _stopped():
                 if device_id and self._video_sessions.get(device_id) is session:
                     await self._end_video_session(device_id)
-                return "cancelled", "Card lifted or replaced before Plex was ready"
+                return "cancelled", "Card lifted or replaced before Plex was ready", remember
             if player is None and android and self._plex_on_show(screen):
                 self._watch_page_session(
                     session,
@@ -1717,8 +1953,10 @@ class RuneCastRuntime:
                     "play_media",
                     {
                         "entity_id": player,
-                        "media_content_type": content_type,
-                        "media_content_id": content_id,
+                        "media_content_type": "movie"
+                        if shard.type == "plex_film"
+                        else "episode",
+                        "media_content_id": found.play_id,
                     },
                     blocking=True,
                 )
@@ -1732,8 +1970,18 @@ class RuneCastRuntime:
                 session["starting"] = False
 
         if not error:
-            return "played", detail
+            return "played", detail, remember
 
+        self._report_failure(title, target, error, device_id)
+        if device_id and self._video_sessions.get(device_id) is session:
+            # Don't leave the room in cinema mode with nothing playing
+            await self._end_video_session(device_id)
+        return "failed", error, remember
+
+    def _report_failure(
+        self, title: str, target: str, error: str, device_id: str | None
+    ) -> None:
+        """Say why something didn't play, on screen and on the reader's light."""
         _LOGGER.warning("RuneCast could not play %s on %s: %s", title, target, error)
         persistent_notification.async_create(
             self.hass,
@@ -1741,10 +1989,84 @@ class RuneCastRuntime:
             title="RuneCast couldn't play a card",
             notification_id=f"runecast_play_{device_id or 'cast'}",
         )
-        if device_id and self._video_sessions.get(device_id) is session:
-            # Don't leave the room in cinema mode with nothing playing
-            await self._end_video_session(device_id)
-        return "failed", error
+        if device_id:
+            self.hass.async_create_task(
+                self._flash_error(self.resolve_device_route(device_id))
+            )
+
+    def _plex_library(self, shard: ShardPayload, route: ReaderRoute | None) -> str:
+        """Return the Plex library to look in when a card doesn't name one."""
+        if shard.type == "plex_film":
+            return (route.plex_films_library if route else None) or self.config.get(
+                CONF_PLEX_FILMS_LIBRARY, DEFAULT_PLEX_FILMS_LIBRARY
+            )
+        return (route.plex_tv_library if route else None) or self.config.get(
+            CONF_PLEX_TV_LIBRARY, DEFAULT_PLEX_TV_LIBRARY
+        )
+
+    async def _start_audio(
+        self, shard: ShardPayload, target: str, device_id: str | None, link: str
+    ) -> tuple[str, str, dict[str, Any]]:
+        """Find and start music, a book or a podcast."""
+        this_play = self._latest_play[device_id or target]
+        session = self._audio_sessions.get(device_id or "")
+        remember: dict[str, Any] = {}
+        try:
+            media = shard.media
+            if can_find(self.hass, shard):
+                found = await async_find(self.hass, shard, link=link)
+                if found.status != FOUND:
+                    raise HomeAssistantError(found.detail)
+                media, remember = found.play_id, found.remember
+                if self._latest_play[device_id or target] is not this_play:
+                    return "cancelled", "Another card was read first", remember
+                if session is not None and session["lifted"] is not None:
+                    # Nothing has started, so putting it back starts from scratch
+                    if self._audio_sessions.get(device_id or "") is session:
+                        self._audio_sessions.pop(device_id or "")
+                    return "cancelled", "Card lifted before it started", remember
+            await self._play_audio(shard, target, media)
+        except Exception as err:  # noqa: BLE001 - other integrations raise many types
+            error = str(err) or type(err).__name__
+            if session is not None and self._audio_sessions.get(device_id or "") is session:
+                self._audio_sessions.pop(device_id or "")
+            self._report_failure(shard.media, target, error, device_id)
+            return "failed", error, remember
+        return "played", "", remember
+
+    async def _play_audio(self, shard: ShardPayload, target: str, media: str) -> None:
+        ma_type = {"playlist_shuffle": "playlist", "podcast_latest": "podcast"}.get(
+            shard.type, shard.type
+        )
+        if not self.hass.services.has_service("music_assistant", "play_media"):
+            await self.hass.services.async_call(
+                "media_player",
+                "play_media",
+                {
+                    "entity_id": target,
+                    "media_content_id": media,
+                    "media_content_type": ma_type,
+                },
+                blocking=True,
+            )
+            return
+        data: dict[str, Any] = {"entity_id": target, "media_id": media}
+        if ma_type != "uri":
+            data["media_type"] = ma_type
+        if shard.type in {"playlist_shuffle", "podcast_latest"}:
+            data["enqueue"] = "replace"
+        if shard.type == "podcast_latest":
+            data["start_item"] = "latest"
+        await self.hass.services.async_call(
+            "music_assistant", "play_media", data, blocking=True
+        )
+        if shard.type == "playlist_shuffle":
+            await self.hass.services.async_call(
+                "media_player",
+                "shuffle_set",
+                {"entity_id": target, "shuffle": True},
+                blocking=False,
+            )
 
     async def async_execute_shard(
         self,
@@ -1755,13 +2077,15 @@ class RuneCastRuntime:
         route: ReaderRoute | None = None,
         device_id: str | None = None,
         carry_on: bool = False,
-    ) -> asyncio.Task[tuple[str, str]] | None:
+        link: str = "",
+    ) -> asyncio.Task[tuple[str, str, dict[str, Any]]] | None:
         """Execute a parsed RuneShard payload.
 
-        ``carry_on`` resumes what an audio card was already playing.
+        ``carry_on`` resumes what an audio card was already playing. ``link`` is the
+        exact item the Library remembers for this shard.
 
-        Plex shards start in the background. The returned task gives their
-        ``(status, detail)`` once playback has started or failed.
+        Media starts in the background. The returned task gives ``(status, detail,
+        details for the Library)`` once playback has started or failed.
         """
         is_video = shard_group_for_type(shard.type) == "video"
         is_audio = shard_group_for_type(shard.type) == "audio"
@@ -1832,6 +2156,8 @@ class RuneCastRuntime:
                 )
             return
 
+        if is_audio or is_video:
+            self._latest_play[device_id or target] = object()
         if is_audio:
             # This replaces what another reader's card was playing here
             for other in [
@@ -1903,24 +2229,8 @@ class RuneCastRuntime:
                     _LOGGER.warning("Bring Music Here needs the Music Assistant integration")
             return
 
-        if shard.type in {
-            "plex_film",
-            "plex_show",
-            "plex_shuffle",
-            "plex_season",
-            "plex_episode",
-        }:
-            default_lib = (
-                (route.plex_films_library if route is not None else None)
-                or self.config.get(CONF_PLEX_FILMS_LIBRARY, DEFAULT_PLEX_FILMS_LIBRARY)
-                if shard.type == "plex_film"
-                else (route.plex_tv_library if route is not None else None)
-                or self.config.get(CONF_PLEX_TV_LIBRARY, DEFAULT_PLEX_TV_LIBRARY)
-            )
-            library, title, season_num, episode_num = parse_plex_media_spec(
-                shard.media, default_lib
-            )
-
+        if shard.type in PLEX_TYPES:
+            title = shard.plex_spec("")[1]
             session: dict[str, Any] | None = None
             if device_id and route is not None:
                 is_film = shard.type == "plex_film"
@@ -1940,85 +2250,14 @@ class RuneCastRuntime:
                     "paused": False,
                     "end_timer_cancel": None,
                 }
-            content_spec: dict[str, Any] = {"library_name": library}
-            if shard.type == "plex_film":
-                content_spec["title"] = title
-                content_spec["resume"] = 1
-                content_type = "movie"
-            else:
-                content_spec["show_name"] = title
-                content_type = "episode"
-                if shard.type == "plex_shuffle":
-                    content_spec["shuffle"] = 1
-                elif shard.type == "plex_season":
-                    if season_num is not None:
-                        content_spec["season_number"] = season_num
-                    content_spec["episode.unwatched"] = True
-                    content_spec["maxresults"] = 1
-                    content_spec["resume"] = 1
-                elif shard.type == "plex_episode":
-                    if season_num is not None:
-                        content_spec["season_number"] = season_num
-                    if episode_num is not None:
-                        content_spec["episode_number"] = episode_num
-                    content_spec["resume"] = 1
-                else:
-                    content_spec["episode.unwatched"] = True
-                    content_spec["maxresults"] = 1
-                    content_spec["resume"] = 1
-
             return self.hass.async_create_background_task(
-                self._start_plex(
-                    target,
-                    content_type,
-                    f"plex://{json.dumps(content_spec)}",
-                    title,
-                    device_id,
-                    session,
-                    library,
-                ),
+                self._start_plex(shard, route, target, title, device_id, session, link),
                 "runecast_start_plex",
             )
 
-        # Music Assistant / generic media_player audio playback
-        if shard.type == "playlist_shuffle":
-            ma_type = "playlist"
-        elif shard.type == "podcast_latest":
-            ma_type = "podcast"
-        else:
-            ma_type = shard.type
-        if self.hass.services.has_service("music_assistant", "play_media"):
-            data: dict[str, Any] = {
-                "entity_id": target,
-                "media_id": shard.media,
-                "media_type": ma_type,
-            }
-            if shard.type == "playlist_shuffle":
-                data["enqueue"] = "replace"
-            elif shard.type == "podcast_latest":
-                data["start_item"] = "latest"
-                data["enqueue"] = "replace"
-            await self.hass.services.async_call(
-                "music_assistant", "play_media", data, blocking=False
-            )
-            if shard.type == "playlist_shuffle":
-                await self.hass.services.async_call(
-                    "media_player",
-                    "shuffle_set",
-                    {"entity_id": target, "shuffle": True},
-                    blocking=False,
-                )
-        else:
-            await self.hass.services.async_call(
-                "media_player",
-                "play_media",
-                {
-                    "entity_id": target,
-                    "media_content_id": shard.media,
-                    "media_content_type": ma_type,
-                },
-                blocking=False,
-            )
+        return self.hass.async_create_background_task(
+            self._start_audio(shard, target, device_id, link), "runecast_start_audio"
+        )
 
     async def async_cast_from_library(
         self,
@@ -2028,17 +2267,26 @@ class RuneCastRuntime:
         target_player: str | None = None,
         volume_override: int | None = None,
         sleep_override: int | None = None,
+        link: str = "",
+        library_id: str = "",
     ) -> None:
         """Execute a library shard using an optional room device's full route."""
         route = self.resolve_device_route(device_id) if device_id else None
-        await self.async_execute_shard(
+        starting = await self.async_execute_shard(
             shard,
             player_override=target_player,
             volume_override=volume_override,
             sleep_override=sleep_override,
             route=route,
             device_id=device_id,
+            link=link,
         )
+        if starting is not None and library_id:
+
+            async def _remember() -> None:
+                await self._remember_media(library_id, (await starting)[2])
+
+            self.hass.async_create_background_task(_remember(), "runecast_remember_media")
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -2094,94 +2342,25 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         )
 
     async def _handle_write_shard(call: ServiceCall) -> None:
-        action_type = str(call.data[ATTR_ACTION_TYPE]).strip().lower()
-        media = str(call.data[ATTR_MEDIA]).strip()
-        volume = int(call.data.get(ATTR_VOLUME, 0) or 0)
-        sleep_min = int(call.data.get(ATTR_SLEEP_MINUTES, 0) or 0)
-        speaker = call.data.get(ATTR_SPEAKER_OVERRIDE)
-        # Validate payload encoding before touching writer entities
-        encode_shard_payload(action_type, media, volume, sleep_min, speaker)
-
-        prefix = (call.data.get(ATTR_DEVICE_PREFIX) or "").strip()
-        if not prefix:
-            for st in hass.states.async_all("button"):
-                if st.entity_id.endswith("_write_next_card"):
-                    prefix = st.entity_id.removeprefix("button.").removesuffix(
-                        "_write_next_card"
-                    )
-                    break
-        if not prefix:
-            raise vol.Invalid("No RuneForge writer device found")
-
-        # Entity prefixes can differ on one device (area changes, renamed or
-        # recreated entities), so look controls up through the device itself.
-        anchor = er.async_get(hass).async_get(f"button.{prefix}_write_next_card")
-        writer_device = anchor.device_id if anchor is not None else None
-
-        def _control(domain: str, name: str) -> str:
-            found = (
-                find_device_entity(hass, writer_device, domain, f"_{name}")
-                if writer_device
-                else None
+        shard_id = str(call.data.get(ATTR_SHARD_ID) or "").strip()
+        if shard_id:
+            item = (await async_get_library(hass)).get_by_id(shard_id)
+            if item is None:
+                raise ServiceValidationError("That shard is no longer in the Library")
+            shard = shard_item_to_payload(item)
+        else:
+            shard = ShardPayload(
+                type=str(call.data.get(ATTR_ACTION_TYPE) or "").strip().lower(),
+                media=str(call.data.get(ATTR_MEDIA) or "").strip(),
+                volume=int(call.data.get(ATTR_VOLUME) or 0),
+                sleep_minutes=int(call.data.get(ATTR_SLEEP_MINUTES) or 0),
+                speaker=str(call.data.get(ATTR_SPEAKER_OVERRIDE) or "").strip() or None,
+                by=str(call.data.get(ATTR_BY) or "").strip(),
+                year=int(call.data.get(ATTR_YEAR) or 0),
+                media_id=str(call.data.get(ATTR_MEDIA_ID) or "").strip(),
             )
-            return found or f"{domain}.{prefix}_{name}"
-
-        action_label = next(
-            (
-                lbl
-                for lbl, (stype, fixed) in ACTION_LABELS.items()
-                if stype == action_type and (fixed is None or fixed == media.lower())
-            ),
-            None,
-        )
-        if action_label:
-            select_eid = _control("select", "card_action")
-            sel_state = hass.states.get(select_eid)
-            options = sel_state.attributes.get("options") if sel_state is not None else None
-            if isinstance(options, (list, tuple)) and action_label not in options:
-                raise vol.Invalid(
-                    f"Update your RuneForge firmware to burn '{action_label}' shards "
-                    "(or bind a card UID in RuneShard Studio)."
-                )
-            await hass.services.async_call(
-                "select",
-                "select_option",
-                {"entity_id": select_eid, "option": action_label},
-                blocking=True,
-            )
-        await hass.services.async_call(
-            "text",
-            "set_value",
-            {"entity_id": _control("text", "card_media_title"), "value": media},
-            blocking=True,
-        )
-        await hass.services.async_call(
-            "number",
-            "set_value",
-            {"entity_id": _control("number", "card_volume"), "value": volume},
-            blocking=True,
-        )
-        await hass.services.async_call(
-            "number",
-            "set_value",
-            {"entity_id": _control("number", "card_sleep_timer"), "value": sleep_min},
-            blocking=True,
-        )
-        await hass.services.async_call(
-            "text",
-            "set_value",
-            {
-                "entity_id": _control("text", "card_speaker_override"),
-                "value": speaker or "",
-            },
-            blocking=True,
-        )
-        runtime.note_burn_started(prefix, {"action_type": action_type, "media": media})
-        await hass.services.async_call(
-            "button",
-            "press",
-            {"entity_id": f"button.{prefix}_write_next_card"},
-            blocking=True,
+        await runtime.async_write_card(
+            shard, shard_id, str(call.data.get(ATTR_DEVICE_ID) or "").strip()
         )
 
     if not hass.services.has_service(DOMAIN, SERVICE_PLAY_SHARD):

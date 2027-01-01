@@ -208,9 +208,7 @@ def discover_rune_devices(
                 area_name = area.name
 
         has_writer = role == ROLE_RUNEFORGE or any(
-            e.lower().endswith("_write_next_card")
-            or e.lower().endswith("_writer_status")
-            for e in ent_ids
+            e.lower().endswith("_writer_status") for e in ent_ids
         )
         detected_led = detect_device_led(ent_ids)
         preferred_map = (
@@ -271,6 +269,28 @@ def build_reader_device_info(hass: HomeAssistant, entry: ConfigEntry) -> DeviceI
         model=role_label,
         via_device=(DOMAIN, str(hub_entry_id)) if hub_entry_id else None,
     )
+
+
+def device_action(hass: HomeAssistant, device_id: str | None, name: str) -> str | None:
+    """Return the ``esphome`` action a reader offers for ``name``, if it has one."""
+    device = dr.async_get(hass).async_get(device_id) if device_id else None
+    if device is None:
+        return None
+    # From Home Assistant 2026.8 a device has one entry, and asking for a list logs a
+    # warning. Older versions, and devices restored from them, can still have several.
+    entry_ids = [getattr(device, "config_entry_id", None)]
+    if entry_ids[0] is None or getattr(device, "is_composite_device", False):
+        entry_ids = list(device.config_entries)
+    for entry_id in entry_ids:
+        entry = hass.config_entries.async_get_entry(entry_id)
+        if entry is None or entry.domain != "esphome":
+            continue
+        info = getattr(getattr(entry, "runtime_data", None), "device_info", None)
+        node = getattr(info, "name", None) or entry.data.get("device_name")
+        action = f"{str(node or '').replace('-', '_')}_{name}"
+        if node and hass.services.has_service("esphome", action):
+            return action
+    return None
 
 
 def find_device_entity(

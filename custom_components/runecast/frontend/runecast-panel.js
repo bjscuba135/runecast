@@ -276,24 +276,64 @@ const CONTROL_COMMANDS = [
   { cmd: "transfer", label: "Bring Music Here", icon: "cmd_transfer" },
 ];
 
-function computeNdefByteLen(item) {
+// Card format v1: the most an action can use on a standard NTAG215, and on an NTAG213
+const MAX_ACTION_BYTES = 446;
+const SMALL_CARD_BYTES = 99;
+
+function isPlexType(type) {
+  return String(type || "").startsWith("plex_");
+}
+
+// The action record that will be written to the card. Mirrors encode_action in ndef.py.
+function actionRecord(item) {
   const type = String(item?.action_type || "").trim().toLowerCase();
   const media = String(item?.media || "").trim();
-  if (!type || !media) return 0;
-  const vol = Number(item?.volume || 0);
-  const sleepMin = Number(item?.sleep_minutes || 0);
-  const spk = String(item?.speaker_override || "").trim();
-  const encoded =
-    vol === 0 && sleepMin === 0 && !spk
-      ? `${type}: ${media}`
-      : JSON.stringify({
-          t: type,
-          m: media,
-          ...(vol > 0 ? { v: vol } : {}),
-          ...(sleepMin > 0 ? { sl: sleepMin } : {}),
-          ...(spk ? { sp: spk } : {}),
-        });
-  return new TextEncoder().encode(encoded).length;
+  if (!type || !media) return "";
+  const action = { t: type, m: media };
+  if (isPlexType(type)) {
+    const spec = parsePlexSpecClient(media);
+    action.m = spec.show;
+    if (spec.library) action.lib = spec.library;
+    if (["plex_season", "plex_episode"].includes(type) && spec.season !== "") action.s = Number(spec.season);
+    if (type === "plex_episode" && spec.episode !== "") action.e = Number(spec.episode);
+  }
+  if (detailsStillApply(item)) {
+    if (item.by) action.by = item.by;
+    if (item.year) action.y = Number(item.year);
+    if (item.media_id) action.x = item.media_id;
+  }
+  const vol = Number(item.volume || 0);
+  const sleepMin = Number(item.sleep_minutes || 0);
+  const spk = String(item.speaker_override || "").trim();
+  if (vol > 0) action.v = vol;
+  if (sleepMin > 0) action.sl = sleepMin;
+  if (spk) action.sp = spk;
+  return JSON.stringify(action);
+}
+
+function computeNdefByteLen(item) {
+  return new TextEncoder().encode(actionRecord(item)).length;
+}
+
+function byteLabel(n) {
+  return n > SMALL_CARD_BYTES && n <= MAX_ACTION_BYTES
+    ? `${n} / ${MAX_ACTION_BYTES} B · too big for NTAG213`
+    : `${n} / ${MAX_ACTION_BYTES} B`;
+}
+
+// Which film, show, album… an item names, ignoring which episode or how it is played
+function detailsKey(item) {
+  const type = String(item?.action_type || "").trim().toLowerCase();
+  const media = String(item?.media || "").trim();
+  if (!isPlexType(type)) return `${type.split("_")[0]}|${media}`;
+  const spec = parsePlexSpecClient(media);
+  return `${type === "plex_film" ? "film" : "tv"}|${spec.library}|${spec.show}`;
+}
+
+// Artist, year, ID and link belong to the media they were found for. A draft whose
+// title has been edited since must not keep them.
+function detailsStillApply(item) {
+  return item?.details_key === undefined || item.details_key === detailsKey(item);
 }
 
 function normalizeUidClient(raw) {
@@ -341,6 +381,14 @@ function formatActionSpecClient(entityId, verb = "on") {
   return `${eid}:${v}`;
 }
 
+const MIFARE_LABEL = "MIFARE Classic";
+const MIFARE_WARNING =
+  "MIFARE Classic cards can only be linked, not written. The link is kept in your Library, so the card stops working if it is lost. NTAG215 cards are recommended.";
+
+function isLinkOnly(shard) {
+  return Boolean(shard?.cardPresent) && String(shard.tagTypeLabel || "").startsWith(MIFARE_LABEL);
+}
+
 function classifyNfcTagClient(rawUid, hwTagType) {
   const uid = normalizeUidClient(rawUid);
   const hwRaw = String(hwTagType ?? "").trim();
@@ -348,12 +396,9 @@ function classifyNfcTagClient(rawUid, hwTagType) {
 
   if (hw) {
     const low = hw.toLowerCase();
-    if (low.includes("mifare classic")) {
-      return {
-        label: "MIFARE Classic",
-        tone: "warn",
-        hint: "4-byte MIFARE Classic — may need Format Card (NDEF); NTAG215 recommended",
-      };
+    // The readers treat every card with a 4-byte UID as MIFARE Classic
+    if (low.includes("mifare classic") || uid.length === 8) {
+      return { label: MIFARE_LABEL, tone: "warn", hint: MIFARE_WARNING };
     }
     if (low.includes("type 2") || low.includes("ntag") || low.includes("ultralight")) {
       const label = low.includes("ntag")
@@ -383,9 +428,9 @@ function classifyNfcTagClient(rawUid, hwTagType) {
   }
   if (uid.length === 8) {
     return {
-      label: "MIFARE Classic (4B)",
+      label: `${MIFARE_LABEL} (4B)`,
       tone: "warn",
-      hint: "4-byte UID — may need Format Card (NDEF); NTAG215 recommended",
+      hint: MIFARE_WARNING,
     };
   }
   if (uid.length === 20) {
@@ -1218,7 +1263,6 @@ class RuneCastPanel extends HTMLElement {
       return;
     }
     if (!this._data) return;
-    this._syncUidMapAfterWriter();
 
     const sig = this._computeLiveSignature();
     if (sig === this._lastLiveSig) return;
@@ -1245,15 +1289,25 @@ class RuneCastPanel extends HTMLElement {
         if (
           this._pendingBurnConfirm &&
           this._pendingBurnConfirm.deviceId === dev.device_id &&
-          altar.status !== "populated"
+          (this._pendingBurnConfirm.linkProblem
+            ? altar.status === "empty"
+            : altar.status !== "populated")
         ) {
           this._pendingBurnConfirm = null;
+          this._renderBody();
+          return;
+        }
+        // Burn buttons turn into Link buttons for a card that can't be written
+        if (isLinkOnly(altar.shard) !== this._forgeShowsLink) {
           this._renderBody();
           return;
         }
         const altarEl = this.shadowRoot?.querySelector("[data-altar-status-box]");
         if (altarEl) {
           altarEl.outerHTML = this._renderAltarStatusBox(dev, altar);
+          this._bindWriterStatusEvents(
+            this.shadowRoot.querySelector("[data-altar-status-box]")
+          );
         }
         const readoutEl = this.shadowRoot?.querySelector("[data-test-readout]");
         if (readoutEl) {
@@ -1347,37 +1401,6 @@ class RuneCastPanel extends HTMLElement {
     return hit ? hit.name : entityId;
   }
 
-  // When a RuneForge finishes a write/erase, refresh our copy of the remembered
-  // content for that card (explicit Library UID bindings have an id and are kept).
-  _syncUidMapAfterWriter() {
-    if (!this._writerStatusSeen) this._writerStatusSeen = {};
-    for (const dev of this._allDevices()) {
-      const id = dev.writer_status_entity;
-      const status = id ? this._stateObj(id)?.state : undefined;
-      if (status === undefined) continue;
-      const prev = this._writerStatusSeen[id];
-      this._writerStatusSeen[id] = status;
-      if (prev === undefined || prev === status || ["unavailable", "unknown"].includes(prev)) continue;
-      const upper = String(status).toUpperCase();
-      if (!upper.startsWith("DONE")) continue;
-      const verifiedWrite = upper.includes("WRITTEN") && upper.includes("VERIFIED");
-      // Let the card UID / NDEF entities settle first
-      setTimeout(() => {
-        const map = this._data?.library_uid_map;
-        const uid = normalizeUidClient(this._stateObj(dev.card_uid_entity)?.state);
-        if (!map || !uid || map[uid]?.id) return;
-        const info = verifiedWrite ? inferShardInfo(this._stateObj(dev.card_ndef_entity)?.state, null) : null;
-        if (info?.type && info.media) {
-          map[uid] = { id: "", title: info.media, action_type: info.type, media: info.media };
-        } else {
-          delete map[uid];
-        }
-        this._lastLiveSig = "";
-        this.hass = this._hass;
-      }, 1000);
-    }
-  }
-
   _syncLibraryUidMap() {
     if (!this._data) return;
     const map = {};
@@ -1456,7 +1479,7 @@ class RuneCastPanel extends HTMLElement {
         step: 1,
         tone: "armed",
         badge: "Armed",
-        title: upper.includes("FORMAT") ? "Waiting for card to format" : isErase ? "Waiting for card to erase" : "Waiting for card",
+        title: isErase ? "Waiting for card to erase" : "Waiting for card",
         detail,
         raw,
         isActive: true,
@@ -1470,7 +1493,7 @@ class RuneCastPanel extends HTMLElement {
         step: 4,
         tone: "done",
         badge: "Verified",
-        title: isErase ? "Card erased" : upper.includes("FORMAT") ? "Card formatted" : "Card written & verified",
+        title: isErase ? "Card erased" : "Card written & verified",
         detail,
         raw,
         isActive: false,
@@ -1536,15 +1559,10 @@ class RuneCastPanel extends HTMLElement {
   _readLiveShard(dev) {
     const presentSt = this._stateObj(dev.card_present_entity);
     const cardPresent = presentSt?.state === "on";
-    const ndefSt = this._stateObj(dev.card_ndef_entity);
     const uidSt = this._stateObj(dev.card_uid_entity);
     const tagTypeSt = this._stateObj(dev.card_tag_type_entity);
     const lastSt = this._stateObj(dev.last_shard_entity);
 
-    const ndefVal =
-      ndefSt?.state && !["unknown", "unavailable", ""].includes(ndefSt.state)
-        ? ndefSt.state
-        : "";
     const cardUid = normalizeUidClient(uidSt?.state);
     const hwTagType = tagTypeSt?.state || "";
     const tagInfo = cardPresent
@@ -1563,29 +1581,33 @@ class RuneCastPanel extends HTMLElement {
       lastSt?.attributes?.would_do || dev.last_would_do || "";
 
     if (cardPresent) {
-      if (ndefVal) {
-        const info = inferShardInfo(ndefVal, null);
-        if (info.type || info.media) {
-          const meta = info.type ? CATEGORY_META[info.type] : null;
-          return {
-            cardPresent: true,
-            isBlankCard: false,
-            isUidMapped: false,
-            cardUid,
-            tagTypeLabel: tagInfo.label,
-            tagTypeTone: tagInfo.tone,
-            tagTypeHint: tagInfo.hint,
-            hasShardData: Boolean(info.raw),
-            type: info.type,
-            media: info.media,
-            raw: info.raw,
-            meta,
-            color: meta ? meta.color : "#F59E0B",
-            dryRun,
-            allowed,
-            wouldDo,
-          };
-        }
+      const live = (this._liveCards || {})[dev.device_id];
+      const known = live && live.uid === cardUid ? live : null;
+      if (known && (known.refusal || known.action_type)) {
+        const meta = known.action_type ? CATEGORY_META[known.action_type] : null;
+        return {
+          cardPresent: true,
+          isBlankCard: false,
+          isUidMapped: known.uid_mapped,
+          cardUid,
+          tagTypeLabel: tagInfo.label,
+          tagTypeTone: tagInfo.tone,
+          tagTypeHint: tagInfo.hint,
+          hasShardData: !known.refusal,
+          refusal: known.refusal || "",
+          outOfDate: Boolean(known.out_of_date),
+          libraryId: known.library_id || "",
+          type: known.action_type || null,
+          title: known.title || "",
+          media: known.media || "",
+          raw: known.raw || (known.action_type ? `${known.action_type}: ${known.media}` : ""),
+          live: known,
+          meta,
+          color: known.refusal ? "#EF4444" : meta ? meta.color : "#F59E0B",
+          dryRun,
+          allowed,
+          wouldDo,
+        };
       }
       const uidMatch = this._lookupLibraryByUid(cardUid);
       if (uidMatch) {
@@ -1704,7 +1726,6 @@ class RuneCastPanel extends HTMLElement {
     for (const dev of this._allDevices()) {
       const ids = [
         dev.card_present_entity,
-        dev.card_ndef_entity,
         dev.card_uid_entity,
         dev.card_tag_type_entity,
         dev.writer_status_entity,
@@ -1725,6 +1746,7 @@ class RuneCastPanel extends HTMLElement {
         );
       }
     }
+    parts.push(JSON.stringify(this._liveCards || {}));
     return parts.join(";");
   }
 
@@ -1748,6 +1770,9 @@ class RuneCastPanel extends HTMLElement {
     this._renderBody();
     try {
       this._data = await this._hass.callWS({ type: "runecast/overview" });
+      this._liveCards = Object.fromEntries(
+        this._allDevices().filter((d) => d.live_card).map((d) => [d.device_id, d.live_card])
+      );
       if (this._view === "device") {
         const cur = this._findDevice(this._selectedDeviceId);
         if (!cur) {
@@ -3217,6 +3242,11 @@ class RuneCastPanel extends HTMLElement {
       volume: Number(prefill.volume || 0),
       sleep_minutes: Number(prefill.sleep_minutes || 0),
       speaker_override: prefill.speaker_override || "",
+      by: prefill.by || "",
+      year: Number(prefill.year || 0),
+      media_id: prefill.media_id || "",
+      link: prefill.link || "",
+      details_key: detailsKey({ action_type: actionType, media: prefill.media }),
       uid: normalizeUidClient(prefill.uid || ""),
       artwork_url: prefill.artwork_url || "",
       favorite: Boolean(prefill.favorite),
@@ -3247,6 +3277,8 @@ class RuneCastPanel extends HTMLElement {
   disconnectedCallback() {
     this._libraryUnsub?.then((unsub) => unsub?.());
     this._libraryUnsub = null;
+    this._cardsUnsub?.then((unsub) => unsub?.());
+    this._cardsUnsub = null;
   }
 
   // The server tells us when a RuneForge has verified a card, so "Burned" shows at once
@@ -3255,6 +3287,16 @@ class RuneCastPanel extends HTMLElement {
     if (this._libraryUnsub || !this.isConnected || !conn?.subscribeMessage) return;
     this._libraryUnsub = conn
       .subscribeMessage(() => this._refreshLibrary(), { type: "runecast/subscribe_library" })
+      .catch(() => null);
+    this._cardsUnsub = conn
+      .subscribeMessage(
+        (msg) => {
+          this._liveCards = msg?.cards || {};
+          // Redraw if this changes anything on screen
+          this.hass = this._hass;
+        },
+        { type: "runecast/subscribe_cards" }
+      )
       .catch(() => null);
   }
 
@@ -3347,6 +3389,9 @@ class RuneCastPanel extends HTMLElement {
 
   _findLibraryItemForLiveShard(shard) {
     if (!shard || !this._library?.length) return null;
+    if (shard.cardPresent && shard.live) {
+      return this._library.find((it) => it.id === shard.libraryId) || null;
+    }
     if (shard.cardUid) {
       const norm = normalizeUidClient(shard.cardUid);
       const byUid = this._library.find((it) => normalizeUidClient(it.uid) === norm);
@@ -3700,6 +3745,8 @@ class RuneCastPanel extends HTMLElement {
       if (st === "failed") return { label: "Didn't Play", cls: "chip-paused" };
       if (st === "cancelled") return { label: "Cancelled", cls: "chip-blank" };
       if (st === "unmapped") return { label: "Unmapped", cls: "chip-blank" };
+      if (st === "refused") return { label: "Can't Play", cls: "chip-blocked" };
+      if (st === "burn_failed") return { label: "Burn Failed", cls: "chip-paused" };
       if (st === "burned") return { label: "Burned", cls: "chip-shard" };
       return { label: st || "Scan", cls: "chip-ready" };
     };
@@ -3823,7 +3870,7 @@ class RuneCastPanel extends HTMLElement {
     if (!shard?.cardPresent) {
       return { status: "empty", shard, title: "", uid: "", tagLabel: "", tagTone: "neutral", tagHint: "" };
     }
-    if (shard.isBlankCard || !shard.hasShardData) {
+    if (shard.isBlankCard || (!shard.hasShardData && !shard.refusal)) {
       return {
         status: "blank",
         shard,
@@ -3837,7 +3884,8 @@ class RuneCastPanel extends HTMLElement {
     return {
       status: "populated",
       shard,
-      title: shard.media || shard.meta?.label || "RuneShard",
+      title: shard.refusal ? "This card" : shard.title || shard.media || shard.meta?.label || "RuneShard",
+      refusal: shard.refusal || "",
       uid: shard.cardUid || "",
       tagLabel: shard.tagTypeLabel || "",
       tagTone: shard.tagTypeTone || "neutral",
@@ -3849,6 +3897,23 @@ class RuneCastPanel extends HTMLElement {
     const chipHtml = altar.tagLabel
       ? `<span class="tag-chip ${escapeHtml(altar.tagTone)}" title="${escapeHtml(altar.tagHint)}">${escapeHtml(altar.tagLabel)}</span>`
       : "";
+    if (isLinkOnly(altar.shard) && !altar.refusal) {
+      const linked = altar.status === "populated";
+      return `
+        <div class="altar-box is-populated" data-altar-status-box>
+          <div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap;min-width:0">
+            <span class="altar-badge">⚠ Link-Only Card</span>
+            <span>${
+              linked
+                ? `Linked to <strong>${escapeHtml(altar.title)}</strong>.`
+                : "Not linked yet. Pick a shard below and click <strong>Link</strong>."
+            } ${escapeHtml(MIFARE_WARNING)}</span>
+            ${chipHtml}
+            ${linked ? `<button type="button" class="btn btn-sm" data-unlink-uid="${escapeHtml(altar.uid)}">Unlink Card</button>` : ""}
+          </div>
+        </div>
+      `;
+    }
     if (altar.status === "blank") {
       return `
         <div class="altar-box is-blank" data-altar-status-box>
@@ -3865,7 +3930,11 @@ class RuneCastPanel extends HTMLElement {
         <div class="altar-box is-populated" data-altar-status-box>
           <div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap;min-width:0">
             <span class="altar-badge">Card Seated On Altar</span>
-            <span><strong>${escapeHtml(altar.title)}</strong> is seated on <strong>${escapeHtml(dev.name)}</strong> — burn to overwrite in place (you&rsquo;ll be asked to confirm), or lift it off.</span>
+            <span>${
+              altar.refusal
+                ? `${escapeHtml(altar.refusal)}${isLinkOnly(altar.shard) ? "" : " It won&rsquo;t play until then."}`
+                : `<strong>${escapeHtml(altar.title)}</strong> is seated on <strong>${escapeHtml(dev.name)}</strong> — burn to overwrite in place (you&rsquo;ll be asked to confirm), or lift it off.`
+            }</span>
             ${chipHtml}
           </div>
         </div>
@@ -3900,18 +3969,11 @@ class RuneCastPanel extends HTMLElement {
         `<button type="button" class="btn btn-primary btn-sm" id="retryLastBurnBtn">↻ Retry Burn</button>`
       );
     }
-    if (!info.isActive && dev.erase_card_entity) {
+    if (!info.isActive && dev.erase_card_entity && !isLinkOnly(altar?.shard)) {
       btns.push(
         `<button type="button" class="btn btn-sm" data-press-button="${escapeHtml(dev.erase_card_entity)}">Erase Card</button>`
       );
     }
-    if (!info.isActive && dev.format_card_entity) {
-      const hintClassic = info.phase === "error" && info.raw.toUpperCase().includes("MIFARE");
-      btns.push(
-        `<button type="button" class="btn btn-sm${hintClassic ? " btn-primary" : ""}" data-press-button="${escapeHtml(dev.format_card_entity)}">Format Card (NDEF)</button>`
-      );
-    }
-
     const uidText = altar?.uid ? altar.uid : "";
     const steps = [
       {
@@ -3991,6 +4053,8 @@ class RuneCastPanel extends HTMLElement {
               .join("")}
           </div>
         `
+        : isLinkOnly(altar?.shard)
+        ? ""
         : `
           <div class="forge-howto-row">
             <span class="forge-howto-chip">1. Seat card in slot</span>
@@ -4010,9 +4074,9 @@ class RuneCastPanel extends HTMLElement {
       } else if (upper.includes("TOO LARGE")) {
         tip = "Shorten the title or remove speaker/volume overrides, or use an NTAG215 / NTAG216 tag.";
       } else if (upper.includes("MIFARE")) {
-        tip = "For MIFARE Classic cards, click Format Card (NDEF) first, then retry the burn.";
+        tip = "Use an NTAG215 card, or link this one to a saved shard instead.";
       } else if (upper.includes("UNSUPPORTED")) {
-        tip = "Use a standard NTAG213 / NTAG215 / NTAG216 (Type 2) or MIFARE Classic card.";
+        tip = "Use an NTAG213, NTAG215 or NTAG216 card.";
       }
       footHtml = `<div class="forge-flow-foot is-error">${escapeHtml(tip)}</div>`;
     }
@@ -4049,6 +4113,19 @@ class RuneCastPanel extends HTMLElement {
         }
       });
     });
+    container.querySelectorAll("[data-unlink-uid]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          const res = await this._hass.callWS({ type: "runecast/link_card", uid: btn.dataset.unlinkUid });
+          this._library = res.items || this._library;
+          this._syncLibraryUidMap();
+          this._showToast("Card unlinked");
+          this._renderBody();
+        } catch (err) {
+          this._showToast(`Error: ${err?.message || "Could not unlink the card"}`, true);
+        }
+      });
+    });
     container.querySelector("#retryLastBurnBtn")?.addEventListener("click", async () => {
       const target = this._lastBurnTarget;
       if (!target?.item) return;
@@ -4068,15 +4145,64 @@ class RuneCastPanel extends HTMLElement {
     return `
       <div class="overwrite-guard" role="alert">
         <div style="flex:1;min-width:220px">
-          <strong>⚠ ${escapeHtml(pending.existingTitle)}</strong> is already on <strong>${escapeHtml(pending.forgeName)}</strong>.
-          Burning now will overwrite it immediately.
+          ${
+            pending.linkProblem
+              ? `<strong>⚠ ${escapeHtml(pending.linkProblem)}</strong> Link it anyway?`
+              : `<strong>⚠ ${escapeHtml(pending.existingTitle)}</strong> is already on <strong>${escapeHtml(pending.forgeName)}</strong>.
+          Burning now will overwrite it immediately.`
+          }
         </div>
         <div class="btn-row">
           <button type="button" class="btn btn-sm" id="cancelOverwriteBurnBtn">Cancel</button>
-          <button type="button" class="btn btn-danger-solid btn-sm" id="confirmOverwriteBurnBtn">Overwrite This Card</button>
+          <button type="button" class="btn btn-danger-solid btn-sm" id="confirmOverwriteBurnBtn">${pending.linkProblem ? "Link Anyway" : "Overwrite This Card"}</button>
         </div>
       </div>
     `;
+  }
+
+  // Link the seated card to a saved shard, for cards that can't be written
+  async _linkCardOnForge(dev, altar, item, { replace = false, navigateToForge = false } = {}) {
+    if (altar.refusal) {
+      this._showToast(altar.refusal, true);
+      return false;
+    }
+    if (!item.id) {
+      this._showToast("Save this shard to the Library first, then link the card to it", true);
+      return false;
+    }
+    this._pendingBurnConfirm = null;
+    let ok = false;
+    try {
+      const res = await this._hass.callWS({
+        type: "runecast/link_card",
+        uid: altar.uid,
+        shard_id: item.id,
+        replace,
+      });
+      ok = Boolean(res?.ok);
+      if (ok) {
+        this._library = res.items || this._library;
+        this._syncLibraryUidMap();
+        this._showToast(`Card linked to "${item.title || item.media}"`);
+      } else {
+        this._pendingBurnConfirm = {
+          deviceId: dev.device_id,
+          item,
+          forgeName: dev.name,
+          linkProblem: res?.problem || "This card is already linked.",
+        };
+      }
+    } catch (err) {
+      this._showToast(`Error: ${err?.message || "Could not link the card"}`, true);
+    }
+    if (navigateToForge) {
+      this._selectedDeviceId = dev.device_id;
+      this._view = "device";
+      this._deviceTab = "forge";
+      this._initDraftForDevice(dev);
+    }
+    this._renderBody();
+    return ok;
   }
 
   async _burnShardToForge(dev, item, { forceOverwrite = false, navigateToForge = false } = {}) {
@@ -4091,6 +4217,9 @@ class RuneCastPanel extends HTMLElement {
       return false;
     }
     const altar = this._forgeAltarState(dev);
+    if (isLinkOnly(altar.shard)) {
+      return this._linkCardOnForge(dev, altar, item, { replace: forceOverwrite, navigateToForge });
+    }
     if (altar.status === "populated" && !forceOverwrite) {
       this._pendingBurnConfirm = {
         deviceId: dev.device_id,
@@ -4110,14 +4239,25 @@ class RuneCastPanel extends HTMLElement {
 
     this._pendingBurnConfirm = null;
     this._lastBurnTarget = { deviceId: dev.device_id, item };
-    const serviceData = {
-      action_type: actionType,
-      media,
-      volume: Number(item.volume || 0),
-      sleep_minutes: Number(item.sleep_minutes || 0),
-    };
-    if (dev.writer_prefix) serviceData.device_prefix = dev.writer_prefix;
-    if (item.speaker_override) serviceData.speaker_override = String(item.speaker_override).trim();
+    const serviceData = { device_id: dev.device_id };
+    if (item.id) {
+      serviceData.shard_id = item.id;
+    } else {
+      Object.assign(serviceData, {
+        action_type: actionType,
+        media,
+        volume: Number(item.volume || 0),
+        sleep_minutes: Number(item.sleep_minutes || 0),
+        speaker_override: String(item.speaker_override || "").trim(),
+      });
+      if (detailsStillApply(item)) {
+        Object.assign(serviceData, {
+          by: item.by || "",
+          year: Number(item.year || 0),
+          media_id: item.media_id || "",
+        });
+      }
+    }
 
     try {
       await this._hass.callService("runecast", "write_shard", serviceData);
@@ -4393,7 +4533,9 @@ class RuneCastPanel extends HTMLElement {
     const { cardPresent, isBlankCard, blocked } = shard;
     const testBadge = testingMode ? `<span class="chip chip-test">TEST MODE</span>` : "";
     let main = `<span class="chip chip-ready">Ready</span>`;
-    if (blocked) {
+    if (shard.refusal) {
+      main = `<span class="chip chip-blocked" title="${escapeHtml(shard.refusal)}">Can&rsquo;t play</span>`;
+    } else if (blocked) {
       main = `<span class="chip chip-blocked" title="${escapeHtml(blocked.label)} shards are turned off on this reader">${escapeHtml(blocked.label)} off</span>`;
     } else if (playerState === "playing") {
       main = `<span class="chip chip-playing">${eqBarsHtml()} Playing</span>`;
@@ -4404,7 +4546,14 @@ class RuneCastPanel extends HTMLElement {
     } else if (cardPresent) {
       main = `<span class="chip chip-shard">Shard In</span>`;
     }
-    return `<div class="chip-row">${testBadge}${main}</div>`;
+    const stale = shard.outOfDate
+      ? `<span class="chip chip-paused" title="The Library has changed since this card was burned">Out of date, re-burn?</span>`
+      : "";
+    const linkOnly =
+      isLinkOnly(shard) && !shard.refusal
+        ? `<span class="chip chip-paused" title="${escapeHtml(MIFARE_WARNING)}">⚠ Link-only card</span>`
+        : "";
+    return `<div class="chip-row">${testBadge}${stale}${linkOnly}${main}</div>`;
   }
 
   _buildTestReadoutInner(dev, shard) {
@@ -4441,19 +4590,23 @@ class RuneCastPanel extends HTMLElement {
       ? ledRingSvg(ringColor, isActiveVisual, 42)
       : roleBadgeHtml(dev.role, ringColor, isActiveVisual, 42);
 
-    const shardLabel = shard.isBlankCard
-      ? "Blank Tag"
+    const shardLabel = shard.refusal
+      ? "Can't play"
+      : shard.isBlankCard
+      ? "Blank or unreadable"
       : shard.blocked
       ? "Won't play here"
       : shard.cardPresent
       ? shard.meta ? shard.meta.label : "Shard Inserted"
       : shard.hasShardData ? "Last" : "Empty";
-    const shardText = shard.isBlankCard
+    const shardText = shard.refusal
+      ? shard.refusal
+      : shard.isBlankCard
       ? shard.cardUid
         ? `Unwritten / unlinked · ${shard.cardUid}`
         : "Unwritten / unlinked tag"
       : shard.hasShardData
-      ? shard.media || shard.raw
+      ? shard.title || shard.media || shard.raw
       : "No shard inserted";
 
     const mediaTitle = attrs.media_title || attrs.media_series_title || "";
@@ -4515,8 +4668,8 @@ class RuneCastPanel extends HTMLElement {
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
               <span class="role-pill">${escapeHtml(dev.role_label)}</span>
               ${
-                dev.firmware_update_available
-                  ? `<a class="role-pill fw-update-pill" href="${escapeHtml(this._data?.flasher_url || "https://bjscuba135.github.io/runecast/")}" target="_blank" rel="noopener noreferrer" data-stop-tile title="Installed: ${escapeHtml(dev.firmware_version || "unknown")} · Latest: ${escapeHtml(dev.firmware_latest || "update")} — click to open the Web Flasher">⬆ Firmware update</a>`
+                dev.firmware_update_available || dev.needs_reflash
+                  ? `<a class="role-pill fw-update-pill" href="${escapeHtml(this._data?.flasher_url || "https://bjscuba135.github.io/runecast/")}" target="_blank" rel="noopener noreferrer" data-stop-tile title="Installed: ${escapeHtml(dev.firmware_version || "unknown")} · Latest: ${escapeHtml(dev.firmware_latest || "update")} — click to open the Web Flasher">⬆ ${dev.needs_reflash ? "Reflash this reader" : "Firmware update"}</a>`
                   : ""
               }
             </div>
@@ -4680,11 +4833,12 @@ class RuneCastPanel extends HTMLElement {
         <div class="blank-callout">
           <div style="display:flex;flex-direction:column;gap:3px;min-width:0;flex:1">
             <span class="test-banner-title" style="color:var(--t-slate)">Blank / Unlinked Tag Detected${tagChipHtml}</span>
+            ${isLinkOnly(shard) ? `<span class="hint" style="font-size:12px">⚠ ${escapeHtml(MIFARE_WARNING)}</span>` : ""}
             <span class="hint" style="font-size:12px">This card${shard.cardUid ? ` (UID: <strong>${escapeHtml(shard.cardUid)}</strong>)` : ""} has no RuneShard data and isn't linked in your Library yet.</span>
           </div>
           <div class="btn-row">
             ${shard.cardUid ? `<button type="button" class="btn btn-sm btn-primary" id="bindBlankUidBtn">Bind UID in Card Studio</button>` : ""}
-            ${dev.has_writer ? `<button type="button" class="btn btn-sm" id="jumpToForgeBtn">✦ Write on RuneForge</button>` : ""}
+            ${dev.has_writer ? `<button type="button" class="btn btn-sm" id="jumpToForgeBtn">${isLinkOnly(shard) ? "Link to a saved shard" : "✦ Write on RuneForge"}</button>` : ""}
           </div>
         </div>
       `
@@ -4695,7 +4849,7 @@ class RuneCastPanel extends HTMLElement {
             <span class="tile-shard-icon">${iconForShard(shard.type)}</span>
             <span class="tile-shard-text">
               <span class="tile-shard-label">${shard.cardPresent ? (shard.isUidMapped ? "UID Linked" : "Inserted") : "Last Shard"} · ${escapeHtml(shard.meta ? shard.meta.label : "Shard")}</span>
-              ${escapeHtml(shard.media || shard.raw)}${tagChipHtml}
+              ${escapeHtml(shard.title || shard.media || shard.raw)}${tagChipHtml}
             </span>
           </div>
           <button type="button" class="btn btn-sm" id="saveScannedToLibBtn">+ Save to Library</button>
@@ -4792,7 +4946,7 @@ class RuneCastPanel extends HTMLElement {
                     <div class="forge-lib-title" title="${escapeHtml(it.title || it.media)}">${escapeHtml(it.title || it.media)}</div>
                     <div class="forge-lib-sub">${escapeHtml(meta.label)}${it.uid ? ` · ${escapeHtml(it.uid)}` : ""}</div>
                     <div class="forge-lib-btns">
-                      <button type="button" class="btn btn-primary btn-sm" data-forge-burn-id="${escapeHtml(it.id)}">✦ Burn</button>
+                      <button type="button" class="btn btn-primary btn-sm" data-forge-burn-id="${escapeHtml(it.id)}">${isLinkOnly(altar.shard) ? "Link" : "✦ Burn"}</button>
                       <button type="button" class="btn btn-sm" data-forge-edit-id="${escapeHtml(it.id)}" title="Edit in Studio">🎨</button>
                     </div>
                   </div>
@@ -4827,7 +4981,7 @@ class RuneCastPanel extends HTMLElement {
       : "";
 
     let inspectorHtml = "";
-    if (altar.status === "populated") {
+    if (altar.status === "populated" && !altar.refusal) {
       const matched = this._findLibraryItemForLiveShard(altar.shard);
       const previewItem = matched || this._cardItemForLiveShard(altar.shard);
       if (previewItem) {
@@ -4835,8 +4989,8 @@ class RuneCastPanel extends HTMLElement {
       }
       const rawNdef = altar.shard.raw || "";
       const byteLen = new TextEncoder().encode(rawNdef).length;
-      const pct = Math.min(100, Math.round((byteLen / 220) * 100));
-      const barCls = byteLen > 220 ? "is-over" : byteLen > 175 ? "is-warn" : "";
+      const pct = Math.min(100, Math.round((byteLen / MAX_ACTION_BYTES) * 100));
+      const barCls = byteLen > MAX_ACTION_BYTES ? "is-over" : byteLen > MAX_ACTION_BYTES * 0.8 ? "is-warn" : "";
       const insMeta = CATEGORY_META[altar.shard.type] || { label: altar.shard.type || "Shard" };
       inspectorHtml = `
         <div class="card" style="gap:14px">
@@ -4859,10 +5013,11 @@ class RuneCastPanel extends HTMLElement {
                 <div style="font-size:16px;font-weight:800">${escapeHtml(matched?.title || altar.title || altar.shard.media || "RuneShard")}</div>
                 <div class="hint">${escapeHtml(insMeta.label)}${altar.shard.isUidMapped ? " · Linked via NFC UID" : ""}</div>
               </div>
-              <div style="display:flex;flex-direction:column;gap:4px">
+              ${altar.shard.outOfDate ? `<div class="hint">⚠ This card is out of date. It plays what is written on it, not the changes you have since made in the Library. Re-burn it to update it.</div>` : ""}
+              <div style="display:${isLinkOnly(altar.shard) ? "none" : "flex"};flex-direction:column;gap:4px">
                 <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--rc-muted)">
-                  <span>Decoded NDEF Payload</span>
-                  <span><strong>${byteLen}</strong> / 220 B</span>
+                  <span>Card Data</span>
+                  <span><strong>${byteLen}</strong> / ${MAX_ACTION_BYTES} B</span>
                 </div>
                 <div class="ndef-bar"><div class="ndef-bar-fill ${barCls}" style="width:${pct}%"></div></div>
                 <code style="font-size:11px;padding:7px 9px;border-radius:8px;background:var(--rc-inset);border:1px solid var(--rc-border-subtle);word-break:break-all;display:block">${escapeHtml(rawNdef || "(empty)")}</code>
@@ -4875,7 +5030,7 @@ class RuneCastPanel extends HTMLElement {
                     : `<button type="button" class="btn btn-sm" id="forgeInspectSaveBtn">+ Save to Library</button>`
                 }
                 ${
-                  dev.erase_card_entity
+                  dev.erase_card_entity && !isLinkOnly(altar.shard)
                     ? `<button type="button" class="btn btn-sm btn-danger" data-press-button="${escapeHtml(dev.erase_card_entity)}">Wipe Card</button>`
                     : ""
                 }
@@ -4886,6 +5041,7 @@ class RuneCastPanel extends HTMLElement {
       `;
     }
 
+    this._forgeShowsLink = isLinkOnly(altar.shard);
     return `
       ${this._renderAltarStatusBox(dev, altar)}
       ${this._renderWriterStatusBox(dev, altar)}
@@ -5887,6 +6043,13 @@ class RuneCastPanel extends HTMLElement {
               <span class="toggle-track"></span>
             </span>
           </label>
+          <label class="toggle-row">
+            <span>Refuse MIFARE Classic Cards <span style="color:var(--rc-muted);font-size:11px">(they can only be linked, not written; when on, they won&rsquo;t play on any reader)</span></span>
+            <span class="toggle-switch">
+              <input type="checkbox" name="refuse_mifare_classic" ${hub.refuse_mifare_classic ? "checked" : ""} />
+              <span class="toggle-track"></span>
+            </span>
+          </label>
         </div>
 
         <div class="hub-scope-card" style="--scope-color:#8B5CF6">
@@ -6246,16 +6409,7 @@ class RuneCastPanel extends HTMLElement {
     const vol = Number(item.volume || 0);
     const sleepMin = Number(item.sleep_minutes || 0);
     const spk = String(item.speaker_override || "").trim();
-    const rawNdef =
-      vol === 0 && sleepMin === 0 && !spk
-        ? `${item.action_type}: ${item.media}`
-        : JSON.stringify({
-            t: item.action_type,
-            m: item.media,
-            ...(vol > 0 ? { v: vol } : {}),
-            ...(sleepMin > 0 ? { sl: sleepMin } : {}),
-            ...(spk ? { sp: spk } : {}),
-          });
+    const rawNdef = actionRecord(item);
     const byteLen = computeNdefByteLen(item);
     const tags = Array.isArray(item.tags) ? item.tags : [];
     const lastSeenText = item.last_seen_at
@@ -6310,6 +6464,9 @@ class RuneCastPanel extends HTMLElement {
             <div class="sd-kv-grid">
               <div class="sd-kv"><span class="sd-k">Action Type</span><span class="sd-v">${escapeHtml(meta.label)} (${escapeHtml(item.action_type)})</span></div>
               <div class="sd-kv"><span class="sd-k">Media / Target</span><span class="sd-v">${escapeHtml(item.media || "—")}</span></div>
+              <div class="sd-kv"><span class="sd-k">Artist / Author</span><span class="sd-v">${escapeHtml(item.by || "—")}</span></div>
+              <div class="sd-kv"><span class="sd-k">Year</span><span class="sd-v">${escapeHtml(item.year || "—")}</span></div>
+              <div class="sd-kv"><span class="sd-k">Media ID</span><span class="sd-v">${escapeHtml(item.media_id || "None found, uses the title")}</span></div>
               <div class="sd-kv"><span class="sd-k">Volume Override</span><span class="sd-v">${vol > 0 ? `${vol}%` : "Room default"}</span></div>
               <div class="sd-kv"><span class="sd-k">Sleep Timer</span><span class="sd-v">${sleepMin > 0 ? `${sleepMin} min` : "Off"}</span></div>
               <div class="sd-kv"><span class="sd-k">Speaker Override</span><span class="sd-v">${escapeHtml(spk || "Portable (room player)")}</span></div>
@@ -6320,7 +6477,7 @@ class RuneCastPanel extends HTMLElement {
               <div class="sd-kv"><span class="sd-k">Printed</span><span class="sd-v">${escapeHtml(item.printed_at ? this._formatRelativeTime(item.printed_at) : "Not printed")}</span></div>
             </div>
             <div class="sd-kv">
-              <span class="sd-k">Raw NDEF (${byteLen} / 220 B)</span>
+              <span class="sd-k">Card Data (${byteLabel(byteLen)})</span>
               <code style="font-size:11px;word-break:break-all;margin-top:2px">${escapeHtml(rawNdef)}</code>
             </div>
             ${
@@ -6511,7 +6668,7 @@ class RuneCastPanel extends HTMLElement {
             <p>Create, design &amp; burn CR80 cards (54 × 85.6 mm · ${CR80_WIDTH} × ${CR80_HEIGHT} px)</p>
           </div>
         </div>
-        <span class="shard-pv-bytes${ndefBytes > 220 ? " over" : ""}" id="studioByteBadge">${ndefBytes} / 220 B</span>
+        <span class="shard-pv-bytes${ndefBytes > MAX_ACTION_BYTES ? " over" : ""}" id="studioByteBadge">${byteLabel(ndefBytes)}</span>
       </div>
       <div class="studio-grid">
         <div class="studio-preview-col">
@@ -6818,19 +6975,13 @@ class RuneCastPanel extends HTMLElement {
     const sleepMin = Number(sleepInput?.value || 0);
     const spk = String(spkSelect?.value || "").trim();
 
-    let encoded = "";
-    if (media) {
-      if (vol === 0 && sleepMin === 0 && !spk) {
-        encoded = `${type}: ${media}`;
-      } else {
-        const obj = { t: type, m: media };
-        if (vol > 0) obj.v = vol;
-        if (sleepMin > 0) obj.sl = sleepMin;
-        if (spk) obj.sp = spk;
-        encoded = JSON.stringify(obj);
-      }
-    }
-    const byteLen = new TextEncoder().encode(encoded).length;
+    const byteLen = computeNdefByteLen({
+      action_type: type,
+      media,
+      volume: vol,
+      sleep_minutes: sleepMin,
+      speaker_override: spk,
+    });
 
     preview.style.setProperty("--pv-color", meta.color);
     preview.style.setProperty("--pv-glow", hexToGlow(meta.color));
@@ -6844,8 +6995,8 @@ class RuneCastPanel extends HTMLElement {
     if (catEl) catEl.textContent = meta.label;
     if (iconEl) iconEl.innerHTML = iconForShard(type, fixedCmd);
     if (bytesEl) {
-      bytesEl.textContent = `${byteLen} / 220 B`;
-      bytesEl.classList.toggle("over", byteLen > 220);
+      bytesEl.textContent = byteLabel(byteLen);
+      bytesEl.classList.toggle("over", byteLen > MAX_ACTION_BYTES);
     }
     if (titleEl) titleEl.textContent = media || "Enter a title below…";
     if (chipsEl) {
@@ -7180,6 +7331,9 @@ class RuneCastPanel extends HTMLElement {
             default_player: String(fd.get("default_player") || ""),
             led_light: String(fd.get("led_light") || "") || null,
             runebound_mode: Boolean(hubForm.querySelector('[name="runebound_mode"]')?.checked),
+            refuse_mifare_classic: Boolean(
+              hubForm.querySelector('[name="refuse_mifare_classic"]')?.checked
+            ),
             debounce_seconds: Number(fd.get("debounce_seconds") || 0),
             plex_films_library: String(fd.get("plex_films_library") || ""),
             plex_tv_library: String(fd.get("plex_tv_library") || ""),
@@ -7324,28 +7478,21 @@ class RuneCastPanel extends HTMLElement {
       if (!dev) return;
       const altar = this._forgeAltarState(dev);
       if (altar.status !== "populated") return;
-      const raw = String(altar.shard.raw || "").trim();
-      let clonedItem = {
-        title: altar.title || altar.shard.media || "Cloned Shard",
+      const live = altar.shard.live || {};
+      const clonedItem = {
+        // Keep the link to the Library, unless the Library has moved on since
+        id: altar.shard.outOfDate ? "" : altar.shard.libraryId || "",
+        title: altar.title,
         action_type: altar.shard.type || "album",
         media: altar.shard.media || "",
-        volume: 0,
-        sleep_minutes: 0,
-        speaker_override: "",
-        raw,
+        volume: Number(live.volume || 0),
+        sleep_minutes: Number(live.sleep_minutes || 0),
+        speaker_override: live.speaker_override || "",
+        by: live.by || "",
+        year: Number(live.year || 0),
+        media_id: live.media_id || "",
+        raw: String(altar.shard.raw || "").trim(),
       };
-      if (raw.startsWith("{")) {
-        try {
-          const parsed = JSON.parse(raw);
-          if (parsed && typeof parsed === "object") {
-            clonedItem.action_type = String(parsed.t || clonedItem.action_type).trim().toLowerCase();
-            clonedItem.media = String(parsed.m || clonedItem.media).trim();
-            clonedItem.volume = Number(parsed.v || 0);
-            clonedItem.sleep_minutes = Number(parsed.sl || 0);
-            clonedItem.speaker_override = String(parsed.sp || "").trim();
-          }
-        } catch {}
-      }
       this._clonePayload = clonedItem;
       this._showToast("Card captured! Remove it, place a blank card on the Forge, and click Burn Clone Now.");
       this._renderBody();
@@ -7373,6 +7520,12 @@ class RuneCastPanel extends HTMLElement {
           title: altar.title || altar.shard.media || "",
           action_type: altar.shard.type || "album",
           media: altar.shard.media || "",
+          volume: altar.shard.live?.volume,
+          sleep_minutes: altar.shard.live?.sleep_minutes,
+          speaker_override: altar.shard.live?.speaker_override,
+          by: altar.shard.live?.by,
+          year: altar.shard.live?.year,
+          media_id: altar.shard.live?.media_id,
           uid: altar.uid || "",
         },
         "device",
@@ -7934,8 +8087,8 @@ class RuneCastPanel extends HTMLElement {
         const badge = this.shadowRoot?.getElementById("studioByteBadge");
         if (badge) {
           const n = computeNdefByteLen(this._studioDraft);
-          badge.textContent = `${n} / 220 B`;
-          badge.classList.toggle("over", n > 220);
+          badge.textContent = byteLabel(n);
+          badge.classList.toggle("over", n > MAX_ACTION_BYTES);
         }
         this._redrawStudioCanvas();
       });
@@ -7966,8 +8119,8 @@ class RuneCastPanel extends HTMLElement {
         const badge = this.shadowRoot?.getElementById("studioByteBadge");
         if (badge) {
           const n = computeNdefByteLen(this._studioDraft);
-          badge.textContent = `${n} / 220 B`;
-          badge.classList.toggle("over", n > 220);
+          badge.textContent = byteLabel(n);
+          badge.classList.toggle("over", n > MAX_ACTION_BYTES);
         }
         this._redrawStudioCanvas();
       });
@@ -8213,6 +8366,13 @@ class RuneCastPanel extends HTMLElement {
         } else {
           this._studioDraft.media = picked.media_value || picked.title;
         }
+        Object.assign(this._studioDraft, {
+          by: picked.by || "",
+          year: Number(picked.year || 0),
+          media_id: "",
+          link: picked.uri || "",
+          details_key: detailsKey(this._studioDraft),
+        });
         this._studioDraft.title = picked.title || this._studioDraft.title;
         if (picked.subtitle) this._studioDraft.subtitle = picked.subtitle;
         this._studioSearchQuery = picked.title || this._studioSearchQuery;
@@ -8373,6 +8533,9 @@ class RuneCastPanel extends HTMLElement {
             volume: Number(d.volume || 0),
             sleep_minutes: Number(d.sleep_minutes || 0),
             speaker_override: String(d.speaker_override || "").trim(),
+            ...(detailsStillApply(d)
+              ? { by: d.by, year: d.year, media_id: d.media_id, link: d.link }
+              : { by: "", year: 0, media_id: "", link: "" }),
             uid: normalizeUidClient(d.uid),
             artwork_url: d.artwork_url || "",
             favorite: Boolean(d.favorite),

@@ -9,10 +9,10 @@ FLASHER_URL = "https://bjscuba135.github.io/runecast/"
 PANEL_URL_PATH = "runecast"
 PANEL_STATIC_URL = "/runecast-static/runecast-panel.js"
 PANEL_ICONS_URL = "/runecast-static/icons"
-PANEL_VERSION = "0.1.0-beta.41"
+PANEL_VERSION = "0.1.0-beta.42"
 # Reader/writer firmware this release expects. Keep in step with
 # `runecast_firmware_version` in esphome/packages/runecast-reader.yaml.
-LATEST_FIRMWARE_VERSION = "0.2.0"
+LATEST_FIRMWARE_VERSION = "0.3.0"
 
 # Config / Options keys
 CONF_NAME = "name"
@@ -22,6 +22,7 @@ CONF_SPEAKERS = "speakers"
 CONF_SCREENS = "screens"
 CONF_LED_LIGHT = "led_light"
 CONF_RUNEBOUND_MODE = "runebound_mode"
+CONF_REFUSE_MIFARE = "refuse_mifare_classic"
 CONF_DEBOUNCE_SECONDS = "debounce_seconds"
 CONF_PLEX_FILMS_LIBRARY = "plex_films_library"
 CONF_PLEX_TV_LIBRARY = "plex_tv_library"
@@ -85,6 +86,7 @@ CONF_CARD_UID_MAP = "card_uid_map"
 
 SIGNAL_SHARD_SCANNED = f"{DOMAIN}_shard_scanned"
 SIGNAL_READERS_CHANGED = f"{DOMAIN}_readers_changed"
+SIGNAL_CARDS_CHANGED = f"{DOMAIN}_cards_changed"
 SIGNAL_LIBRARY_CHANGED = f"{DOMAIN}_library_changed"
 EVENT_SHARD_SCANNED = "runecast_shard_scanned"
 
@@ -101,7 +103,17 @@ DEFAULT_VIDEO_END_TIMEOUT = 10
 DEFAULT_PLEX_FILMS_LIBRARY = "Films"
 DEFAULT_PLEX_TV_LIBRARY = "TV programmes"
 
-MAX_NDEF_BYTES = 220
+# Card format v1 (docs: RuneShard Format v1). Raise CARD_FORMAT_VERSION only when an
+# older RuneCast would do the wrong thing with a new card.
+CARD_FORMAT_VERSION = 1
+# The largest action that fits an NTAG215 beside the header
+MAX_ACTION_BYTES = 446
+# The version of the messages exchanged with readers and RuneForges
+READER_PROTOCOL = 1
+EVENT_CARD_SCAN = "esphome.runecast_scan"
+EVENT_WRITE_RESULT = "esphome.runecast_write_result"
+# Longest a burn can take before its result is treated as unknown
+WRITE_RESULT_SECONDS = 90
 # Long enough to choose an Apple TV user and then a Plex user
 APPLE_TV_WAIT_SECONDS = 180
 PLEX_ANDROID_APP = "com.plexapp.android"
@@ -120,7 +132,11 @@ ATTR_PAYLOAD = "payload"
 ATTR_TARGET_PLAYER = "target_player"
 ATTR_VOLUME = "volume"
 ATTR_SLEEP_MINUTES = "sleep_minutes"
-ATTR_DEVICE_PREFIX = "device_prefix"
+ATTR_DEVICE_ID = "device_id"
+ATTR_SHARD_ID = "shard_id"
+ATTR_BY = "by"
+ATTR_YEAR = "year"
+ATTR_MEDIA_ID = "media_id"
 ATTR_ACTION_TYPE = "action_type"
 ATTR_MEDIA = "media"
 ATTR_SPEAKER_OVERRIDE = "speaker_override"
@@ -198,7 +214,7 @@ CATEGORY_RGB: dict[str, tuple[int, int, int]] = {
 
 DEFAULT_RGB: tuple[int, int, int] = (245, 158, 11)
 
-# Mapping from human-readable writer action label -> (shard_type, fixed_cmd_or_none)
+# What each shard type and command is called in the panel
 ACTION_LABELS: dict[str, tuple[str, str | None]] = {
     "Play Album": ("album", None),
     "Play Playlist": ("playlist", None),

@@ -146,9 +146,13 @@
       "name": "Write RuneShard",
       "description": "Arm a RuneForge ESPHome writer device to write a RuneShard payload to the next tapped card.",
       "fields": {
-        "device_prefix": {
-          "name": "Writer device entity prefix",
-          "description": "Optional ESPHome entity prefix (e.g. 'study_runeforge')."
+        "shard_id": {
+          "name": "Library shard",
+          "description": "The ID of a saved Library shard to burn. The other details then come from the Library."
+        },
+        "device_id": {
+          "name": "RuneForge",
+          "description": "The RuneForge to use. Leave empty to use the first one found."
         },
         "action_type": {
           "name": "Action type",
@@ -157,6 +161,18 @@
         "media": {
           "name": "Media / title / command",
           "description": "Title, URI, or command value to write to the card."
+        },
+        "by": {
+          "name": "Artist or author",
+          "description": "Tells apart albums, tracks and audiobooks with the same title."
+        },
+        "year": {
+          "name": "Year",
+          "description": "Release year. Tells apart films with the same title."
+        },
+        "media_id": {
+          "name": "Media ID",
+          "description": "Permanent ID, such as imdb:tt1160419. Found automatically if left empty."
         },
         "volume": {
           "name": "Volume override",
