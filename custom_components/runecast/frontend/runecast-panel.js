@@ -3119,7 +3119,7 @@ class RuneCastPanel extends HTMLElement {
               <button class="btn" type="button" id="refreshBtn">↻ Refresh</button>
               <button class="btn" type="button" id="libraryBtn">✦ Library</button>
               <button class="btn" type="button" id="hubBtn">⚙ Hub Settings</button>
-              <a class="btn btn-primary" id="flashBtn" href="https://bjscuba135.github.io/runecast/" target="_blank" rel="noopener noreferrer">+ Flash Rune Device</a>
+              <a class="btn btn-primary" id="flashBtn" title="Set up a new reader from your browser" href="https://bjscuba135.github.io/runecast/" target="_blank" rel="noopener noreferrer">+ Flash New Device</a>
             </div>
           </div>
         </div>
@@ -4637,6 +4637,40 @@ class RuneCastPanel extends HTMLElement {
     `;
   }
 
+  _flasherUrl() {
+    return this._data?.flasher_url || "https://bjscuba135.github.io/runecast/";
+  }
+
+  // Readers set up in ESPHome must be updated there. The web flasher would replace their
+  // name, Wi-Fi details and encryption key with the generic version.
+  _firmwareLink(dev, cls, label) {
+    const versions = `Installed: ${dev.firmware_version || "unknown"} · Latest: ${dev.firmware_latest || "unknown"}`;
+    return dev.esphome_url
+      ? `<a class="${cls}" href="${escapeHtml(dev.esphome_url)}" data-ha-link data-stop-tile title="${escapeHtml(versions)} — click to open ESPHome">${label}</a>`
+      : `<a class="${cls}" href="${escapeHtml(this._flasherUrl())}" target="_blank" rel="noopener noreferrer" data-stop-tile title="${escapeHtml(versions)} — click to open the Web Flasher">${label}</a>`;
+  }
+
+  _renderFirmwareNotice(dev) {
+    if (!dev.firmware_update_available && !dev.needs_reflash) return "";
+    const flasher = escapeHtml(this._flasherUrl());
+    return `
+      <div class="overwrite-guard">
+        <span style="flex:1;min-width:220px"><strong>${
+          dev.needs_reflash
+            ? "This reader won&rsquo;t work until it is reflashed."
+            : `Firmware ${escapeHtml(dev.firmware_latest || "")} is available.`
+        }</strong> ${
+          dev.esphome_url
+            ? "It is set up in ESPHome, so choose <strong>Install</strong> there. The web flasher would replace its name, Wi-Fi details and encryption key."
+            : "Plug it into your computer and use the web flasher. If you manage it in ESPHome on another machine, install it from there instead."
+        }</span>
+        <div class="btn-row">
+          ${this._firmwareLink(dev, "btn btn-primary btn-sm", dev.esphome_url ? "Open ESPHome" : "Open Web Flasher ↗")}
+          ${dev.esphome_url ? `<a class="btn btn-sm" href="${flasher}" target="_blank" rel="noopener noreferrer">Web Flasher ↗</a>` : ""}
+        </div>
+      </div>`;
+  }
+
   _renderDeviceTile(dev, accentColor) {
     const shard = this._liveShardForDevice(dev);
     const active = this._resolveActivePlayer(dev, shard, "auto");
@@ -4730,7 +4764,7 @@ class RuneCastPanel extends HTMLElement {
               <span class="role-pill">${escapeHtml(dev.role_label)}</span>
               ${
                 dev.firmware_update_available || dev.needs_reflash
-                  ? `<a class="role-pill fw-update-pill" href="${escapeHtml(this._data?.flasher_url || "https://bjscuba135.github.io/runecast/")}" target="_blank" rel="noopener noreferrer" data-stop-tile title="Installed: ${escapeHtml(dev.firmware_version || "unknown")} · Latest: ${escapeHtml(dev.firmware_latest || "update")} — click to open the Web Flasher">⬆ ${dev.needs_reflash ? "Reflash this reader" : "Firmware update"}</a>`
+                  ? this._firmwareLink(dev, "role-pill fw-update-pill", `⬆ ${dev.needs_reflash ? "Reflash this reader" : "Firmware update"}`)
                   : ""
               }
             </div>
@@ -5615,7 +5649,7 @@ class RuneCastPanel extends HTMLElement {
           </div>
         </div>
         <div class="btn-row">
-          <a class="btn btn-sm" id="openHaDeviceLink" href="/config/devices/device/${escapeHtml(dev.device_id)}" title="Open this device in Home Assistant (Wi-Fi, Bluetooth Proxy, ESPHome diagnostics)">HA Device ↗</a>
+          <a class="btn btn-sm" id="openHaDeviceLink" data-ha-link href="/config/devices/device/${escapeHtml(dev.device_id)}" title="Open this device in Home Assistant (Wi-Fi, Bluetooth Proxy, ESPHome diagnostics)">HA Device ↗</a>
           ${this._statusChip(active.stateObj?.state || "off", shard, dev.testing_mode)}
         </div>
       </div>
@@ -5627,6 +5661,7 @@ class RuneCastPanel extends HTMLElement {
           )
           .join("")}
       </div>
+      ${this._renderFirmwareNotice(dev)}
       ${tabBody}
     `;
   }
@@ -7914,13 +7949,16 @@ class RuneCastPanel extends HTMLElement {
         this._showToast(`Error: ${err?.message || "Save failed"}`, true);
       }
     });
-    this.shadowRoot.getElementById("openHaDeviceLink")?.addEventListener("click", (ev) => {
-      if (ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey || ev.button !== 0) return;
-      const href = ev.currentTarget.getAttribute("href");
-      if (!href) return;
-      ev.preventDefault();
-      window.history.pushState(null, "", href);
-      window.dispatchEvent(new Event("location-changed"));
+    // Open Home Assistant's own pages in place, without a full page load
+    this.shadowRoot.querySelectorAll("[data-ha-link]").forEach((link) => {
+      link.addEventListener("click", (ev) => {
+        if (ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey || ev.button !== 0) return;
+        const href = ev.currentTarget.getAttribute("href");
+        if (!href) return;
+        ev.preventDefault();
+        window.history.pushState(null, "", href);
+        window.dispatchEvent(new Event("location-changed"));
+      });
     });
 
     this.shadowRoot.getElementById("npEditShardBtn")?.addEventListener("click", () => {

@@ -185,6 +185,15 @@ def _read_last_shard_for_device(
     return None, None
 
 
+def _esphome_builder_path(hass: HomeAssistant, device_id: str) -> str:
+    """Return the page of the ESPHome app if it manages this device, or ""."""
+    dev = dr.async_get(hass).async_get(device_id)
+    # ESPHome only points a device at its app when the app has that device's config
+    url = str((dev.configuration_url if dev else None) or "")
+    scheme = "homeassistant://"
+    return f"/{url.removeprefix(scheme)}" if url.startswith(scheme) else ""
+
+
 def _find_esphome_entry_id(hass: HomeAssistant, device_id: str) -> str | None:
     """Return the ESPHome ConfigEntry ID owning this device, if any."""
     dev = dr.async_get(hass).async_get(device_id)
@@ -393,6 +402,7 @@ async def ws_runecast_overview(
             "device_id": dev.device_id,
             "entry_id": reader_entry.entry_id if reader_entry else None,
             "esphome_entry_id": _find_esphome_entry_id(hass, dev.device_id),
+            "esphome_url": _esphome_builder_path(hass, dev.device_id),
             "firmware_version": fw_check["installed"],
             "firmware_latest": fw_check["latest"],
             "firmware_update_available": bool(fw_check["update_available"]),
