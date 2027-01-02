@@ -136,6 +136,7 @@ from .ndef import (
     CARD_BLANK,
     CARD_MIFARE_OFF,
     CARD_OK,
+    CARD_UNREAD,
     PLEX_TYPES,
     CardRead,
     ShardPayload,
@@ -1273,6 +1274,9 @@ class RuneCastRuntime:
                 shard = shard_item_to_payload(item)
             else:
                 shard = parse_shard_payload(self._tag_name(raw_uid))
+            if shard is None and not mifare and event.data.get("read") == "failed":
+                # Not blank: the reader saw the shard but couldn't get its contents
+                card = CardRead(CARD_UNREAD)
         self._show_card(device_id, uid, tag_type, card, shard, item, link_only=mifare)
 
         # A reason we don't know must not play anything either

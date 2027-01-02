@@ -335,6 +335,7 @@ CARD_DAMAGED = "damaged"
 CARD_UNKNOWN_TYPE = "unknown_type"
 CARD_OLD = "old_format"
 CARD_MIFARE_OFF = "mifare_off"
+CARD_UNREAD = "unread"
 # A refused card must never play anything, whatever else is known about it
 REFUSED_CARDS: dict[str, str] = {
     CARD_NEWER: "This shard was made by a newer RuneCast. Update RuneCast to use it.",
@@ -343,6 +344,7 @@ REFUSED_CARDS: dict[str, str] = {
     CARD_OLD: "Old shard format. Reforge this shard.",
     CARD_MIFARE_OFF: "MIFARE Classic cards are turned off in Hub Settings. "
     "Use an NTAG215 card instead.",
+    CARD_UNREAD: "This shard couldn't be read. Lift it off and put it back flat.",
 }
 
 

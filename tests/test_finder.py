@@ -9,6 +9,7 @@ import sys
 import types
 from types import SimpleNamespace as NS
 import unittest
+from unittest import mock
 
 PKG_DIR = Path(__file__).resolve().parents[1] / "custom_components" / "runecast"
 fake_pkg = types.ModuleType("runecast_find_test_pkg")
@@ -235,6 +236,22 @@ class TestMusic(unittest.TestCase):
         shard = Shard("playlist_shuffle", "Evening Jazz")
         self.assertEqual(music(client, shard, "library://playlist/3").play_id, "library://playlist/3")
         self.assertEqual(music(client, shard).status, "not_found")
+
+    def test_slow_link_falls_back_to_a_search(self) -> None:
+        class SlowLink(FakeMusic):
+            async def send_command(self, command, **kwargs):
+                if command == "music/item_by_uri":
+                    await asyncio.sleep(60)
+                return await super().send_command(command, **kwargs)
+
+        client = SlowLink([self.one, self.two])
+        link = "library://album/1"
+        with mock.patch.object(finder, "LINK_TIMEOUT_SECONDS", 0.01):
+            found = music(client, Shard("album", "Greatest Hits", by="Queen"), link)
+            self.assertEqual(found.play_id, link)
+            # Not missing, or a mix-up: the link just couldn't be checked
+            for title in ("Greatest Hits", "Renamed Since"):
+                self.assertEqual(music(client, Shard("album", title), link).status, "unavailable")
 
     def test_a_broken_server_is_not_a_missing_album(self) -> None:
         class Broken:

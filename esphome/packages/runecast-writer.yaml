@@ -2,7 +2,7 @@
 # Pair with `packages/runecast-reader.yaml` on your chosen desk board.
 #
 # Requires `nfc_i2c`, `nfc_pn532`, `nfc_card_present`, `nfc_current_card`,
-# `nfc_card_ndef`, `nfc_send_scan`, `nfc_card_tag_type`, and `nfc_onboard_led` from
+# `nfc_card_ndef`, `nfc_card_unread`, `nfc_send_scan`, `nfc_card_tag_type`, and `nfc_onboard_led` from
 # `runecast-reader.yaml`.
 #
 # Features (Seat-First + Fast NTAG21x):
@@ -998,6 +998,7 @@ script:
           id(nfc_card_present).publish_state(true);
           id(nfc_current_card).publish_state(id(nfc_seen_uid_hex));
           id(nfc_card_tag_type).publish_state("NFC Forum Type 2");
+          id(nfc_card_unread) = false;
           id(nfc_card_ndef) = op == 1 ? base64_encode(id(nfc_pending_ndef)) : std::string("");
           id(nfc_send_scan).execute("write");
 

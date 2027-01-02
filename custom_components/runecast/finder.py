@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 import logging
 from typing import Any
@@ -33,6 +33,8 @@ UNAVAILABLE = "unavailable"
 SEARCH_LIMIT = 25
 LIBRARY_LIMIT = 100
 FIND_TIMEOUT_SECONDS = 30
+# A saved link is only a shortcut, so leave time to search if it is slow
+LINK_TIMEOUT_SECONDS = 5
 _PLURALS = {kind: f"{kind}s" for kind in set(MA_TYPES.values())}
 _PLAYLISTS = {"playlist", "playlist_shuffle"}
 
@@ -254,8 +256,15 @@ async def _search_music_assistant(
             _LOGGER.debug("Music Assistant %s failed: %s", command, err)
             return None
 
+    link_was_slow = False
     if link and "://" in link:
-        row = await ask("music/item_by_uri", uri=link)
+        row = None
+        try:
+            async with asyncio.timeout(LINK_TIMEOUT_SECONDS):
+                row = await ask("music/item_by_uri", uri=link)
+        except TimeoutError:
+            _LOGGER.debug("Music Assistant was slow to open %s, so searching", link)
+            link_was_slow = True
         if (saved := candidate_from_music_assistant(row, shard.type)) is not None:
             if shard.type in _PLAYLISTS:
                 # Playlists have no lasting ID and are often renamed
@@ -264,6 +273,16 @@ async def _search_music_assistant(
             if match.status == FOUND:
                 return match
 
+    match = await _search_for_music(client, ask, shard, kind)
+    if link_was_slow and match.status != FOUND:
+        # The link may still be right, so don't say the item is missing
+        raise TimeoutError
+    return match
+
+
+async def _search_for_music(
+    client: Any, ask: Callable[..., Awaitable[Any]], shard: ShardPayload, kind: str
+) -> Match:
     library = _candidates(
         await client.send_command(
             f"music/{_PLURALS[kind]}/library_items",
